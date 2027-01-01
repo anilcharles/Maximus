@@ -3574,10 +3574,10 @@ pub mod tests {
         Command::Find | Command::FoldBelow => "",
         // What runs on the computer is up to the person.
         Command::InstallUpdate | Command::GoBack => "",
-        Command::Material(Act::New(_) | Act::FromImage(..) | Act::Instance(..)) => "add_material",
+        Command::Material(Act::New(_) | Act::NewFunction | Act::FromImage(..) | Act::Instance(..)) => "add_material",
         Command::Material(Act::Duplicate(_)) => "add_material",
         Command::Material(Act::Rename(..) | Act::SetParent(..) | Act::SetValue(..)) => "change_material",
-        Command::Material(Act::Edit(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
+        Command::Material(Act::Edit(..) | Act::Collapse(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
         Command::Material(Act::Delete(_) | Act::DeleteImage(_)) => "delete_materials",
         Command::Material(Act::Assign(..)) => "change_objects",
         Command::Material(Act::Import(_) | Act::ImportFile(_) | Act::ImportChosen(..)) => "import_image",

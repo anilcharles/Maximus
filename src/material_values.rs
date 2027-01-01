@@ -129,6 +129,19 @@ pub fn evaluate(
     Some(found.values.iter().map(finite).collect())
 }
 
+/// What moves the surface where nothing else is known, for tests.
+#[cfg(test)]
+pub fn first_value(graph: &Graph) -> f32 {
+    let points = Points {
+        uvs: &[Vec2::ZERO],
+        places: &[Vec3::ZERO],
+        normals: &[Vec3::Y],
+        object: glam::Mat4::IDENTITY,
+        pairs: &[],
+    };
+    evaluate(graph, "displacement", &points, &|_| None).unwrap()[0]
+}
+
 /// Works something out for every point, with all cores if there are many.
 fn each(count: usize, work: impl Fn(usize) -> Vec4 + Sync) -> Vec<Vec4> {
     const FEW: usize = 4096;
@@ -199,6 +212,7 @@ impl<'a> Evaluator<'a> {
             Free::Flat => self.same(Value::Color([0.0, 0.0, 1.0])),
             Free::Facing => self.column(3, |i| points.normals[i].extend(0.0)),
             Free::Up => self.same(Value::Color([0.0, 1.0, 0.0])),
+            Free::Nothing => self.same(Value::Number(0.0)),
             Free::Middle => self.same(Value::Color(points.object.w_axis.truncate().to_array())),
         })
     }
@@ -311,7 +325,21 @@ impl<'a> Evaluator<'a> {
             Kind::VertexNormal | Kind::CameraVector => {
                 self.column(3, |i| points.normals[i].extend(0.0))
             }
-            Kind::Reroute => inputs[0].clone(),
+            Kind::Reroute | Kind::NamedReroute => inputs[0].clone(),
+            // These are replaced before: see material_functions.rs.
+            Kind::MaterialFunction | Kind::FunctionOutput | Kind::NamedRerouteUsage => {
+                return None;
+            }
+            Kind::FunctionInput => {
+                let width = node.choice("type") as u8 + 1;
+                let values = Vec4::from(["x", "y", "z", "w"].map(number));
+                let is_free = self.graph.wire_to(node.id, "preview").is_none();
+                self.column(width, |i| match inputs[0].width {
+                    _ if is_free => cut(values, width),
+                    3 if width == 4 => at(0, i).xyz().extend(1.0),
+                    _ => cut(at(0, i), width),
+                })
+            }
             Kind::Multiply => simple(&|i| at(0, i) * at(1, i)),
             Kind::Add => simple(&|i| at(0, i) + at(1, i)),
             Kind::Subtract => simple(&|i| at(0, i) - at(1, i)),
@@ -1000,7 +1028,11 @@ mod tests {
         for info in KINDS.iter().filter(|info| !info.outputs.is_empty()) {
             let mut graph = graph.clone();
             let mut nodes = graph.nodes.iter();
-            let node = nodes.find(|node| node.kind == info.kind).unwrap().id;
+            // Functions are tried in material_functions.rs.
+            let Some(node) = nodes.find(|node| node.kind == info.kind) else {
+                continue;
+            };
+            let node = node.id;
             // Whatever it gives, its first part is a number.
             let (length, mask) = (
                 graph.add(Kind::Normalize, [0.0; 2]).unwrap(),
@@ -1044,7 +1076,9 @@ mod tests {
                 && !info.kind.has_image()
                 && !matches!(
                     info.kind,
-                    Kind::CameraPosition
+                    Kind::MaterialFunction
+                        | Kind::NamedRerouteUsage
+                        | Kind::CameraPosition
                         | Kind::CameraDirection
                         | Kind::ScreenPosition
                         | Kind::ViewSize

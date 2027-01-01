@@ -140,7 +140,7 @@ impl MaterialAsset {
         // Whoever has more parents than there are materials is in a loop.
         for _ in 0..=all.len() {
             match &material.source {
-                Source::Nodes { graph, .. } => return Some((material, graph, values)),
+                Source::Nodes { graph, .. } => return Some((material, graph.real(), values)),
                 Source::Instance {
                     parent,
                     values: own,
@@ -295,6 +295,7 @@ impl<'a> Maker<'a> {
     /// One graph that is in no document, as it looks at one of its nodes if there is a `shown`.
     pub fn graph(&mut self, graph: &Graph, shown: Option<u32>) -> Option<Material> {
         let compiled = graph.compile(shown);
+        let graph = graph.real();
         let number = self.graphs.add_code(&compiled)?;
         Some(self.fill(number, &compiled, graph, &BTreeMap::new()))
     }

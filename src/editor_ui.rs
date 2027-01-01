@@ -50,6 +50,11 @@ pub const COMMAND: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl "
 };
+pub const ALT: &str = if cfg!(target_os = "macos") {
+    "⌥ "
+} else {
+    "Alt "
+};
 pub const SHIFT: &str = if cfg!(target_os = "macos") {
     "⇧ "
 } else {
@@ -2092,6 +2097,8 @@ impl Editor {
         self.new_folder_item(ui, "New Folder", folder, editable);
         let command = Command::Material(Act::New(Vec::new()));
         self.item(ui, "New Material", "", editable, command);
+        let command = Command::Material(Act::NewFunction);
+        self.item(ui, "New Material Function", "", editable, command);
         self.new_code_items(ui, editable);
         menu_line(ui);
         let keys = format!("{SHIFT}{COMMAND}I");

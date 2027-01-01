@@ -11,6 +11,7 @@ use egui::{
 use crate::{
     editor::{Command, Editor},
     editor_ui::{COMMAND, SHIFT},
+    graph_layout::{Arrange, related},
     icons,
     material_editor::{Act, Asset, Edit},
     material_graph::{
@@ -71,7 +72,7 @@ enum MenuKind {
     Add {
         at: [f32; 2],
         from: Option<Pin>,
-        kinds: Vec<Kind>,
+        known: Vec<Addition>,
     },
     Pin(Pin),
     /// The wire to an input.
@@ -84,6 +85,53 @@ enum MenuKind {
     Name(u32, Vec2),
 }
 
+/// Something that can be added to a graph.
+#[derive(Clone)]
+pub enum Addition {
+    Kind(Kind),
+    /// A function, with its name and what it does.
+    Function(u32, String, String),
+    /// A place where the Named Reroute with this name is used.
+    Named(String),
+}
+
+impl Addition {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Kind(kind) => *kind,
+            Self::Function(..) => Kind::MaterialFunction,
+            Self::Named(_) => Kind::NamedRerouteUsage,
+        }
+    }
+
+    fn settings(&self) -> Vec<(String, Value)> {
+        match self {
+            Self::Kind(_) => Vec::new(),
+            Self::Function(id, ..) => vec![("function".into(), Value::Number(*id as f32))],
+            Self::Named(name) => vec![("name".into(), Value::Text(name.clone()))],
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Kind(kind) => kind.info().name,
+            Self::Function(_, name, _) | Self::Named(name) => name,
+        }
+    }
+
+    fn about(&self) -> &str {
+        match self {
+            Self::Function(_, _, about) if !about.is_empty() => about,
+            _ => self.kind().info().about,
+        }
+    }
+
+    fn is_found(&self, wanted: &str) -> bool {
+        let name = self.name().to_lowercase();
+        name.contains(&wanted.trim().to_lowercase()) || is_found(self.kind(), wanted)
+    }
+}
+
 const WIDTH: f32 = 190.0;
 const HEAD: f32 = 30.0;
 const ROW: f32 = 24.0;
@@ -92,7 +140,7 @@ const PICTURE: Vec2 = vec2(128.0, 88.0);
 const PICTURE_ROW: f32 = 95.0;
 /// The field of a value, at the right end of its row.
 const FIELD_SIZE: Vec2 = vec2(62.0, 18.0);
-const STEP: f32 = 8.0;
+pub const STEP: f32 = 8.0;
 /// A point that a wire goes through.
 pub const REROUTE: Vec2 = vec2(48.0, 16.0);
 /// The parts of a color, each with its own bar.
@@ -125,6 +173,7 @@ pub fn group_color(group: &str) -> Color32 {
         "Color" => [52, 98, 128],
         "Vectors" => [92, 79, 140],
         "Patterns" => [125, 94, 48],
+        "Functions" => [38, 104, 120],
         // The Material node, where everything ends.
         "" => [47, 102, 163],
         _ => [86, 90, 96],
@@ -179,7 +228,8 @@ const SEEN: [&str; 22] = [
 
 /// The rows of a node with the middle of each, and how high the node is. The first output is in the
 /// heading.
-fn rows_of(kind: Kind) -> (Vec<(Part, f32)>, f32) {
+fn rows_of(node: &Node) -> (Vec<(Part, f32)>, f32) {
+    let kind = node.kind;
     let info = kind.info();
     if kind == Kind::Reroute {
         return (
@@ -191,13 +241,20 @@ fn rows_of(kind: Kind) -> (Vec<(Part, f32)>, f32) {
     if kind.has_image() {
         parts.push(Part::Picture);
     } else {
-        parts.extend(info.outputs.iter().skip(1).map(Part::Output));
+        parts.extend(
+            node.outputs()
+                .skip(1)
+                .map(|(output, _)| Part::Output(output)),
+        );
     }
-    parts.extend(info.inputs.iter().map(Part::Input));
+    parts.extend(node.inputs().map(|(input, _)| Part::Input(input)));
     if kind == Kind::ComponentMask {
         parts.push(Part::Channels);
     }
     let is_seen = |setting: &&Setting| {
+        if kind == Kind::FunctionInput {
+            return node.has_part(setting.id);
+        }
         info.input(setting.id).is_none()
             && (SEEN.contains(&setting.id) || setting.id == "sharpness")
     };
@@ -278,10 +335,10 @@ pub fn size_of(node: &Node) -> Vec2 {
         let [width, height] = ["width", "height"].map(|id| node.get(id).number());
         return vec2(width.max(80.0), height.max(40.0));
     }
-    vec2(width_of(node.kind), rows_of(node.kind).1)
+    vec2(width_of(node.kind), rows_of(node).1)
 }
 
-fn rect_of(node: &Node) -> Rect {
+pub fn rect_of(node: &Node) -> Rect {
     Rect::from_min_size(node.place.into(), size_of(node))
 }
 
@@ -359,8 +416,7 @@ fn move_apart(graph: &mut Graph, inside: Vec<(usize, Vec<usize>)>) {
 }
 
 /// Where a pin is in the graph.
-fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
-    let info = node.kind.info();
+pub fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
     let own = Pos2::from(node.place);
     let x = if pin.is_output {
         width_of(node.kind)
@@ -371,7 +427,7 @@ fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
         return Some(own + vec2(x, REROUTE.y / 2.0));
     }
     if pin.is_output {
-        let index = info.outputs.iter().position(|output| output.id == pin.id)?;
+        let index = node.outputs().position(|(output, _)| output.id == pin.id)?;
         if index == 0 {
             return Some(own + vec2(x, HEAD / 2.0));
         }
@@ -380,7 +436,7 @@ fn place_of(node: &Node, pin: &Pin) -> Option<Pos2> {
             return Some(own + vec2(x, y));
         }
     }
-    let (rows, _) = rows_of(node.kind);
+    let (rows, _) = rows_of(node);
     let (_, y) = rows.into_iter().find(|(part, _)| match part {
         Part::Input(input) => !pin.is_output && input.id == pin.id,
         Part::Output(output) => pin.is_output && output.id == pin.id,
@@ -394,7 +450,7 @@ fn fields_of(graph: &Graph, node: &Node) -> Vec<(&'static str, Rect)> {
     let info = node.kind.info();
     let own = Pos2::from(node.place);
     let mut fields = Vec::new();
-    for (part, y) in rows_of(node.kind).0 {
+    for (part, y) in rows_of(node).0 {
         let id = match part {
             Part::Input(input) if graph.wire_to(node.id, input.id).is_none() => input.id,
             Part::Setting(setting) => setting.id,
@@ -515,13 +571,12 @@ impl Dragged {
 }
 
 fn pins_of(node: &Node) -> impl Iterator<Item = Pin> {
-    let (id, info) = (node.id, node.kind.info());
-    let inputs = info
-        .inputs
-        .iter()
-        .map(move |input| Pin::input(id, input.id));
-    let outputs = info.outputs.iter();
-    inputs.chain(outputs.map(move |output| Pin::output(id, output.id)))
+    let id = node.id;
+    let inputs = node
+        .inputs()
+        .map(move |(input, _)| Pin::input(id, input.id));
+    let outputs = node.outputs();
+    inputs.chain(outputs.map(move |(output, _)| Pin::output(id, output.id)))
 }
 
 fn snapped(value: f32) -> f32 {
@@ -529,7 +584,7 @@ fn snapped(value: f32) -> f32 {
 }
 
 /// The box around some nodes, or around all if there are none of them.
-fn bounds(graph: &Graph, nodes: &[u32]) -> Rect {
+pub fn bounds(graph: &Graph, nodes: &[u32]) -> Rect {
     let chosen = |node: &&Node| nodes.contains(&node.id);
     let mut rects: Vec<_> = graph.nodes.iter().filter(chosen).map(rect_of).collect();
     if rects.is_empty() {
@@ -686,7 +741,7 @@ impl Editor {
         self.paint_graph(ui, rect, &graph, view);
         let dragged = response.dnd_hover_payload::<Kind>().is_some()
             || (response.dnd_hover_payload::<Asset>())
-                .is_some_and(|asset| matches!(*asset, Asset::Image(_)));
+                .is_some_and(|asset| matches!(*asset, Asset::Image(_) | Asset::Material(_)));
         if dragged && self.is_in_graph() {
             let stroke = Stroke::new(2.0, FOCUS);
             (ui.painter()).rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
@@ -845,7 +900,7 @@ impl Editor {
                     }
                     MenuKind::Node(id)
                 }
-                Target::Nothing => add_menu(graph, at, None),
+                Target::Nothing => self.add_menu(graph, at, None),
             };
             self.materials.menu = Some(Menu::new(point, kind));
         }
@@ -1127,7 +1182,7 @@ impl Editor {
                     Target::Nothing | Target::Corner(_) | Target::Wire(_)
                 );
                 if is_free && self.graph_rect.contains(point) {
-                    let menu = Menu::new(point, add_menu(graph, at, Some(from)));
+                    let menu = Menu::new(point, self.add_menu(graph, at, Some(from)));
                     self.materials.menu = Some(menu);
                 }
             }
@@ -1178,7 +1233,11 @@ impl Editor {
         {
             self.add_node(*kind, [at.x, at.y], None);
         }
-        if let Some(asset) = response.dnd_release_payload::<Asset>()
+        let asset = response.dnd_release_payload::<Asset>();
+        if let Some(Asset::Material(id)) = asset.as_deref() {
+            self.drop_function(*id, [at.x, at.y]);
+        }
+        if let Some(asset) = asset
             && let Asset::Image(image) = *asset
         {
             let node = match target(graph, at, view.zoom) {
@@ -1189,6 +1248,19 @@ impl Editor {
                 Some(node) => self.edit_nodes(self.image_edit(node.id, image)),
                 None => self.edit_nodes(self.image_node(image, at.into())),
             }
+        }
+    }
+
+    /// Uses a function that was dragged into the graph.
+    fn drop_function(&mut self, id: u32, at: [f32; 2]) {
+        let shown = self.materials.shown.unwrap_or(0);
+        let functions = self.document.functions_for(shown);
+        if functions.iter().any(|(known, _)| *known == id) {
+            let addition = Addition::Function(id, String::new(), String::new());
+            self.add_to_graph(&addition, at, None);
+        } else {
+            let text = "Only a Material Function can be a node here, and none that uses this one.";
+            self.materials.say(text, true);
         }
     }
 
@@ -1208,7 +1280,11 @@ impl Editor {
     }
 
     /// Adds a node, connected to a pin if one is given, next to which it goes then.
-    fn add_node(&mut self, kind: Kind, [x, y]: [f32; 2], wire: Option<Pin>) {
+    fn add_node(&mut self, kind: Kind, place: [f32; 2], wire: Option<Pin>) {
+        self.add_to_graph(&Addition::Kind(kind), place, wire);
+    }
+
+    fn add_to_graph(&mut self, addition: &Addition, [x, y]: [f32; 2], wire: Option<Pin>) {
         let mut place = [x, y];
         if let Some(pin) = &wire {
             // So that the end of the wire is about where it was let go.
@@ -1220,9 +1296,9 @@ impl Editor {
             }
         }
         self.edit_nodes(Edit::Add {
-            kind,
+            kind: addition.kind(),
             place: place.map(snapped),
-            settings: Vec::new(),
+            settings: addition.settings(),
             wire,
         });
         self.materials.searches[0].clear();
@@ -1232,6 +1308,14 @@ impl Editor {
     pub fn add_node_somewhere(&mut self, kind: Kind) {
         if let Some(place) = self.free_place_for(kind) {
             self.add_node(kind, place, None);
+        }
+    }
+
+    /// The same for a function.
+    pub fn add_function_somewhere(&mut self, id: u32) {
+        if let Some(place) = self.free_place_for(Kind::MaterialFunction) {
+            let addition = Addition::Function(id, String::new(), String::new());
+            self.add_to_graph(&addition, place, None);
         }
     }
 
@@ -1385,6 +1469,12 @@ impl Editor {
                 ..
             } => {
                 let control = modifiers.command || modifiers.ctrl;
+                if let Some(arrange) = Arrange::of_key(*key, *modifiers)
+                    && self.materials.nodes.len() > 1
+                {
+                    self.arrange_nodes(arrange);
+                    return true;
+                }
                 match key {
                     Key::Escape => {
                         if !self.cancel_graph() {
@@ -1416,6 +1506,17 @@ impl Editor {
         true
     }
 
+    /// Puts the selected nodes in line.
+    pub fn arrange_nodes(&mut self, arrange: Arrange) {
+        let Some((_, graph)) = self.shown_graph() else {
+            return;
+        };
+        let places = arrange.places(graph, &self.materials.nodes);
+        if !places.is_empty() {
+            self.edit_nodes(Edit::Place(places));
+        }
+    }
+
     fn paint_graph(&mut self, ui: &Ui, rect: Rect, graph: &Graph, view: View) {
         let painter = &ui.painter_at(rect);
         paint_grid(painter, rect, view);
@@ -1437,8 +1538,13 @@ impl Editor {
             Some(Held::Wire { lifted, .. }) => lifted.clone(),
             _ => None,
         };
+        let related = (self.materials.only_related && !self.materials.nodes.is_empty())
+            .then(|| related(graph, &self.materials.nodes));
         for wire in &graph.wires {
             let pin = Pin::input(wire.to, &wire.input);
+            let is_related = related
+                .as_ref()
+                .is_none_or(|known| known.contains(&wire.from) && known.contains(&wire.to));
             if lifted.as_ref() == Some(&pin) {
                 continue;
             }
@@ -1448,10 +1554,16 @@ impl Editor {
             let lit = matches!(&hovered, Some(Target::Wire(other)) if *other == pin);
             let color = width_color(checked.width(wire.from, &wire.output));
             let color = if lit { BRIGHT } else { color };
+            let color = if is_related {
+                color
+            } else {
+                color.gamma_multiply(0.12)
+            };
             let line = line.into_iter().map(point).collect();
             paint_wire(painter, line, 2.5 * view.zoom.max(0.6), color);
         }
         let wanted = self.materials.searches[0].trim().to_lowercase();
+        let related = related.as_ref();
         let mut notes = Vec::new();
         for node in graph.nodes.iter().filter(|node| node.kind != Kind::Comment) {
             let picture = match node.kind {
@@ -1480,6 +1592,9 @@ impl Editor {
             let mut painter = painter.clone();
             if !found {
                 painter.multiply_opacity(0.25);
+            }
+            if related.is_some_and(|known| !known.contains(&node.id)) {
+                painter.multiply_opacity(0.15);
             }
             look.paint(&painter, node);
             if !node.note.is_empty() {
@@ -1592,23 +1707,25 @@ impl Editor {
         let Some(node) = graph.node(pin.node) else {
             return;
         };
-        let info = node.kind.info();
         let values = |width: u8| VALUES[usize::from(width.clamp(1, 4)) - 1];
         let text = if pin.is_output {
-            let name = info.output(&pin.id).map_or("", |output| output.name);
+            let mut outputs = node.outputs();
+            let name = outputs.find(|(output, _)| output.id == pin.id);
+            let name = name.map_or("", |(_, name)| name);
             let name = if name.is_empty() { "Result" } else { name };
             format!("{name}: {}", values(checked.width(node.id, &pin.id)))
         } else {
-            let Some(input) = info.input(&pin.id) else {
+            let mut inputs = node.inputs();
+            let Some((input, name)) = inputs.find(|(input, _)| input.id == pin.id) else {
                 return;
             };
             let idle = (node.kind == Kind::Material).then(|| graph.why_idle(&pin.id));
             if let Some(when) = idle.flatten() {
-                format!("{}: only counts if {when}", input.name)
+                format!("{name}: only counts if {when}")
             } else {
-                match input.takes() {
-                    Some(width) => format!("{}: {}", input.name, values(width)),
-                    None => input.name.into(),
+                match node.takes(input) {
+                    Some(width) => format!("{name}: {}", values(width)),
+                    None => name.into(),
                 }
             }
         };
@@ -1625,6 +1742,45 @@ impl Editor {
             ui.set_max_width(280.0);
             ui.add(egui::Label::new(text).extend())
         });
+    }
+
+    fn add_menu(&self, graph: &Graph, at: Pos2, from: Option<Pin>) -> MenuKind {
+        let kinds = KINDS.iter().map(|info| info.kind);
+        let kinds = kinds.filter(|kind| *kind != Kind::Material);
+        let functions = self
+            .document
+            .functions_for(self.materials.shown.unwrap_or(0));
+        let functions = functions.into_iter().map(|(id, name)| {
+            let material = self.document.material(id);
+            let about = material.and_then(|known| known.draft());
+            let about = about.map_or(String::new(), |graph| graph.about.clone());
+            Addition::Function(id, name.into(), about)
+        });
+        let named = graph.nodes.iter();
+        let named = named.filter(|node| node.kind == Kind::NamedReroute);
+        let named = named.map(|node| Addition::Named(node.title()));
+        let fits = |addition: &Addition| {
+            let Some(pin) = &from else { return true };
+            let mut trial = graph.clone();
+            let Ok(node) = trial.add(addition.kind(), [0.0; 2]) else {
+                return false;
+            };
+            for (id, value) in addition.settings() {
+                if trial.set(node, &id, value).is_err() {
+                    return false;
+                }
+            }
+            if matches!(addition, Addition::Function(..)) {
+                self.document.link(&mut trial);
+            }
+            trial.fitting(pin, node).is_some()
+        };
+        let known = kinds.map(Addition::Kind).chain(functions).chain(named);
+        MenuKind::Add {
+            at: at.into(),
+            known: known.filter(fits).collect(),
+            from,
+        }
     }
 
     fn graph_menu(&mut self, ui: &Ui, graph: &Graph) {
@@ -1679,8 +1835,8 @@ impl Editor {
     fn menu_content(&mut self, ui: &mut Ui, graph: &Graph, menu: &mut Menu) -> bool {
         let command = |key: &str| format!("{COMMAND}{key}");
         ui.spacing_mut().item_spacing.y = 0.0;
-        let (at, from, kinds) = match &menu.kind {
-            MenuKind::Add { at, from, kinds } => (*at, from.clone(), kinds),
+        let (at, from, known) = match &menu.kind {
+            MenuKind::Add { at, from, known } => (*at, from.clone(), known),
             MenuKind::Number(_, _, size) | MenuKind::Name(_, size) => {
                 let is_name = matches!(menu.kind, MenuKind::Name(..));
                 let align = match is_name {
@@ -1768,6 +1924,65 @@ impl Editor {
                     }
                     menu_line(ui);
                 }
+                let id = *id;
+                let function = node.get("function").number() as u32;
+                if node.kind == Kind::MaterialFunction {
+                    let any = node.call.is_some();
+                    if menu_item(ui, "Edit Function", "", false, any) {
+                        self.act(Act::Open(function));
+                    }
+                    if menu_item(ui, "Expand Function", "", false, any) {
+                        self.edit_nodes(Edit::Expand(id));
+                    }
+                    menu_line(ui);
+                }
+                if node.kind == Kind::Reroute {
+                    if menu_item(ui, "Convert to Named Reroute", "", false, true) {
+                        self.edit_nodes(Edit::NameReroute(id));
+                    }
+                    menu_line(ui);
+                }
+                if node.kind == Kind::NamedReroute {
+                    if menu_item(ui, "Use It Here", "", false, true) {
+                        let [x, y] = node.place;
+                        let addition = Addition::Named(node.title());
+                        self.add_to_graph(&addition, [x + WIDTH + 64.0, y], None);
+                    }
+                    menu_line(ui);
+                }
+                if node.kind == Kind::NamedRerouteUsage {
+                    let mut nodes = graph.nodes.iter();
+                    let source = nodes
+                        .find(|n| n.kind == Kind::NamedReroute && n.title() == node.title())
+                        .map(|node| node.id);
+                    if menu_item(ui, "Go to Named Reroute", "", false, source.is_some())
+                        && let Some(source) = source
+                    {
+                        self.go_to_node(source);
+                    }
+                    menu_line(ui);
+                }
+                let several = self.materials.nodes.len() > 1;
+                if several {
+                    let mut chosen = None;
+                    sub_menu(ui, "Align", |ui| {
+                        for (arrange, name, _) in Arrange::ALL {
+                            if menu_item(ui, name, &arrange.keys(), false, true) {
+                                chosen = Some(arrange);
+                            }
+                        }
+                    });
+                    if let Some(arrange) = chosen {
+                        self.arrange_nodes(arrange);
+                        return true;
+                    }
+                }
+                if menu_item(ui, "Collapse to Function", "", false, any)
+                    && let Some(material) = self.materials.shown
+                {
+                    self.act(Act::Collapse(material, self.materials.nodes.clone()));
+                }
+                menu_line(ui);
                 if menu_item(ui, "Cut", &command("X"), false, any) {
                     self.commands.push(Command::CopyNodes);
                     self.commands.push(Command::Delete);
@@ -1812,11 +2027,11 @@ impl Editor {
         }
         ui.add_space(4.0);
         let found = GROUPS.iter().flat_map(|group| {
-            let infos = KINDS.iter().filter(move |info| info.group == *group);
-            infos.map(|info| info.kind)
+            let known = known.iter();
+            known.filter(move |addition| addition.kind().info().group == *group)
         });
-        let found = found.filter(|kind| kinds.contains(kind) && is_found(*kind, &menu.search));
-        let found: Vec<_> = found.collect();
+        let found = found.filter(|addition| addition.is_found(&menu.search));
+        let found: Vec<Addition> = found.cloned().collect();
         ui.input(|input| {
             if input.key_pressed(Key::ArrowDown) && menu.line + 1 < found.len() {
                 menu.line += 1;
@@ -1827,27 +2042,27 @@ impl Editor {
         });
         let mut chosen = None;
         if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-            chosen = found.get(menu.line).copied();
+            chosen = found.get(menu.line).cloned();
         }
         if found.is_empty() {
             ui.label(soft("No node has that name."));
         }
         ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
             let mut group = "";
-            for (line, kind) in found.iter().enumerate() {
-                let info = kind.info();
+            for (line, addition) in found.iter().enumerate() {
+                let info = addition.kind().info();
                 if info.group != group {
                     group = info.group;
                     ui.add_space(3.0);
                     ui.label(soft(group).size(SMALL));
                 }
                 let marked = line == menu.line && !menu.search.trim().is_empty();
-                let row = kind_row(ui, *kind, marked);
+                let row = addition_row(ui, addition.kind(), addition.name(), marked);
                 if marked && field.has_focus() {
                     row.scroll_to_me(None);
                 }
-                if row.on_hover_text(info.about).clicked() {
-                    chosen = Some(*kind);
+                if row.on_hover_text(addition.about()).clicked() {
+                    chosen = Some(addition.clone());
                 }
             }
         });
@@ -1859,8 +2074,8 @@ impl Editor {
                 self.paste_nodes(&part, Some(at));
             }
         }
-        if let Some(kind) = chosen {
-            self.add_node(kind, at, from);
+        if let Some(addition) = &chosen {
+            self.add_to_graph(addition, at, from);
         }
         chosen.is_some()
     }
@@ -1888,28 +2103,17 @@ impl Menu {
     }
 }
 
-fn add_menu(graph: &Graph, at: Pos2, from: Option<Pin>) -> MenuKind {
-    let kinds = KINDS.iter().map(|info| info.kind);
-    let kinds = kinds.filter(|kind| *kind != Kind::Material);
-    let fits = |kind: &Kind| {
-        let Some(pin) = &from else { return true };
-        let mut trial = graph.clone();
-        let node = trial.add(*kind, [0.0; 2]);
-        node.is_ok_and(|node| trial.fitting(pin, node).is_some())
-    };
-    MenuKind::Add {
-        at: at.into(),
-        kinds: kinds.filter(fits).collect(),
-        from,
-    }
-}
-
 /// A kind of node in a list, with the color of its group and its key.
 pub fn kind_row(ui: &mut Ui, kind: Kind, marked: bool) -> egui::Response {
+    addition_row(ui, kind, kind.info().name, marked)
+}
+
+/// The same with another name, for a function.
+pub fn addition_row(ui: &mut Ui, kind: Kind, name: &str, marked: bool) -> egui::Response {
     let row = Row {
         // Room for the color.
         icon: Some(icons::EMPTY),
-        text: kind.info().name,
+        text: name,
         right: &key_of(kind),
         selected: marked,
         dim: false,
@@ -2076,7 +2280,7 @@ impl NodeLook<'_> {
             () => Stroke::new(1.0, NODE_EDGE),
         };
         painter.rect_stroke(area, round, edge, StrokeKind::Outside);
-        for (part, y) in rows_of(node.kind).0 {
+        for (part, y) in rows_of(node).0 {
             match part {
                 Part::Picture => {
                     let top = y - PICTURE_ROW / 2.0 + 3.0;
@@ -2221,20 +2425,23 @@ impl NodeLook<'_> {
         let place = self.view.to_window(self.rect, place);
         let mut wires = self.graph.wires.iter();
         let wire = wires.find(|wire| pin.has(wire));
-        let info = node.kind.info();
         let (name, width) = if pin.is_output {
             // The heading says what the first one is.
-            let is_first = info.outputs.first().is_some_and(|first| first.id == pin.id);
-            let name = info.output(&pin.id).map_or("", |output| output.name);
-            let name = if is_first { "" } else { name };
+            let mut outputs = node.outputs();
+            let index = outputs.position(|(output, _)| output.id == pin.id);
+            let name = index.filter(|index| *index > 0);
+            let name = name.and_then(|index| node.outputs().nth(index));
+            let name = name.map_or("", |(_, name)| name);
             (name, self.checked.width(node.id, &pin.id))
         } else {
-            let input = info.input(&pin.id).expect("pins come from the node");
+            let mut inputs = node.inputs();
+            let found = inputs.find(|(input, _)| input.id == pin.id);
+            let (input, name) = found.expect("pins come from the node");
             let width = match wire {
                 Some(wire) => self.checked.width(wire.from, &wire.output),
-                None => input.takes().unwrap_or(1),
+                None => node.takes(input).unwrap_or(1),
             };
-            (input.name, width)
+            (name, width)
         };
         let color = width_color(width);
         let is_unfit = self.unfit.is_some_and(|unfit| unfit.contains(pin));

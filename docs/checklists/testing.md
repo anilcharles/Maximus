@@ -78,6 +78,9 @@ Do these by hand:
    of a Color. Double click a node's heading and give it another name, write a note for it, and double click a wire.
    Add a Blend between two colors, choose other Modes and look at its heading. Connect Voronoi to Normal From Height and that to
    Normal: the ball should have bumps, also when path traced. Connect Per Instance Random to a Hue Shift on several objects.
+   Select three connected nodes, right click one and choose Collapse to Function: the ball should look the same. Change the function in its own
+   tab and apply it: the material changes too. Use it in a second material from the add menu, Expand it there, and undo. Make a Named Reroute, use
+   its name elsewhere and rename it. Align several nodes with a right click and with Shift+A, press Q to straighten a wire, and try both entries of View.
    Choose each Shading Model and look at it in Realtime and Path Traced: the inputs it doesn't use are dimmed. Connect
    Noise to Ambient Occlusion: only light from all around gets darker.
    Connect an image of heights or Noise to Displacement, change its Magnitude, Center and Triangles, and apply it: the outline and the

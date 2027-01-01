@@ -6,10 +6,13 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
+    sync::Arc,
 };
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::material_functions::{INPUTS, OUTPUTS, Signature, TYPES};
 
 /// What the graphics card can tell apart in one material without getting slow.
 pub const MOST_IMAGES: usize = 16;
@@ -124,6 +127,8 @@ pub enum Free {
     Up,
     /// Where the object is.
     Middle,
+    /// What a function has to say itself.
+    Nothing,
 }
 
 #[derive(PartialEq)]
@@ -269,10 +274,15 @@ pub enum Kind {
     Time,
     Reroute,
     Comment,
+    MaterialFunction,
+    FunctionInput,
+    FunctionOutput,
+    NamedReroute,
+    NamedRerouteUsage,
 }
 
 /// In the order of the palette.
-pub const GROUPS: [&str; 9] = [
+pub const GROUPS: [&str; 10] = [
     "Texture",
     "Constants",
     "Parameters",
@@ -281,6 +291,7 @@ pub const GROUPS: [&str; 9] = [
     "Color",
     "Vectors",
     "Patterns",
+    "Functions",
     "Notes",
 ];
 
@@ -299,6 +310,16 @@ const fn knows(id: &'static str, name: &'static str, width: u8, free: Free) -> I
         name,
         width: Width::Exactly(width),
         free: Some(free),
+    }
+}
+
+/// An input of a function, whose name and width the function says.
+const fn gets(id: &'static str) -> Input {
+    Input {
+        id,
+        name: "Preview",
+        width: Width::Free,
+        free: Some(Free::Nothing),
     }
 }
 
@@ -323,7 +344,7 @@ const SAME: Width = Width::Same;
 const ANY: &[Output] = &[gives("out", "", SAME, "")];
 const NUMBER: &[Output] = &[gives("out", "", ONE, "")];
 
-pub const KINDS: [Info; 109] = [
+pub const KINDS: [Info; 114] = [
     Info {
         kind: Kind::Material,
         name: "Material",
@@ -427,7 +448,7 @@ pub const KINDS: [Info; 109] = [
         kind: Kind::BumpOffset,
         name: "Bump Offset",
         group: "Texture",
-        key: "",
+        key: "B",
         words: "parallax height depth",
         about: "Moves an image by how high it is, which makes it look deep. Connect it to the UVs of the other images.",
         inputs: &[
@@ -514,7 +535,7 @@ pub const KINDS: [Info; 109] = [
         kind: Kind::Constant4Vector,
         name: "Constant4Vector",
         group: "Constants",
-        key: "",
+        key: "4",
         words: "rgba color alpha four vector",
         about: "A color and a fourth number that stay the same.",
         inputs: &[],
@@ -539,6 +560,8 @@ pub const KINDS: [Info; 109] = [
             setting("least", "Minimum", Usual::Number(0.0)),
             setting("most", "Maximum", Usual::Number(1.0)),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -554,6 +577,8 @@ pub const KINDS: [Info; 109] = [
             setting("name", "Name", Usual::Text("Color")),
             setting("value", "Default", Usual::Color([0.5; 3])),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -576,6 +601,8 @@ pub const KINDS: [Info; 109] = [
             setting("image", "Default", Usual::Number(0.0)),
             setting("read_as", "Read as", Usual::Text("Color")),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -593,6 +620,8 @@ pub const KINDS: [Info; 109] = [
             setting("on", "On", Usual::Number(1.0)),
             setting("off", "Off", Usual::Number(0.0)),
             setting("group", "Group", Usual::Text("")),
+            // Those with a lower one come first in their group.
+            setting("priority", "Sort Priority", Usual::Number(0.0)),
         ],
     },
     Info {
@@ -686,7 +715,7 @@ pub const KINDS: [Info; 109] = [
         kind: Kind::ReflectionVector,
         name: "Reflection Vector",
         group: "Coordinates",
-        key: "",
+        key: "R",
         words: "mirror direction reflectionvectorws",
         about: "The direction in which the surface mirrors the camera's view, in the scene.",
         inputs: &[knows("normal", "Normal", 3, Free::Facing)],
@@ -1827,6 +1856,88 @@ pub const KINDS: [Info; 109] = [
         settings: &[],
     },
     Info {
+        kind: Kind::MaterialFunction,
+        name: "Material Function",
+        group: "Functions",
+        key: "",
+        words: "call reuse group",
+        about: "Nodes that were made once, for use in any material. Choose which ones in Details.",
+        inputs: &[
+            gets("in1"),
+            gets("in2"),
+            gets("in3"),
+            gets("in4"),
+            gets("in5"),
+            gets("in6"),
+            gets("in7"),
+            gets("in8"),
+        ],
+        outputs: &[
+            gives("out1", "", Width::Free, ""),
+            gives("out2", "", Width::Free, ""),
+            gives("out3", "", Width::Free, ""),
+            gives("out4", "", Width::Free, ""),
+        ],
+        // The id of a material that has Function Outputs. 0 is none.
+        settings: &[setting("function", "Function", Usual::Number(0.0))],
+    },
+    Info {
+        kind: Kind::FunctionInput,
+        name: "Function Input",
+        group: "Functions",
+        key: "",
+        words: "parameter argument",
+        about: "Something that a material gives to this function. Without a connection there, it is what is connected to Preview here, or else X, Y, Z and W.",
+        inputs: &[gets("preview")],
+        outputs: &[gives("out", "", Width::Free, "")],
+        settings: &[
+            setting("name", "Name", Usual::Text("In")),
+            setting("type", "Type", Usual::Text("Vector3")),
+            // Which pin it is, from the top.
+            setting("number", "Place", Usual::Number(1.0)),
+            setting("x", "X", Usual::Number(0.0)),
+            setting("y", "Y", Usual::Number(0.0)),
+            setting("z", "Z", Usual::Number(0.0)),
+            setting("w", "W", Usual::Number(0.0)),
+        ],
+    },
+    Info {
+        kind: Kind::FunctionOutput,
+        name: "Function Output",
+        group: "Functions",
+        key: "",
+        words: "result return",
+        about: "A result of this function. A material with one of these can be used as a node in others.",
+        inputs: &[takes("input", "Result", SAME)],
+        outputs: &[],
+        settings: &[
+            setting("name", "Name", Usual::Text("Result")),
+            setting("number", "Place", Usual::Number(1.0)),
+        ],
+    },
+    Info {
+        kind: Kind::NamedReroute,
+        name: "Named Reroute",
+        group: "Notes",
+        key: "",
+        words: "declaration wire variable",
+        about: "Gives a value a name. It can be used anywhere in the graph by that name, without a wire.",
+        inputs: &[takes("input", "", SAME)],
+        outputs: ANY,
+        settings: &[setting("name", "Name", Usual::Text("Named"))],
+    },
+    Info {
+        kind: Kind::NamedRerouteUsage,
+        name: "Named Reroute Usage",
+        group: "Notes",
+        key: "",
+        words: "wire variable",
+        about: "The value of the Named Reroute that has this name.",
+        inputs: &[],
+        outputs: ANY,
+        settings: &[setting("name", "Name", Usual::Text(""))],
+    },
+    Info {
         kind: Kind::Reroute,
         name: "Reroute",
         group: "Notes",
@@ -1895,6 +2006,7 @@ impl Kind {
         Some(match (self, setting) {
             (_, "read_as") => &READINGS,
             (Self::Blend, "mode") => &BLENDS,
+            (Self::FunctionInput, "type") => &TYPES,
             (Self::Noise, "function") => &["Value", "Gradient", "Turbulence"],
             (Self::VectorNoise, "function") => &["Smooth", "Cells"],
             (Self::Gradient, "shape") => &["Radial", "Diamond", "Across", "Down", "Around"],
@@ -1902,6 +2014,22 @@ impl Kind {
             (Self::TransformPosition, "from" | "to") => &SPACES[..3],
             _ => return None,
         })
+    }
+
+    /// Nodes with a name in their settings that no other of the same class has.
+    fn class(self) -> Option<u8> {
+        match self {
+            kind if kind.is_parameter() => Some(0),
+            Self::FunctionInput => Some(1),
+            Self::FunctionOutput => Some(2),
+            Self::NamedReroute => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Whether its name is one of its settings.
+    pub fn names_itself(self) -> bool {
+        self.class().is_some() || matches!(self, Self::Comment | Self::NamedRerouteUsage)
     }
 
     pub fn is_parameter(self) -> bool {
@@ -1959,6 +2087,9 @@ pub struct Node {
     /// What is written above it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// What a Material Function node shows of its function. See `Graph::link`.
+    #[serde(skip)]
+    pub call: Option<Arc<Signature>>,
 }
 
 impl Node {
@@ -1970,7 +2101,48 @@ impl Node {
             settings: BTreeMap::new(),
             label: String::new(),
             note: String::new(),
+            call: None,
         }
+    }
+
+    /// Its inputs with their names. For a function, only those that it has.
+    pub fn inputs(&self) -> impl Iterator<Item = (&'static Input, &str)> {
+        let inputs = self.kind.info().inputs.iter();
+        inputs.filter_map(|input| {
+            if self.kind != Kind::MaterialFunction {
+                return Some((input, input.name));
+            }
+            let mut known = self.call.as_ref()?.inputs.iter();
+            let (_, name, _) = known.find(|(id, ..)| *id == input.id)?;
+            Some((input, name.as_str()))
+        })
+    }
+
+    pub fn outputs(&self) -> impl Iterator<Item = (&'static Output, &str)> {
+        let outputs = self.kind.info().outputs.iter();
+        outputs.filter_map(|output| {
+            if self.kind != Kind::MaterialFunction {
+                return Some((output, output.name));
+            }
+            let mut known = self.call.as_ref()?.outputs.iter();
+            let (_, name) = known.find(|(id, _)| *id == output.id)?;
+            Some((output, name.as_str()))
+        })
+    }
+
+    /// Whether a Function Input has so many values that one of its settings counts.
+    pub fn has_part(&self, id: &str) -> bool {
+        let mut ids = ["x", "y", "z", "w"]
+            .into_iter()
+            .take(self.choice("type") + 1);
+        ids.any(|known| known == id)
+    }
+
+    /// How many values an input takes, if that is always the same.
+    pub fn takes(&self, input: &Input) -> Option<u8> {
+        let known = self.call.as_ref().map(|call| call.inputs.iter());
+        let known = known.and_then(|mut known| known.find(|(id, ..)| *id == input.id));
+        known.map(|(.., width)| *width).or(input.takes())
     }
 
     pub fn get(&self, id: &str) -> Value {
@@ -1989,9 +2161,10 @@ impl Node {
     pub fn title(&self) -> String {
         let named = match self.kind {
             Kind::Comment => self.get("text"),
-            kind if kind.is_parameter() => self.get("name"),
+            kind if kind.names_itself() => self.get("name"),
             _ if !self.label.is_empty() => return self.label.clone(),
             Kind::Blend => return format!("Blend {}", self.get("mode").text()),
+            Kind::MaterialFunction if let Some(call) = &self.call => return call.name.clone(),
             _ => return self.kind.info().name.into(),
         };
         named.text().into()
@@ -2235,6 +2408,19 @@ pub struct Graph {
     /// New nodes get higher ids than this. Only while a graph is edited.
     #[serde(skip)]
     pub reserved: u32,
+    /// What a function does, for those that use it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(skip)]
+    pub linked: Box<Linked>,
+}
+
+/// What a graph has from others: see material_functions.rs.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Linked {
+    pub functions: BTreeMap<u32, Arc<Graph>>,
+    /// The graph without functions.
+    pub flat: Option<Arc<Graph>>,
 }
 
 impl Default for Graph {
@@ -2252,6 +2438,8 @@ impl Default for Graph {
             wires: Vec::new(),
             roomy: true,
             reserved: 0,
+            about: String::new(),
+            linked: Box::default(),
         }
     }
 }
@@ -2319,12 +2507,12 @@ impl Graph {
             .collect()
     }
 
-    /// A name that no other parameter has.
-    fn free_name(&self, name: &str, except: Option<u32>) -> String {
+    /// A name that no other parameter has, or no other node of the same class.
+    fn free_name(&self, class: Option<u8>, name: &str, except: Option<u32>) -> String {
         let taken = |name: &str| {
             let mut others = self.nodes.iter();
             others.any(|node| {
-                node.kind.is_parameter() && Some(node.id) != except && node.title() == name
+                node.kind.class() == class && Some(node.id) != except && node.title() == name
             })
         };
         if !taken(name) {
@@ -2343,12 +2531,33 @@ impl Graph {
         }
         let id = self.free_id();
         let mut node = Node::new(id, kind, place);
-        if kind.is_parameter() {
-            let name = self.free_name(&node.title(), None);
+        if kind.class().is_some() {
+            let name = self.free_name(kind.class(), &node.title(), None);
             node.settings.insert("name".into(), Value::Text(name));
+        }
+        if matches!(kind, Kind::FunctionInput | Kind::FunctionOutput) {
+            let number = self.free_number(kind)?;
+            node.settings
+                .insert("number".into(), Value::Number(number as f32));
         }
         self.nodes.push(node);
         Ok(id)
+    }
+
+    /// The first place of a function that no other input or output has.
+    fn free_number(&self, kind: Kind) -> Result<usize, String> {
+        let most = match kind {
+            Kind::FunctionInput => INPUTS.len(),
+            _ => OUTPUTS.len(),
+        };
+        let nodes = self.nodes.iter().filter(|node| node.kind == kind);
+        let taken: Vec<_> = nodes
+            .map(|node| node.get("number").number() as usize)
+            .collect();
+        let mut numbers = 1..=most;
+        let free = numbers.find(|number| !taken.contains(number));
+        let name = kind.info().name;
+        free.ok_or_else(|| format!("A function has no more than {most} {name} nodes."))
     }
 
     /// Removes nodes with all their wires. The main node stays.
@@ -2361,21 +2570,49 @@ impl Graph {
 
     /// Adds copies of nodes, with the wires between them, and returns the ids of the copies.
     pub fn paste(&mut self, from: &Self, moved: [f32; 2]) -> Vec<u32> {
+        let mut new: Vec<_> = self.paste_all(from, moved).into_values().collect();
+        new.sort_unstable();
+        new
+    }
+
+    /// The same, with the id of the copy for each node.
+    pub fn paste_all(&mut self, from: &Self, moved: [f32; 2]) -> HashMap<u32, u32> {
         let mut ids = HashMap::new();
+        let mut names = HashMap::new();
         for node in &from.nodes {
             if node.kind == Kind::Material {
                 continue;
             }
             let mut node = node.clone();
+            if matches!(node.kind, Kind::FunctionInput | Kind::FunctionOutput) {
+                let Ok(number) = self.free_number(node.kind) else {
+                    continue;
+                };
+                let number = Value::Number(number as f32);
+                node.settings.insert("number".into(), number);
+            }
             let id = self.free_id();
             ids.insert(node.id, id);
             node.id = id;
             node.place = [node.place[0] + moved[0], node.place[1] + moved[1]];
-            if node.kind.is_parameter() {
-                let name = self.free_name(&node.title(), None);
+            if node.kind.class().is_some() {
+                let name = self.free_name(node.kind.class(), &node.title(), None);
+                if node.kind == Kind::NamedReroute {
+                    names.insert(node.title(), name.clone());
+                }
                 node.settings.insert("name".into(), Value::Text(name));
             }
             self.nodes.push(node);
+        }
+        // Copies of both lead to each other.
+        for node in &mut self.nodes {
+            if node.kind == Kind::NamedRerouteUsage
+                && ids.values().any(|id| *id == node.id)
+                && let Some(name) = names.get(&node.title())
+            {
+                let name = Value::Text(name.clone());
+                node.settings.insert("name".into(), name);
+            }
         }
         for wire in &from.wires {
             if let (Some(&from), Some(&to)) = (ids.get(&wire.from), ids.get(&wire.to)) {
@@ -2386,9 +2623,7 @@ impl Graph {
                 });
             }
         }
-        let mut new: Vec<_> = ids.into_values().collect();
-        new.sort_unstable();
-        new
+        ids
     }
 
     /// Only some of the nodes, and the wires between them.
@@ -2423,12 +2658,16 @@ impl Graph {
             return Err(format!("{setting:?} is one of {}.", choices.join(", ")));
         }
         let value = match value {
-            Value::Text(text) if setting == "name" => {
+            Value::Text(text) if setting == "name" && kind.class().is_some() => {
                 let text = text.trim();
                 if text.is_empty() {
-                    return Err("A parameter needs a name.".into());
+                    return Err(format!("A {name} needs a name."));
                 }
-                Value::Text(self.free_name(text, Some(node)))
+                let text = self.free_name(kind.class(), text, Some(node));
+                if kind == Kind::NamedReroute {
+                    self.rename_uses(node, &text);
+                }
+                Value::Text(text)
             }
             value => value,
         };
@@ -2441,20 +2680,32 @@ impl Graph {
         Ok(())
     }
 
+    /// Where a Named Reroute is used, its new name has to be known too.
+    fn rename_uses(&mut self, node: u32, name: &str) {
+        let Some(known) = self.node(node).map(Node::title) else {
+            return;
+        };
+        for node in &mut self.nodes {
+            if node.kind == Kind::NamedRerouteUsage && node.title() == known {
+                node.settings
+                    .insert("name".into(), Value::Text(name.into()));
+            }
+        }
+    }
+
     /// Connects an output to an input, in place of what was connected there. Says why if they
     /// don't fit.
     pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<(), String> {
-        let (source, target) = (
-            self.node_mut(from)?.kind.info(),
-            self.node_mut(to)?.kind.info(),
-        );
-        let missing = |info: &Info, what, id| format!("{} has no {what} {id:?}.", info.name);
-        source
-            .output(output)
-            .ok_or_else(|| missing(source, "output", output))?;
-        target
-            .input(input)
-            .ok_or_else(|| missing(target, "input", input))?;
+        let gone = |id| format!("There is no node {id}.");
+        let source = self.node(from).ok_or_else(|| gone(from))?;
+        let target = self.node(to).ok_or_else(|| gone(to))?;
+        let missing = |node: &Node, what, id| format!("{} has no {what} {id:?}.", node.title());
+        if !source.outputs().any(|(known, _)| known.id == output) {
+            return Err(missing(source, "output", output));
+        }
+        if !target.inputs().any(|(known, _)| known.id == input) {
+            return Err(missing(target, "input", input));
+        }
         let mut next = self.clone();
         next.disconnect(to, input);
         let before = next.check().problems;
@@ -2488,13 +2739,13 @@ impl Graph {
 
     /// The first pin of a node that another can be connected to.
     pub fn fitting(&self, pin: &Pin, node: u32) -> Option<Pin> {
-        let info = self.node(node)?.kind.info();
+        let own = self.node(node)?;
         let pins: Vec<Pin> = match pin.is_output {
-            true => (info.inputs.iter())
-                .map(|input| Pin::input(node, input.id))
+            true => (own.inputs())
+                .map(|(input, _)| Pin::input(node, input.id))
                 .collect(),
-            false => (info.outputs.iter())
-                .map(|output| Pin::output(node, output.id))
+            false => (own.outputs())
+                .map(|(output, _)| Pin::output(node, output.id))
                 .collect(),
         };
         let fits = |other: &Pin| self.clone().join(pin, other).is_ok();
@@ -2503,7 +2754,7 @@ impl Graph {
 
     /// The ids of the images that it reads, some more than once.
     pub fn images(&self) -> impl Iterator<Item = u32> {
-        let nodes = self.nodes.iter();
+        let nodes = self.real().nodes.iter();
         let nodes = nodes.filter(|node| node.kind.has_image());
         let images = nodes.map(|node| node.get("image").number() as u32);
         images.filter(|image| *image != 0)
@@ -2512,8 +2763,20 @@ impl Graph {
     /// The nodes that change nothing, because they don't reach the main node.
     pub fn unused(&self) -> Vec<u32> {
         let mut used = vec![self.main().id];
+        let results = self.nodes.iter();
+        let results = results.filter(|node| node.kind == Kind::FunctionOutput);
+        used.extend(results.map(|node| node.id));
+        let named = |id: u32| {
+            let name = self.node(id);
+            let name = name.filter(|node| node.kind == Kind::NamedRerouteUsage)?;
+            let mut nodes = self.nodes.iter();
+            let found =
+                nodes.find(|node| node.kind == Kind::NamedReroute && node.title() == name.title());
+            Some(found?.id)
+        };
         let mut next = 0;
         while let Some(&node) = used.get(next) {
+            used.extend(named(node).filter(|id| !used.contains(id)));
             for wire in self.wires.iter().filter(|wire| wire.to == node) {
                 if !used.contains(&wire.from) {
                     used.push(wire.from);
@@ -2541,7 +2804,8 @@ impl Graph {
             let nodes = nodes.filter(|node| node.kind != Kind::Comment);
             nodes.map(|node| (node.id, node.kind, &node.settings))
         }
-        look(self) == look(other) && self.wires == other.wires && nodes(self).eq(nodes(other))
+        let (own, others) = (self.real(), other.real());
+        look(self) == look(other) && own.wires == others.wires && nodes(own).eq(nodes(others))
     }
 
     /// True if nobody can tell the two apart in the scene, or in what instances can change.
@@ -2567,7 +2831,7 @@ impl Graph {
                 compiled.code,
             )
         };
-        let (own, others) = (look(self), look(other));
+        let (own, others) = (look(self.real()), look(other.real()));
         // Without code there is an error, which may be another one.
         own == others && !own.5.is_empty()
     }
@@ -2638,7 +2902,7 @@ impl Graph {
                 node.settings.insert(id.into(), Value::Number(number));
             }
         }
-        let name = self.free_name(&name, Some(id));
+        let name = self.free_name(kind.class(), &name, Some(id));
         self.set(id, "name", Value::Text(name))
     }
 
@@ -2649,7 +2913,7 @@ impl Graph {
         match node.kind {
             Kind::Material => Err("The Material node has no name of its own.".into()),
             Kind::Comment => self.set(id, "text", Value::Text(name.into())),
-            kind if kind.is_parameter() => self.set(id, "name", Value::Text(name.into())),
+            kind if kind.names_itself() => self.set(id, "name", Value::Text(name.into())),
             kind => {
                 node.label = match name == kind.info().name {
                     true => String::new(),
@@ -2693,6 +2957,9 @@ impl Graph {
 
     /// Only the nodes that move the surface, if any do and there is no error.
     pub fn displacing(&self) -> Option<Self> {
+        if self.linked.flat.is_some() {
+            return self.real().displacing();
+        }
         let main = self.main().id;
         self.wire_to(main, "displacement")?;
         if self.displacement.height == 0.0 {
@@ -2840,44 +3107,93 @@ impl Graph {
 
     /// The parameters that change the material, in the order of their groups and names.
     pub fn parameters(&self) -> Vec<&Node> {
-        let used = self.compile(None).used;
-        let nodes = self.nodes.iter();
+        let graph = self.real();
+        let used = graph.compile(None).used;
+        let nodes = graph.nodes.iter();
         let mut found: Vec<_> = nodes
             .filter(|node| node.kind.is_parameter() && used.contains(&node.id))
             .collect();
         found.sort_by_key(|node| {
             let group = node.get("group").text().to_owned();
-            (group.is_empty(), group, node.title())
+            let priority = (node.get("priority").number() * 1000.0) as i64;
+            (group.is_empty(), group, priority, node.title())
         });
+        // A function that is used twice still has the same parameters.
+        found.dedup_by_key(|node| node.title());
         found
     }
 
     /// Looks at every node, also those that don't reach the main node.
     pub fn check(&self) -> Checked {
-        let mut builder = Builder::new(self);
-        for node in &self.nodes {
+        let flat = self.flat();
+        let graph = &flat.graph;
+        let mut builder = Builder::new(graph);
+        // What is in functions is only looked at as far as it is used.
+        let results = flat.results.values().filter_map(|(id, _)| graph.node(*id));
+        let own = graph.nodes.iter();
+        let own = own.filter(|node| !flat.owners.contains_key(&node.id));
+        for node in own.chain(results) {
             if !matches!(node.kind, Kind::Material | Kind::Comment) {
                 builder.visit(node);
             }
         }
-        let main = self.main();
+        let main = graph.main();
         for input in main.kind.info().inputs {
-            if self.wire_to(main.id, input.id).is_some() {
+            if graph.wire_to(main.id, input.id).is_some() {
                 builder.input(main, input);
             }
         }
-        let widths = builder.widths();
-        Checked {
-            problems: builder.problems,
-            widths,
+        let mut widths = builder.widths();
+        for ((node, output), (from, own)) in &flat.results {
+            let known = self.node(*node).map(|node| node.kind.info());
+            let output = known.and_then(|info| info.output(output));
+            let mut all = widths.iter();
+            let width = all.find(|((id, name), _)| id == from && name == own);
+            if let (Some(output), Some(width)) = (output, width.map(|(_, width)| *width)) {
+                widths.insert((*node, output.id), width);
+            }
         }
+        let mut problems = builder.problems;
+        flat.show(&mut problems, self);
+        Checked { problems, widths }
     }
 
     /// Makes shader code. With `shown`, the material is the plain first output of that node.
     pub fn compile(&self, shown: Option<u32>) -> Compiled {
+        let flat = self.flat();
+        let shown = shown.map(|id| {
+            let output = self.node(id).and_then(|node| node.outputs().next());
+            let output = output.map_or("out", |(output, _)| output.id);
+            flat.results
+                .get(&(id, output.into()))
+                .map_or(id, |(id, _)| *id)
+        });
+        let mut compiled = flat.graph.compile_plain(shown, &flat.owners);
+        flat.show(&mut compiled.problems, self);
+        compiled
+    }
+
+    /// For a function that has nothing in its Material node yet: what gives its first result.
+    fn first_result(&self) -> Option<u32> {
+        let main = self.main().id;
+        if self.wires.iter().any(|wire| wire.to == main) {
+            return None;
+        }
+        let results = self.nodes.iter();
+        let results = results.filter(|node| node.kind == Kind::FunctionOutput);
+        let first = results.min_by(|a, b| {
+            let number = |node: &Node| node.get("number").number();
+            number(a).total_cmp(&number(b))
+        })?;
+        Some(self.wire_to(first.id, "input")?.from)
+    }
+
+    /// The same for a graph without functions. `owners` has the nodes that come from some.
+    fn compile_plain(&self, shown: Option<u32>, owners: &HashMap<u32, u32>) -> Compiled {
         let mut builder = Builder::new(self);
         let main = self.main();
         let mut results = Vec::new();
+        let shown = shown.or_else(|| self.first_result());
         let shown = shown.and_then(|id| self.node(id));
         if let Some(node) = shown {
             if let Some(found) = builder.visit(node) {
@@ -2898,10 +3214,21 @@ impl Graph {
             }
             self.check_displacement(&mut builder);
         }
+        for node in self.nodes.iter().filter(|n| n.kind == Kind::FunctionOutput) {
+            let mut own = Builder::new(self);
+            own.visit(node);
+            let problems = own.problems.into_iter();
+            builder.problems.extend(problems);
+            let used: Vec<_> = own.used.into_iter().collect();
+            let used = used.into_iter().filter(|id| !builder.used.contains(id));
+            let used: Vec<_> = used.collect();
+            builder.used.extend(used);
+        }
         let mut names = HashSet::new();
         for id in &builder.used {
             let node = self.node(*id).expect("only known nodes are used");
-            if node.kind.is_parameter() && !names.insert(node.title()) {
+            let is_own = node.kind.is_parameter() && !owners.contains_key(id);
+            if is_own && !names.insert(node.title()) {
                 builder.problems.push(Problem {
                     node: *id,
                     text: format!(
@@ -3071,6 +3398,41 @@ pub struct Compiled {
     pub problems: Vec<Problem>,
 }
 
+/// About how much work the code of a material is for each pixel.
+pub struct Cost {
+    /// Operators and functions in it.
+    pub steps: usize,
+    /// How often it reads an image.
+    pub reads: usize,
+}
+
+impl Compiled {
+    pub fn cost(&self) -> Cost {
+        let (mut steps, mut reads) = (0, 0);
+        for line in self.code.lines().filter(|line| !line.contains("fn ")) {
+            let words = line.split_whitespace();
+            steps += words
+                .filter(|word| ["+", "-", "*", "/", ">", "<", "=="].contains(word))
+                .count();
+            // What is in front of each bracket, such as the name of a function.
+            let mut parts: Vec<_> = line.split('(').collect();
+            parts.pop();
+            for part in parts {
+                let end = part.rsplit(|letter: char| !letter.is_alphanumeric() && letter != '_');
+                let name = end.into_iter().next().unwrap_or_default();
+                match name {
+                    "graph_image" => reads += 1,
+                    // From three sides.
+                    "graph_world_image" => reads += 3,
+                    name if name.is_empty() || name.starts_with("vec") || name == "u32" => {}
+                    _ => steps += 1,
+                }
+            }
+        }
+        Cost { steps, reads }
+    }
+}
+
 /// A piece of code that gives `width` values.
 #[derive(Clone)]
 struct Part {
@@ -3218,6 +3580,7 @@ impl<'a> Builder<'a> {
                 Free::Facing => Part::new(3, "p.normal"),
                 Free::Up => Part::new(3, "vec3f(0.0, 1.0, 0.0)"),
                 Free::Middle => Part::new(3, "graph_middle(p)"),
+                Free::Nothing => Part::new(1, "0.0"),
             }
         } else if node.kind.info().usual(input.id).is_some() {
             self.slot(node, input.id)
@@ -3367,7 +3730,55 @@ impl<'a> Builder<'a> {
             }
             Kind::VertexNormal => Part::new(3, "p.normal"),
             Kind::CameraVector => Part::new(3, "p.view"),
-            Kind::Reroute => inputs[0].clone(),
+            Kind::Reroute | Kind::NamedReroute | Kind::FunctionOutput => inputs[0].clone(),
+            Kind::NamedRerouteUsage => {
+                let text = match node.title().as_str() {
+                    "" => "Choose which Named Reroute this is.".into(),
+                    name => format!("No Named Reroute is called {name}."),
+                };
+                self.error(node, text);
+                return None;
+            }
+            Kind::MaterialFunction => {
+                let text = match &node.call {
+                    None => "Choose a function for this node in Details.".into(),
+                    Some(call) if call.name.is_empty() => "A function can't use itself.".into(),
+                    Some(call) => {
+                        format!("Nothing is connected to that result in {}.", call.name)
+                    }
+                };
+                self.error(node, text);
+                return None;
+            }
+            Kind::FunctionInput => {
+                let width = node.choice("type") as u8 + 1;
+                if self.graph.wire_to(node.id, "preview").is_none() {
+                    let ids = ["x", "y", "z", "w"].into_iter().take(width.into());
+                    let parts: Vec<_> = ids.map(|id| self.slot(node, id).code).collect();
+                    return Some(match width {
+                        1 => Part::new(1, parts[0].clone()),
+                        _ => Part::new(width, format!("vec{width}f({})", parts.join(", "))),
+                    });
+                }
+                let found = inputs[0].clone();
+                match (found.width, width) {
+                    (own, width) if own == width || own == 1 || (own, width) == (4, 3) => {
+                        found.cast(width)
+                    }
+                    // A color is opaque.
+                    (3, 4) => Part::new(4, format!("vec4f({}, 1.0)", found.code)),
+                    (own, _) => {
+                        let text = format!(
+                            "{} takes {}, but this gives {}.",
+                            node.title(),
+                            WORDS[usize::from(width)],
+                            WORDS[usize::from(own)],
+                        );
+                        self.error(node, text);
+                        return None;
+                    }
+                }
+            }
             Kind::Subtract => Part::new(width, format!("{} - {}", code(0), code(1))),
             Kind::Divide => Part::new(width, format!("{} / {}", code(0), not_zero(&inputs[1]))),
             Kind::Modulo => {
@@ -4017,7 +4428,12 @@ pub mod tests {
         let sources = [(gray, "out"), (green, "out"), (tiling, "out")];
         let mut last = flip;
         for info in &KINDS {
-            if graph.nodes.iter().any(|node| node.kind == info.kind) {
+            // What these do depends on other nodes: see material_functions.rs.
+            let is_other = matches!(
+                info.kind,
+                Kind::MaterialFunction | Kind::FunctionOutput | Kind::NamedRerouteUsage
+            );
+            if is_other || graph.nodes.iter().any(|node| node.kind == info.kind) {
                 continue;
             }
             let node = graph.add(info.kind, [0.0; 2]).unwrap();
