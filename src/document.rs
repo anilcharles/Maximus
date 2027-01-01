@@ -26,7 +26,9 @@ use crate::{
     procedural::{self, Generation},
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
-    scene::{Character, Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    scene::{
+        Character, Light, LightKeys, Material, Motion, Scene, SharedMaterials, around_ellipse,
+    },
     scripts::{AttachedScript, ScriptAsset},
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
@@ -1934,6 +1936,7 @@ impl Library {
         let place = |id| places.get(&id).copied();
         let mut maker = Maker::new(&document.materials, &place);
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
+        let mut shared_materials = SharedMaterials::default();
         // After the others, so that those keep their places.
         let made = self.all_made(document);
         self.displaced.start(false);
@@ -1969,7 +1972,13 @@ impl Library {
             };
             let shared = object.material.filter(|_| object.shape.has_material());
             let shared = shared.and_then(|id| maker.material(id));
-            let material = scene.material(shared.unwrap_or_else(|| material(object)));
+            // A generator can place millions, which only have a few materials.
+            let is_placed = place >= document.objects.len() && animated.is_none();
+            let mut add_material = |scene: &mut Scene, material| match is_placed {
+                true => shared_materials.place(scene, material),
+                false => scene.material(material),
+            };
+            let material = add_material(&mut scene, shared.unwrap_or_else(|| material(object)));
             if shared.is_none()
                 && let Some(animated) = changes(&[Property::Color, Property::Rough, Property::Glow])
             {
@@ -2119,7 +2128,7 @@ impl Library {
             for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
                     Some(_) if shared.is_some() => material,
-                    Some(own) => scene.material(*own),
+                    Some(own) => add_material(&mut scene, *own),
                     None if is_bark(index, own) => bark,
                     None => material,
                 };

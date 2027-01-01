@@ -811,6 +811,17 @@ mod tests {
     }
 
     #[test]
+    fn what_looks_the_same_shares_its_material() {
+        let document = scene(Layer {
+            density: 60.0,
+            ..Layer::default()
+        });
+        let scene = Library::new().scene(&document, Moves::Game);
+        assert!(scene.objects.len() > 100, "{}", scene.objects.len());
+        assert!(scene.materials.len() < 5, "{}", scene.materials.len());
+    }
+
+    #[test]
     fn it_is_the_same_every_time_and_keeps_its_distance() {
         let document = scene(Layer {
             density: 60.0,

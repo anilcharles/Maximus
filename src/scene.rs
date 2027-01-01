@@ -1,7 +1,7 @@
 //! What a scene is made of. The same time always gives the same scene.
 
 use crate::environment::Environment;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use glam::{Mat4, Vec3};
 
@@ -94,6 +94,36 @@ impl Material {
             graph: 0,
             parameters: 0,
         }
+    }
+
+    /// The same for two that are equal.
+    fn key(&self) -> [u32; 17] {
+        let image = |image: Option<usize>| image.map_or(u32::MAX, |image| image as u32);
+        let Images {
+            color,
+            normal,
+            surface,
+            cutoff,
+        } = self.images;
+        [
+            self.color.x.to_bits(),
+            self.color.y.to_bits(),
+            self.color.z.to_bits(),
+            self.roughness.to_bits(),
+            self.metallic.to_bits(),
+            self.emission.to_bits(),
+            self.translucent.to_bits(),
+            self.dull.to_bits(),
+            self.scatter.to_bits(),
+            u32::from(self.see_through),
+            u32::from(self.two_sided),
+            image(color),
+            image(normal),
+            image(surface),
+            cutoff.to_bits(),
+            self.graph,
+            self.parameters,
+        ]
     }
 
     /// Parts of it are not there.
@@ -415,6 +445,18 @@ impl Character {
             || is_still
             || !playing.changed_after(a.min(b))
                 && playing.pose(a, &self.rig) == playing.pose(b, &self.rig)
+    }
+}
+
+/// The materials that many objects share, and their places in `Scene::materials`.
+#[derive(Default)]
+pub struct SharedMaterials(HashMap<[u32; 17], usize>);
+
+impl SharedMaterials {
+    /// Only for what never changes its material.
+    pub fn place(&mut self, scene: &mut Scene, material: Material) -> usize {
+        let place = self.0.entry(material.key());
+        *place.or_insert_with(|| scene.material(material))
     }
 }
 
