@@ -489,6 +489,7 @@ impl Game {
         &self.host().stage
     }
 
+    /// A script wants the game to start from the beginning.
     pub fn restarts(&self) -> bool {
         self.host().restarts
     }
@@ -501,6 +502,7 @@ impl Game {
         })
     }
 
+    /// If scripts changed how the scene looks since this was asked last.
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.host_mut().changed)
     }
@@ -551,6 +553,7 @@ impl Game {
         self.host().following.is_some() || self.host().uses_mouse
     }
 
+    /// If the picture is seen from where a script put the camera, or from behind an object.
     pub fn moves_camera(&self) -> bool {
         self.host().following.is_some() || self.host().placed_camera
     }
@@ -665,8 +668,7 @@ impl Host {
                 if object.hidden {
                     continue;
                 }
-                let place = (self.physics.as_ref()).and_then(|physics| physics.place_now(index));
-                let at = place.map_or(object.position, |(at, _)| at);
+                let (at, _) = self.place(index);
                 let square = crowd.squares.entry(Crowd::square(at)).or_default();
                 square.push((index, apart, at));
             }
@@ -732,9 +734,7 @@ impl Host {
             "There is no scene called {name}. There is: {}.",
             scenes.join(", ")
         );
-        if self.complained.insert(text.clone()) {
-            self.say(Level::Warning, &text);
-        }
+        self.complain(text);
     }
 
     fn remember(&mut self, name: String, value: String) -> Result<(), wasmi::Error> {
@@ -823,14 +823,20 @@ impl Host {
         }
     }
 
+    /// Where an object is now, and how it is turned. Physics knows better than the document.
+    fn place(&self, index: usize) -> (Vec3, Quat) {
+        let place = (self.physics.as_ref()).and_then(|physics| physics.place_now(index));
+        let object = &self.document.objects[index];
+        place.unwrap_or_else(|| (object.position, object.turn()))
+    }
+
     fn get(&self, object: u32, what: u32) -> Vec3 {
         let Some(index) = self.object(object) else {
             return Vec3::ZERO;
         };
         let object = &self.document.objects[index];
         let physics = self.physics.as_ref();
-        let place = physics.and_then(|physics| physics.place_now(index));
-        let (position, turn) = place.unwrap_or((object.position, object.turn()));
+        let (position, turn) = self.place(index);
         match what {
             0 => position,
             // As the script said it, because the same turn can be written in many ways.
@@ -860,12 +866,8 @@ impl Host {
             );
             return;
         }
-        let place = self
-            .physics
-            .as_ref()
-            .and_then(|physics| physics.place_now(index));
+        let (position, turn) = self.place(index);
         let object = &mut self.document.objects[index];
-        let (position, turn) = place.unwrap_or((object.position, object.turn()));
         match what {
             0 => self.put(index, (value, turn)),
             1 => {
@@ -1314,6 +1316,13 @@ fn write(caller: &mut Of, place: u32, numbers: &[f32]) -> Result<(), wasmi::Erro
     Ok(())
 }
 
+fn put(memory: &mut [u8], place: u32, bytes: &[u8]) -> Result<(), wasmi::Error> {
+    let place = place as usize;
+    let room = memory.get_mut(place..place + bytes.len());
+    room.ok_or_else(bad_place)?.copy_from_slice(bytes);
+    Ok(())
+}
+
 fn read_text(caller: &mut Of, place: u32, length: u32) -> Result<String, wasmi::Error> {
     let (memory, _) = memory(caller)?;
     let place = place as usize;
@@ -1391,8 +1400,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             };
             let text = text.unwrap_or_default();
             if text.len() <= most as usize {
-                let room = memory.get_mut(out as usize..out as usize + text.len());
-                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+                put(memory, out, text.as_bytes())?;
             }
             Ok(text.len() as u32)
         },
@@ -1493,9 +1501,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let (memory, host) = memory(&mut caller)?;
             let name = (host.object(object)).map_or("", |index| &host.document.objects[index].name);
             let length = name.len().min(most as usize);
-            let room = memory.get_mut(out as usize..out as usize + length);
-            let room = room.ok_or_else(bad_place)?;
-            room.copy_from_slice(&name.as_bytes()[..length]);
+            put(memory, out, &name.as_bytes()[..length])?;
             Ok(length as u32)
         },
     )?;
@@ -1760,8 +1766,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 return Ok(NOTHING);
             };
             if text.len() <= most as usize {
-                let room = memory.get_mut(out as usize..out as usize + text.len());
-                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+                put(memory, out, text.as_bytes())?;
             }
             Ok(text.len() as u32)
         },
@@ -2558,6 +2563,50 @@ impl Door for Gate {
     }
 
     #[test]
+    fn a_locked_door_says_so_every_time() {
+        use crate::scripts::Start;
+        let gate = "use maximus::*;
+door! { pub struct Gate {} }
+impl Door for Gate {
+    fn leaf() -> Leaf { Leaf::new().needs(\"keys\") }
+    fn refused(&mut self, _me: Object, _who: Object) { log(\"locked\"); }
+}";
+        // There, away and there again.
+        let walks = "let place = if self.count / 60 == 1 { 20.0 } else { 1.0 };
+            me.set_position(vec3(0.0, 0.9, place));";
+        let mut test = Test::of(with_kind(Start::Door, gate, walks));
+        test.play(3.0);
+        assert_eq!(test.said(), ["locked", "locked"]);
+    }
+
+    #[test]
+    fn a_place_that_works_once_is_over_when_who_was_there_is_gone() {
+        use crate::scripts::Start;
+        let goal = "use maximus::*;
+trigger! { pub struct Goal {} }
+impl Trigger for Goal {
+    fn zone() -> Zone { Zone::new().once(true) }
+    fn entered(&mut self, _me: Object, _who: Object) { log(\"entered\"); }
+}";
+        // The one inside is taken away. Another one with its name comes later.
+        let goes = "if self.count == 1 && me.name() == \"Player\" {
+                me.set_position(vec3(0.0, 0.5, 0.0));
+            }
+            if self.count == 30 && me.name() == \"Player\" { me.remove(); }";
+        let mut document = with_kind(Start::Trigger, goal, goes);
+        let makes = "self.count += 1;
+            if self.count == 90 { spawn(\"Player\", vec3(0.0, 0.5, 0.0)); }";
+        let maker = document.add_script("maker", Some(&script("", makes, "")));
+        document.attach(&[1], maker).unwrap();
+        document.save_reusable(0).unwrap();
+        let mut test = Test::of(document);
+        test.play(4.0);
+        let error = test.game().take_error();
+        assert_eq!(error, None);
+        assert_eq!(test.said(), ["entered"]);
+    }
+
+    #[test]
     fn shots_hit_what_is_in_front_and_not_who_shot() {
         use crate::scripts::Start;
         let shoots = "if self.count == 10 {
@@ -2982,22 +3031,10 @@ impl Script for Horn {
         let own = horn.sound.as_mut().unwrap();
         (own.starts, own.sound) = (false, Some(7));
         document.objects.push(horn);
-        document.sounds.push(Arc::new(SoundAsset {
-            id: 7,
-            name: "Hum".into(),
-            file: "hum.ogg".into(),
-            cue: None,
-            music: None,
-            volume: 1.0,
-            pitch: 1.0,
-            repeats: false,
-            streams: false,
-            plays_in_pause: false,
-            group: None,
-            priority: crate::mixer::USUAL_PRIORITY,
-            attenuation: None,
-            folder: None,
-        }));
+        let mut hum = SoundAsset::of_file("Hum".into(), "hum.ogg".into(), None);
+        hum.id = 7;
+        document.sounds.push(Arc::new(hum));
+
         let parameter = |name: &str, choices: &[&str]| CueKind::Parameter {
             name: name.into(),
             choices: choices.iter().map(|name| name.to_string()).collect(),

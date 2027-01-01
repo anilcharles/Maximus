@@ -15,6 +15,7 @@ use crate::{
     material_graph::{Graph, Kind, Value},
     mesh::Mesh,
     procedural::noise,
+    read_files::in_parallel,
 };
 
 /// The limits of the numbers. The inspector and the AI tools have the same.
@@ -342,20 +343,7 @@ impl Terrain {
             Arc::new(mesh.with_lods())
         };
         let count = patches * patches;
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let mut meshes: Vec<Option<Arc<Mesh>>> = vec![None; count];
-        std::thread::scope(|scope| {
-            let each = count.div_ceil(threads);
-            for (first, part) in meshes.chunks_mut(each).enumerate() {
-                let build = &build;
-                scope.spawn(move || {
-                    for (index, mesh) in part.iter_mut().enumerate() {
-                        *mesh = Some(build(first * each + index));
-                    }
-                });
-            }
-        });
-        let meshes: Vec<_> = meshes.into_iter().flatten().collect();
+        let meshes = in_parallel((0..count).collect(), usize::MAX, build);
         let corners = meshes.iter().map(|mesh| mesh.corners());
         let corners = corners.fold(
             [Vec3::INFINITY, Vec3::NEG_INFINITY],

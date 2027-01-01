@@ -89,6 +89,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/material_editor.rs` | What the Material Editor does: every change to materials and images |
 | `src/material_ui.rs` | The panels of the Material Editor, and materials in the inspector and assets |
 | `src/graph_ui.rs` | The nodes in the Material Editor |
+| `src/graph_canvas.rs` | What every panel with nodes needs: where it looks, the background, wires and comments |
 | `src/material_preview.rs` | The pictures of materials on a ball, a cube or a plane |
 | `src/material_tools.rs` | What AI tools can do with materials |
 | `src/procedural.rs` | Procedural generation: rules that place things on surfaces |

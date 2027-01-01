@@ -6,8 +6,8 @@ use std::{
 };
 
 use egui::{
-    Align2, Area, Color32, CornerRadius, Event, Frame, Id, Key, MouseWheelUnit, Order, Painter,
-    PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, vec2,
+    Align2, Color32, Key, Painter, PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke,
+    StrokeKind, Ui, Vec2, vec2,
 };
 
 use crate::{
@@ -15,7 +15,11 @@ use crate::{
     document::Document,
     editor::{Command, Editor},
     editor_ui::COMMAND,
-    graph_ui::{NODE, NODE_EDGE, View, curve, distance, letters, paint_grid, paint_wire},
+    graph_canvas::{
+        BACKGROUND, Comment, MenuEnd, NODE_EDGE, STEP, View, curve, distance, group_row, letters,
+        paint_body, paint_box, paint_grid, paint_hint, paint_wire, select, show_menu, snapped,
+        typed_number, typing_field,
+    },
     material_editor::Asset,
     sound_ui::{length_text, paint_wave},
     sounds::SoundAsset,
@@ -23,7 +27,6 @@ use crate::{
     widgets::*,
 };
 
-pub const STEP: f32 = 8.0;
 const WIDTH: f32 = 160.0;
 const HEAD: f32 = 24.0;
 const ROW: f32 = 20.0;
@@ -537,10 +540,10 @@ fn target(cue: &Cue, point: Pos2, zoom: f32) -> Target {
     }
     for node in cue.nodes.iter().rev().filter(is_comment) {
         let rect = rect_of(node);
-        if Rect::from_min_size(rect.max - Vec2::splat(16.0), Vec2::splat(18.0)).contains(point) {
+        if Comment::corner(rect).contains(point) {
             return Target::Corner(node.id);
         }
-        if rect.with_max_y(rect.top() + HEAD).contains(point) {
+        if rect.with_max_y(rect.top() + Comment::HEAD).contains(point) {
             return Target::Node(node.id);
         }
     }
@@ -635,21 +638,7 @@ fn related(cue: &Cue, nodes: &[u32]) -> HashSet<u32> {
 
 /// A kind of node in a list, with the color of its group.
 pub fn kind_row(ui: &mut Ui, kind: &CueKind, name: &str, marked: bool) -> egui::Response {
-    let row = crate::widgets::Row {
-        // Room for the color.
-        icon: Some(crate::icons::EMPTY),
-        text: name,
-        right: "",
-        selected: marked,
-        dim: false,
-        indent: 0.0,
-    };
-    let response = row.show(ui, 22.0, 10.0);
-    let middle = response.rect.left_center() + vec2(18.0, 0.0);
-    let dot = Rect::from_center_size(middle, Vec2::splat(8.0));
-    let color = group_color(kind.facts().group);
-    ui.painter().rect_filled(dot, 2.0, color);
-    response
+    group_row(ui, name, "", marked, group_color(kind.facts().group))
 }
 
 impl Editor {
@@ -666,7 +655,10 @@ impl Editor {
         if !self.cues.views.contains_key(&id) {
             self.show_cue_nodes(&[], 0.6);
         }
-        self.move_cue(ui, &response, id);
+        let is_held = self.cues.held.is_some();
+        if let Some(view) = self.cues.views.get_mut(&id) {
+            view.follow(ui, &response, rect, is_held);
+        }
         let view = self.cues.views[&id];
         if self.can_edit() {
             self.use_cue_mouse(ui, &response, &cue, view);
@@ -689,21 +681,13 @@ impl Editor {
         let Some((id, cue)) = self.shown_cue() else {
             return;
         };
-        let rect = self.graph_rect;
         let chosen = cue.nodes.iter().filter(|node| nodes.contains(&node.id));
         let around = match nodes.is_empty() {
             true => bounds_of(cue.nodes.iter()),
             false => bounds_of(chosen),
         };
-        let room = rect.shrink(24.0).size().max(Vec2::splat(1.0));
-        let zoom = (room / around.size().max(Vec2::splat(1.0))).min_elem();
-        let zoom = zoom.clamp(least, 1.0);
-        let mut offset = rect.size() / 2.0 - around.center().to_vec2() * zoom;
-        // The Output is on the right, and matters most if not all of it fits.
-        if around.width() * zoom > room.x {
-            offset.x = rect.width() - 24.0 - around.right() * zoom;
-        }
-        self.cues.views.insert(id, View { offset, zoom });
+        let view = View::around(around, self.graph_rect, least);
+        self.cues.views.insert(id, view);
     }
 
     /// Shows the selected nodes, or all.
@@ -719,52 +703,9 @@ impl Editor {
 
     pub fn zoom_cue(&mut self, zoom: f32, around: Option<Pos2>) {
         let rect = self.graph_rect;
-        let around = around.unwrap_or(rect.center()) - rect.min;
         let shown = self.cues.shown;
         if let Some(view) = shown.and_then(|id| self.cues.views.get_mut(&id)) {
-            let zoom = zoom.clamp(0.25, 2.0);
-            view.offset = around - (around - view.offset) * zoom / view.zoom;
-            view.zoom = zoom;
-        }
-    }
-
-    fn move_cue(&mut self, ui: &Ui, response: &egui::Response, id: u32) {
-        let (moved, space) = ui.input(|input| (input.pointer.delta(), input.key_down(Key::Space)));
-        let is_moving = response.dragged_by(PointerButton::Secondary)
-            || response.dragged_by(PointerButton::Middle)
-            || response.dragged_by(PointerButton::Primary) && space && self.cues.held.is_none();
-        if is_moving {
-            if let Some(view) = self.cues.views.get_mut(&id) {
-                view.offset += moved;
-            }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
-        if !response.contains_pointer() {
-            return;
-        }
-        let pointer = response.hover_pos();
-        for event in ui.input(|input| input.events.clone()) {
-            let factor = match event {
-                Event::Zoom(factor) => factor,
-                Event::MouseWheel {
-                    unit: MouseWheelUnit::Point,
-                    delta,
-                    modifiers,
-                    ..
-                } if !modifiers.command && !modifiers.ctrl => {
-                    // Two fingers on a trackpad. Only a mouse wheel moves in whole lines.
-                    if let Some(view) = self.cues.views.get_mut(&id) {
-                        view.offset += delta;
-                    }
-                    continue;
-                }
-                Event::MouseWheel { unit, delta, .. } => match unit {
-                    MouseWheelUnit::Point => (delta.y * 0.01).exp(),
-                    _ => (delta.y * 0.12).exp(),
-                },
-                _ => continue,
-            };
-            self.zoom_cue(self.cue_zoom() * factor, pointer);
+            view.zoom_to(zoom, rect, around.unwrap_or(rect.center()));
         }
     }
 
@@ -836,14 +777,7 @@ impl Editor {
     }
 
     fn select_cue_node(&mut self, id: u32, adds: bool) {
-        let nodes = &mut self.cues.nodes;
-        if !adds {
-            *nodes = vec![id];
-        } else if let Some(known) = nodes.iter().position(|known| *known == id) {
-            nodes.remove(known);
-        } else {
-            nodes.push(id);
-        }
+        select(&mut self.cues.nodes, id, adds);
     }
 
     /// A double click: a cue opens in its own tab, and others get a name.
@@ -976,10 +910,8 @@ impl Editor {
         lands: bool,
         small: bool,
     ) {
-        let snapped = |value: f32| match lands {
-            true => (value / STEP).round() * STEP,
-            false => value,
-        };
+        // They follow the mouse exactly, and only land on the grid.
+        let snapped = |value: f32| if lands { snapped(value) } else { value };
         match &mut self.cues.held {
             Some(Held::Nodes { start, places }) => {
                 let moved = (point - *start) / view.zoom;
@@ -1166,37 +1098,18 @@ impl Editor {
         let Some(mut menu) = self.cues.menu.take() else {
             return;
         };
-        let area = Area::new(Id::unique("cue menu"))
-            .kind(egui::UiKind::Menu)
-            .order(Order::Foreground)
-            .fixed_pos(menu.place)
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
-                let frame = match menu.kind {
-                    MenuKind::Number(..) => Frame::NONE,
-                    _ => Frame::menu(ui.style()),
-                };
-                frame
-                    .show(ui, |ui| self.cue_menu_content(ui, cue, &mut menu))
-                    .inner
-            });
-        let outside = ui.input(|input| {
-            input.key_pressed(Key::Escape)
-                || input.pointer.any_pressed()
-                    && !(input.pointer.interact_pos())
-                        .is_some_and(|at| area.response.rect.contains(at))
+        let looks = [matches!(menu.kind, MenuKind::Number(..)), menu.is_new];
+        let end = show_menu(ui, "cue menu", menu.place, looks, |ui| {
+            self.cue_menu_content(ui, cue, &mut menu)
         });
-        let done = area.inner || area.response.should_close() || outside && !menu.is_new;
         menu.is_new = false;
-        let gives_up = ui.input(|input| input.key_pressed(Key::Escape));
-        if done
-            && !gives_up
+        if end == MenuEnd::Done
             && let MenuKind::Number(id, field, _) = menu.kind
         {
             self.take_cue_number(cue, id, field, &menu.search);
         }
         // A click with the other button may have opened the next one already.
-        if !done && self.cues.menu.is_none() {
+        if end == MenuEnd::Stays && self.cues.menu.is_none() {
             self.cues.menu = Some(menu);
         }
     }
@@ -1206,13 +1119,8 @@ impl Editor {
             return;
         };
         let text = text.trim().trim_start_matches('±');
-        // Germans type a comma.
-        let text = text.trim_end_matches(facts.around[1].trim()).trim();
-        let text = text.replace(',', ".").replace('\u{2212}', "-");
-        if text == short_number(facts.value.into()) {
-            return;
-        }
-        if let Some(number) = text.parse::<f32>().ok().filter(|number| number.is_finite()) {
+        let text = text.trim_end_matches(facts.around[1].trim());
+        if let Some(number) = typed_number(text, facts.value) {
             self.edit_cue(|cue| {
                 set_field(cue, id, field, number);
                 Ok(())
@@ -1226,22 +1134,9 @@ impl Editor {
         match menu.kind.clone() {
             MenuKind::Add(at, from) => self.add_node_menu(ui, cue, menu, at, from),
             MenuKind::Number(_, _, size) => {
-                let field = TextEdit::singleline(&mut menu.search)
-                    .margin(egui::Margin::symmetric(5, 0))
-                    .font(font(NORMAL))
-                    .text_color(BRIGHT)
-                    .align(Align2::RIGHT_CENTER);
-                let field = ui.add_sized(size, field);
-                if menu.is_new {
-                    let end = egui::text::CCursor::new(menu.search.chars().count());
-                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
-                    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
-                        .unwrap_or_default();
-                    state.cursor.set_char_range(Some(all));
-                    state.store(ui.ctx(), field.id);
-                    field.request_focus();
-                }
-                field.lost_focus()
+                let end = Align2::RIGHT_CENTER;
+                let text = &mut menu.search;
+                typing_field(ui, size, text, font(NORMAL), end, menu.is_new).lost_focus()
             }
             MenuKind::Choices(id) => {
                 let kind = cue.node(id).map(|node| &node.kind);
@@ -1400,15 +1295,14 @@ impl Editor {
         let wanted = self.cues.searches[0].trim().to_lowercase();
         for node in &cue.nodes {
             if matches!(node.kind, CueKind::Comment { .. }) {
-                let chosen = self.cues.nodes.contains(&node.id);
-                paint_comment(
-                    painter,
-                    node,
-                    &self.document.cue_title(node),
-                    rect,
-                    view,
-                    chosen,
-                );
+                let comment = Comment {
+                    place: rect_of(node),
+                    title: &self.document.cue_title(node),
+                    letters: 12.5,
+                    color: COMMENT,
+                    selected: self.cues.nodes.contains(&node.id),
+                };
+                comment.paint(painter, rect, view);
             }
         }
         let lifted = match &self.cues.held {
@@ -1521,10 +1415,7 @@ impl Editor {
         let (from, mut end, is_held) = match (&self.cues.held, pointer, waiting) {
             (Some(Held::Box { start, .. }), Some(pointer), _) => {
                 let start = view.to_window(rect, (*start).into());
-                let fill = FOCUS.gamma_multiply(0.12);
-                let line = Stroke::new(1.0, FOCUS);
-                let area = Rect::from_two_pos(start, pointer);
-                painter.rect(area, 0.0, fill, line, StrokeKind::Inside);
+                paint_box(painter, start, pointer);
                 return;
             }
             (Some(Held::Wire { from, .. }), Some(pointer), _) => (*from, pointer, true),
@@ -1557,14 +1448,7 @@ impl Editor {
         };
         paint_wire(painter, line, 2.0 * view.zoom.max(0.6), WIRE);
         if let Some((text, color)) = hint {
-            let galley = painter.layout(text, font(NORMAL), color, 300.0);
-            let size = galley.size() + vec2(16.0, 8.0);
-            let place = end + vec2(16.0, 18.0);
-            let place = place.min(rect.max - size - Vec2::splat(4.0));
-            let place = place.max(rect.min + Vec2::splat(4.0));
-            let area = Rect::from_min_size(place, size);
-            painter.rect(area, 4.0, MENU, Stroke::new(1.0, EDGE), StrokeKind::Inside);
-            painter.galley(place + vec2(8.0, 4.0), galley, color);
+            paint_hint(painter, rect, end, text, color);
         }
     }
 }
@@ -1585,46 +1469,6 @@ pub fn add_input(cue: &mut Cue, id: u32) -> Result<(), String> {
         input.from = from;
     }
     Ok(())
-}
-
-fn paint_comment(
-    painter: &Painter,
-    node: &CueNode,
-    title: &str,
-    rect: Rect,
-    view: View,
-    selected: bool,
-) {
-    let own = rect_of(node);
-    let area = Rect::from_min_max(view.to_window(rect, own.min), view.to_window(rect, own.max));
-    let color = COMMENT;
-    painter.rect_filled(area, 4.0, color.gamma_multiply(0.22));
-    let head = area.with_max_y(area.top() + HEAD * view.zoom);
-    let top = CornerRadius {
-        nw: 4,
-        ne: 4,
-        sw: 0,
-        se: 0,
-    };
-    painter.rect_filled(head, top, color);
-    let edge = if selected {
-        Stroke::new(2.0, FOCUS)
-    } else {
-        Stroke::new(1.0, color)
-    };
-    painter.rect_stroke(area, 4.0, edge, StrokeKind::Inside);
-    let corner = area.max - Vec2::splat(4.0);
-    let side = 9.0 * view.zoom;
-    let line = Stroke::new(2.0, color.gamma_multiply(1.4));
-    painter.line_segment([corner, corner - vec2(side, 0.0)], line);
-    painter.line_segment([corner, corner - vec2(0.0, side)], line);
-    painter.with_clip_rect(head.intersect(rect)).text(
-        head.left_center() + vec2(9.0 * view.zoom, 0.0),
-        Align2::LEFT_CENTER,
-        title,
-        bold(letters(12.5, view.zoom)),
-        BRIGHT,
-    );
 }
 
 /// What decides how a node looks.
@@ -1655,17 +1499,9 @@ impl NodeLook<'_> {
             return;
         }
         let round = (5.0 * zoom).round().clamp(2.0, 10.0) as u8;
-        let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
-        painter.rect_filled(shadow, round, Color32::from_black_alpha(110));
-        painter.rect_filled(area, round, NODE);
         let head = Rect::from_min_max(area.min, at(WIDTH, HEAD));
-        let top = CornerRadius {
-            nw: round,
-            ne: round,
-            sw: 0,
-            se: 0,
-        };
-        painter.rect_filled(head, top, group_color(node.kind.facts().group));
+        let color = group_color(node.kind.facts().group);
+        paint_body(painter, [area, head], round, color, zoom);
         let room = head.with_max_x(head.right() - 12.0 * zoom);
         let inside = painter.with_clip_rect(room.intersect(painter.clip_rect()));
         let name = bold(letters(12.5, zoom));
@@ -1783,8 +1619,11 @@ impl NodeLook<'_> {
             let color = if is_word { WORD } else { WIRE };
             let radius = 4.2 * zoom;
             painter.circle_filled(place, radius + 2.0 * zoom, NODE_EDGE);
-            let hole = Color32::from_rgb(27, 29, 31);
-            let fill = if has_wire(self.cue, pin) { color } else { hole };
+            let fill = if has_wire(self.cue, pin) {
+                color
+            } else {
+                BACKGROUND
+            };
             let line = Stroke::new(1.8 * zoom.max(0.7), color);
             painter.circle(place, radius, fill, line);
         }
@@ -1804,8 +1643,11 @@ impl NodeLook<'_> {
             pin => self.cue.is_sound(pin.node()),
         };
         let color = if is_sound { LIT } else { WORD };
-        let hole = Color32::from_rgb(27, 29, 31);
-        let fill = if has_wire(self.cue, pin) { color } else { hole };
+        let fill = if has_wire(self.cue, pin) {
+            color
+        } else {
+            BACKGROUND
+        };
         let line = Stroke::new(1.8 * zoom.max(0.7), color);
         let radius = 4.2 * zoom;
         if is_sound {
@@ -1907,7 +1749,7 @@ fn shape_line(kind: &CueKind, area: Rect) -> Vec<Pos2> {
 
 #[cfg(test)]
 pub mod tests {
-    use egui::Modifiers;
+    use egui::{Event, Modifiers};
 
     use super::*;
     use crate::{cues::CueInput, sound_editor::SoundAct};

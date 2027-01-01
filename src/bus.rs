@@ -35,6 +35,10 @@ const HIGHEST: f32 = 20_000.0;
 pub struct Number(AtomicU32);
 
 impl Number {
+    pub fn of(value: f32) -> Self {
+        Self(AtomicU32::new(value.to_bits()))
+    }
+
     pub fn get(&self) -> f32 {
         f32::from_bits(self.0.load(Ordering::Relaxed))
     }
@@ -349,6 +353,10 @@ impl Effect for Bus {
             right = right.max(frame.right.abs());
             least = least.min(change);
         }
+        // In silence it would come close to zero and stay there, as in `Cut`.
+        if self.loud < 1e-15 {
+            self.loud = 0.0;
+        }
         let falls = gain(-METER_FALLS * passed);
         self.left = left.max(self.left * falls);
         self.right = right.max(self.right * falls);
@@ -500,6 +508,9 @@ mod tests {
         assert!(desk.board.meter(1).held > 13.0);
         // What is quiet stays so.
         is_near(desk.play(1, 440.0, 0.05, 1.5), 0.05);
+        // Silence is exactly that after a while.
+        desk.play(1, 440.0, 0.0, 6.0);
+        assert_eq!(desk.buses[1].loud, 0.0);
         let effects = &mut desk.group().effects;
         effects.compressor.on = false;
         effects.limiter = crate::mixer::Effect { on: true, at: -6.0 };

@@ -43,6 +43,7 @@ mod game;
 mod gfx;
 mod glass;
 mod gpu;
+mod graph_canvas;
 mod graph_layout;
 mod graph_ui;
 mod hearing;

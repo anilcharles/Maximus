@@ -362,6 +362,7 @@ impl Builds {
         is_same(sources, scripts).then_some(outcome)
     }
 
+    /// If Rust's part for WebAssembly is being installed right now.
     pub fn is_setting_up(&self) -> bool {
         self.setup.is_some()
     }
@@ -641,10 +642,17 @@ fn api(rustc: &Path) -> Result<PathBuf, Outcome> {
     {
         return Ok(file.clone());
     }
-    let failed = |error: std::io::Error| Outcome::Failed(format!("Could not build code: {error}"));
     tidy_up();
-    let folder = own_folder().map_err(failed)?;
-    std::fs::write(folder.join("maximus.rs"), API).map_err(failed)?;
+    let folder = own_folder().map_err(not_built)?;
+    let file = build_api(rustc, &folder).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&folder);
+    })?;
+    *known = Some((version, file.clone()));
+    Ok(file)
+}
+
+fn build_api(rustc: &Path, folder: &Path) -> Result<PathBuf, Outcome> {
+    std::fs::write(folder.join("maximus.rs"), API).map_err(not_built)?;
     let options = [
         "--crate-type",
         "rlib",
@@ -652,7 +660,7 @@ fn api(rustc: &Path) -> Result<PathBuf, Outcome> {
         "maximus",
         "maximus.rs",
     ];
-    let (worked, said) = compile(rustc, &folder, &options).map_err(Outcome::Failed)?;
+    let (worked, said) = compile(rustc, folder, &options).map_err(Outcome::Failed)?;
     if !worked {
         // The library of Rust itself is missing for WebAssembly.
         if said.contains("E0463") {
@@ -665,9 +673,11 @@ fn api(rustc: &Path) -> Result<PathBuf, Outcome> {
         let text = format!("The Rust compiler is not ready: {}", first.trim());
         return Err(Outcome::Failed(text));
     }
-    let file = folder.join("libmaximus.rlib");
-    *known = Some((version, file.clone()));
-    Ok(file)
+    Ok(folder.join("libmaximus.rlib"))
+}
+
+fn not_built(error: std::io::Error) -> Outcome {
+    Outcome::Failed(format!("Could not build code: {error}"))
 }
 
 /// Compiles all files of a project.
@@ -689,7 +699,7 @@ pub fn build(scripts: &[Arc<ScriptAsset>]) -> Outcome {
     };
     let folder = match own_folder() {
         Ok(folder) => folder,
-        Err(error) => return Outcome::Failed(format!("Could not build code: {error}")),
+        Err(error) => return not_built(error),
     };
     let outcome = build_in(&folder, &rustc, &api, scripts).unwrap_or_else(Outcome::Failed);
     let _ = std::fs::remove_dir_all(folder);
@@ -840,11 +850,11 @@ pub fn module_name(name: &str) -> String {
 /// What the script of a file is called: `my_player` becomes `MyPlayer`.
 fn type_name(module: &str) -> String {
     #[rustfmt::skip]
-    const KNOWN: [&str; 32] = [
+    const KNOWN: [&str; 35] = [
         "Script", "Vec3", "Object", "Key", "Hit", "Kind", "Setting", "Settings", "Value", "String",
         "Vec", "Option", "Box", "Enemy", "Game", "Body", "Timer", "Character", "Walk", "Pickup",
         "Item", "Projectile", "Flight", "Flying", "Door", "Leaf", "Swinging", "Trigger", "Zone",
-        "Looking", "Spawner", "Supply",
+        "Looking", "Spawner", "Supply", "Sound", "SoundGroup", "SoundValue",
     ];
     let words = module.split('_').map(crate::editor_ui::capitalized);
     let name: String = words.collect();
@@ -1268,6 +1278,10 @@ impl Game for {name} {{
 pub const PLAYER: &str = include_str!("player_script.rs");
 
 impl Object {
+    pub fn has_script(&self, script: u32) -> bool {
+        self.scripts.iter().any(|given| given.script == script)
+    }
+
     /// Changes its scripts in the same way as those of another object.
     pub fn take_script_changes(&mut self, before: &[AttachedScript], after: &[AttachedScript]) {
         if before == after {
@@ -1307,6 +1321,7 @@ impl Document {
         self.scripts.iter().find(|script| script.id == id)
     }
 
+    /// To change a file. Others that still hold it, such as the steps of undo, keep the old one.
     pub fn script_mut(&mut self, id: u32) -> Result<&mut ScriptAsset, String> {
         let known = self.scripts.iter_mut().find(|known| known.id == id);
         let known = known.ok_or_else(|| format!("There is no script {id}."))?;
@@ -1542,6 +1557,32 @@ pub mod tests {
         document.add_script("lift", None);
         document.add_script("helper", Some("use crate::lift::*;\npub fn a(_: &Lift) {}"));
         assert_eq!(built(&document.scripts).described[1], None);
+    }
+
+    #[test]
+    fn new_files_hide_nothing_of_the_engine() {
+        let lines = API.lines().filter_map(|line| line.strip_prefix("pub "));
+        let types = lines.filter_map(|line| {
+            let (kind, name) = line.split_once(' ')?;
+            let name = name
+                .split(|letter: char| !letter.is_alphanumeric())
+                .next()?;
+            matches!(kind, "struct" | "enum" | "trait" | "type").then_some(name)
+        });
+        let types: Vec<_> = types.collect();
+        assert!(types.contains(&"Sound"));
+        for name in types {
+            // `SoundGroup` is what a file named `sound_group` would be called.
+            let parts = name.chars().enumerate().map(|(at, letter)| {
+                let gap = if at > 0 && letter.is_uppercase() {
+                    "_"
+                } else {
+                    ""
+                };
+                format!("{gap}{}", letter.to_lowercase())
+            });
+            assert_eq!(type_name(&parts.collect::<String>()), format!("My{name}"));
+        }
     }
 
     #[test]

@@ -139,19 +139,11 @@ impl Lists {
             &empty_draws,
             Usage::STORAGE | Usage::INDIRECT | Usage::COPY_DST | Usage::COPY_SRC,
         );
-        let visible = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("visible objects"),
-            size: (u64::from(slots) * VIEWS as u64 * 4).max(4),
-            usage: Usage::STORAGE,
-            mapped_at_creation: false,
-        });
-        // New buffers are empty: nothing was seen yet.
-        let seen = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("seen objects"),
-            size: (u64::from(data.object_count) * 4).max(4),
-            usage: Usage::STORAGE,
-            mapped_at_creation: false,
-        });
+        let size = u64::from(slots) * VIEWS as u64 * 4;
+        let visible = gfx::empty_buffer(device, "visible objects", size, Usage::STORAGE);
+        // Nothing was seen yet.
+        let size = u64::from(data.object_count) * 4;
+        let seen = gfx::empty_buffer(device, "seen objects", size, Usage::STORAGE);
         let bindings = gfx::bind(
             device,
             &pipeline.get_bind_group_layout(0),
@@ -287,10 +279,7 @@ impl Visibility {
 
     /// Makes the lists of visible objects.
     pub fn cull(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("cull"),
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute("cull")),
-        });
+        let mut pass = gfx::compute_pass(encoder, profiler, "cull");
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.lists.bindings, &[]);
         pass.dispatch_workgroups(self.lists.object_count.div_ceil(64), 1, 1);
@@ -322,11 +311,7 @@ impl Visibility {
                 (9, gfx::view(pyramid)),
             ],
         );
-        let name = "cull late";
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(name),
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute(name)),
-        });
+        let mut pass = gfx::compute_pass(encoder, profiler, "cull late");
         pass.set_pipeline(&self.late);
         pass.set_bind_group(0, &bindings, &[]);
         pass.dispatch_workgroups(lists.object_count.div_ceil(64), 1, 1);
@@ -335,16 +320,7 @@ impl Visibility {
     /// How many objects and triangles the camera saw in the last frame that was drawn.
     #[cfg(test)]
     pub fn counts(&self, gpu: &crate::gpu::Gpu) -> [u64; 2] {
-        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: self.lists.draw_buffer.size(),
-            usage: Usage::MAP_READ | Usage::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.lists.draw_buffer, 0, &readback, 0, readback.size());
-        gpu.queue.submit([encoder.finish()]);
-        let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap());
+        let numbers = gfx::read_numbers(gpu, &self.lists.draw_buffer);
         let length = self.lists.draws_per_view * DRAW_LENGTH;
         let mut counts = [0; 2];
         for view in [CAMERA, LATE] {
