@@ -7,7 +7,7 @@
 //! to do. After "Virtual Shadow Maps" in Unreal Engine 5.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -181,7 +181,8 @@ pub struct VirtualShadows {
     pairs: wgpu::Buffer,
     bindings: Bindings,
     pages: Vec<Option<Page>>,
-    places: HashMap<Name, usize>,
+    /// For each `entry`, which of `pages` it is, counted from 1. 0 is none.
+    places: Vec<u32>,
     /// The pages that the last known frame needed.
     wanted: Vec<Name>,
     answers: Vec<Answer>,
@@ -247,13 +248,7 @@ impl Pipelines {
             count: gfx::compute_pipeline(device, "count pairs", &cull, "count_pairs"),
             make_room: gfx::compute_pipeline(device, "make room", &cull, "make_room"),
             write: gfx::compute_pipeline(device, "write pairs", &cull, "write_pairs"),
-            empty: pipeline(
-                device,
-                &module(device, graphs, false),
-                "vs_empty",
-                None,
-                false,
-            ),
+            empty: empty_pipeline(device, &module(device, graphs, false)),
             solid,
             cutout,
             tiles,
@@ -262,9 +257,11 @@ impl Pipelines {
     }
 }
 
+const LABEL: &str = "virtual shadow";
+
 fn module(device: &wgpu::Device, graphs: &Graphs, tiles: bool) -> wgpu::ShaderModule {
     let source = source();
-    gfx::material_shader(device, "virtual shadow", graphs, &source, tiles)
+    gfx::material_shader(device, LABEL, graphs, &source, tiles)
 }
 
 fn source() -> String {
@@ -283,60 +280,54 @@ fn draw_pipeline(
 ) -> wgpu::RenderPipeline {
     let module = module(device, graphs, tiles);
     match cutout {
-        true => pipeline(device, &module, "vs_page_cutout", Some("fs_cutout"), true),
-        false => pipeline(device, &module, "vs_page", None, true),
+        true => shadows::mesh_pipeline(device, LABEL, &module, "vs_page_cutout", Some("fs_cutout")),
+        false => shadows::mesh_pipeline(device, LABEL, &module, "vs_page", None),
     }
 }
 
-fn pipeline(
-    device: &wgpu::Device,
-    module: &wgpu::ShaderModule,
-    vertex: &str,
-    fragment: Option<&str>,
-    has_mesh: bool,
-) -> wgpu::RenderPipeline {
-    let buffers = [Some(shadows::vertices())];
+/// Fills pages with nothing, before anything is drawn into them.
+fn empty_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("virtual shadow"),
+        label: Some(LABEL),
         layout: None,
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(vertex),
+            entry_point: Some("vs_empty"),
             compilation_options: Default::default(),
-            buffers: if has_mesh { &buffers } else { &[] },
+            buffers: &[],
         },
         primitive: wgpu::PrimitiveState {
-            topology: match has_mesh {
-                true => wgpu::PrimitiveTopology::TriangleList,
-                false => wgpu::PrimitiveTopology::TriangleStrip,
-            },
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: shadows::FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(match has_mesh {
-                true => wgpu::CompareFunction::Less,
-                false => wgpu::CompareFunction::Always,
-            }),
+            depth_compare: Some(wgpu::CompareFunction::Always),
             stencil: Default::default(),
-            // Without this, sloped surfaces would cast shadows on themselves.
-            bias: wgpu::DepthBiasState {
-                constant: 0,
-                slope_scale: if has_mesh { 1.5 } else { 0.0 },
-                clamp: 0.0,
-            },
+            bias: Default::default(),
         }),
         multisample: Default::default(),
-        fragment: fragment.map(|entry| wgpu::FragmentState {
-            module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            targets: &[],
-        }),
+        fragment: None,
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// Whether a graph decides where some material has holes.
+fn has_graph_holes(scene: &Scene) -> bool {
+    (scene.materials.iter()).any(|material| material.is_cut_out() && material.graph != 0)
+}
+
+/// Whether shadows look the same after an edit of the materials. Only holes can be seen in them, not
+/// colors, which change all the time while someone picks one.
+fn have_same_holes(old: &Scene, new: &Scene) -> bool {
+    let pairs = old.materials.iter().zip(&new.materials);
+    old.materials.len() == new.materials.len()
+        && pairs
+            .into_iter()
+            .all(|(old, new)| old == new || !old.is_cut_out() && !new.is_cut_out())
+        && (old.graphs.parameters == new.graphs.parameters || !has_graph_holes(new))
 }
 
 /// The most that the wind can move anything this high above the foot of an object. `wind` is its
@@ -348,6 +339,7 @@ fn sway_reach(height: f32, wind: f32) -> f32 {
 }
 
 impl VirtualShadows {
+    /// All pages are in one texture, so what is drawn has to be cut off where its page ends.
     pub fn is_possible(device: &wgpu::Device) -> bool {
         device.features().contains(wgpu::Features::CLIP_DISTANCES)
     }
@@ -364,14 +356,7 @@ impl VirtualShadows {
             shadows::FORMAT,
             usage,
         );
-        let buffer = |label, size, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
+        let buffer = |label, size, usage| gfx::empty_buffer(device, label, size, usage);
         let storage = BufferUsages::STORAGE | BufferUsages::COPY_DST;
         let bits = (ENTRIES / 8) as u64;
         let params = buffer(
@@ -402,20 +387,14 @@ impl VirtualShadows {
             bindings: bind(&pipelines, shared, inputs),
             pipelines,
             atlas,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("virtual shadows"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                compare: Some(wgpu::CompareFunction::LessEqual),
-                ..Default::default()
-            }),
+            sampler: gfx::shadow_sampler(device, "virtual shadows"),
             params,
             pages_buffer,
             table_buffer,
             wanted_buffer,
             pairs,
             pages: vec![None; ATLAS_PAGES.element_product() as usize],
-            places: HashMap::new(),
+            places: vec![0; ENTRIES],
             wanted: Vec::new(),
             answers,
             sun: None,
@@ -441,10 +420,8 @@ impl VirtualShadows {
             self.bind_again(inputs, new_graphs);
         }
         let (new, time) = (inputs.scene, self.time);
-        let same_look = old.materials == new.materials
-            && old.graphs.parameters == new.graphs.parameters
-            && old.objects.len() == new.objects.len();
-        if replaced || new_graphs || !same_look {
+        let same_count = old.objects.len() == new.objects.len();
+        if replaced || new_graphs || !same_count || !have_same_holes(old, new) {
             self.outdate_all();
             return;
         }
@@ -454,7 +431,7 @@ impl VirtualShadows {
                 let speed = self.wind.length();
                 let reach = [old, new].map(|object| object.sway * speed);
                 let mesh = &inputs.data.meshes[new.mesh];
-                self.outdate_around(mesh, places, reach[0].max(reach[1]), LEVELS);
+                self.outdate_around(mesh, &places, reach[0].max(reach[1]), LEVELS);
             }
         }
     }
@@ -478,7 +455,7 @@ impl VirtualShadows {
 
     /// Draws again what shows a mesh at one of these places. `wind` is its speed, times how much the
     /// object sways.
-    fn outdate_around(&mut self, mesh: &MeshRange, places: [Mat4; 2], wind: f32, levels: usize) {
+    fn outdate_around(&mut self, mesh: &MeshRange, places: &[Mat4], wind: f32, levels: usize) {
         let Some(to_map) = self.sun.map(Sun::to_map) else {
             return;
         };
@@ -497,8 +474,8 @@ impl VirtualShadows {
                 let (low, high) = (low.max(*first), high.min(*first + WINDOW - 1));
                 for y in low.y..=high.y {
                     for x in low.x..=high.x {
-                        if let Some(slot) = self.places.get(&(level, IVec2::new(x, y)))
-                            && let Some(page) = &mut self.pages[*slot]
+                        if let Some(slot) = self.slot((level, IVec2::new(x, y)))
+                            && let Some(page) = &mut self.pages[slot]
                         {
                             (page.is_old, page.can_wait) = (true, false);
                         }
@@ -571,15 +548,16 @@ impl VirtualShadows {
             bent[mesh] = std::mem::replace(known, pose) != pose;
         }
         for object in scene.objects.iter().filter(|object| bent[object.mesh]) {
-            let places = [object.transform_at(now); 2];
-            self.outdate_around(&data.meshes[object.mesh], places, 0.0, LEVELS);
+            let place = [object.transform_at(now)];
+            self.outdate_around(&data.meshes[object.mesh], &place, 0.0, LEVELS);
         }
         let old_wind = std::mem::replace(&mut self.wind, wind);
         let wind_changed = old_wind != wind;
         if before == now && !wind_changed {
             return;
         }
-        if scene.graphs.change {
+        // Holes can move with the time.
+        if scene.graphs.change && has_graph_holes(scene) {
             self.outdate_all();
             return;
         }
@@ -589,24 +567,32 @@ impl VirtualShadows {
         for object in &scene.objects {
             let speed = speed * object.sway;
             if speed > 0.0 {
-                let places = [object.transform_at(now); 2];
-                self.outdate_around(&data.meshes[object.mesh], places, speed, levels);
+                let place = [object.transform_at(now)];
+                self.outdate_around(&data.meshes[object.mesh], &place, speed, levels);
             }
             if object.motion.is_none() {
                 continue;
             }
             let places = [before, now].map(|time| object.transform_at(time));
             if places[0] != places[1] {
-                self.outdate_around(&data.meshes[object.mesh], places, speed, LEVELS);
+                self.outdate_around(&data.meshes[object.mesh], &places, speed, LEVELS);
             }
         }
+    }
+
+    /// Which of `pages` shows this, if any. Only for pages inside the windows.
+    fn slot(&self, name: Name) -> Option<usize> {
+        let slot = self.places[entry(name)].checked_sub(1)? as usize;
+        self.pages[slot]
+            .is_some_and(|page| page.name == name)
+            .then_some(slot)
     }
 
     /// Finds a place for a page that isn't there yet.
     fn add(&mut self, name: Name, free: &mut Vec<usize>) -> Option<usize> {
         let slot = free.pop()?;
         if let Some(gone) = self.pages[slot].take() {
-            self.places.remove(&gone.name);
+            self.places[entry(gone.name)] = 0;
         }
         self.pages[slot] = Some(Page {
             name,
@@ -615,7 +601,7 @@ impl VirtualShadows {
             is_old: true,
             can_wait: false,
         });
-        self.places.insert(name, slot);
+        self.places[entry(name)] = slot as u32 + 1;
         Some(slot)
     }
 
@@ -642,7 +628,7 @@ impl VirtualShadows {
         if turned {
             // Nothing that was drawn is of use from another side.
             self.pages.fill(None);
-            self.places.clear();
+            self.places.fill(0);
         }
         let sun = known.unwrap_or(Sun {
             direction: sun,
@@ -661,7 +647,7 @@ impl VirtualShadows {
         // Nobody tells the others when something in them moves.
         for page in &mut self.pages {
             if let Some(gone) = page.take_if(|page| !is_inside(&self.windows, page.name)) {
-                self.places.remove(&gone.name);
+                self.places[entry(gone.name)] = 0;
             }
         }
         self.outdate_moving(inputs.scene, inputs.data, time, is_windy);
@@ -681,8 +667,8 @@ impl VirtualShadows {
         // Coarse ones first, because they can stand in for the others.
         needed.sort_by_key(|(level, page)| (std::cmp::Reverse(*level), page.y, page.x));
         for name in &needed {
-            if let Some(slot) = self.places.get(name)
-                && let Some(page) = &mut self.pages[*slot]
+            if let Some(slot) = self.slot(*name)
+                && let Some(page) = &mut self.pages[slot]
             {
                 page.used = self.frame;
             }
@@ -696,10 +682,7 @@ impl VirtualShadows {
         let mut old = Vec::new();
         self.is_complete = true;
         for name in needed {
-            let slot = match self.places.get(&name) {
-                Some(slot) => Some(*slot),
-                None => self.add(name, &mut free),
-            };
+            let slot = self.slot(name).or_else(|| self.add(name, &mut free));
             match slot.and_then(|slot| self.pages[slot].map(|page| (slot, page))) {
                 Some((slot, page)) if page.is_old => old.push((slot, page)),
                 Some(_) => {}
@@ -788,11 +771,7 @@ impl VirtualShadows {
         let draws = bytemuck::cast_slice(visibility.empty_draws());
         queue.write_buffer(&self.bindings.draws, 0, draws);
         let mut encoder = device.create_command_encoder(&Default::default());
-        let name = "cull pages";
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(name),
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute(name)),
-        });
+        let mut pass = gfx::compute_pass(&mut encoder, profiler, "cull pages");
         let groups = data.object_count.div_ceil(64);
         let Pipelines {
             count,
@@ -810,14 +789,7 @@ impl VirtualShadows {
         let name = "shadow pages";
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(name),
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.atlas,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: gfx::draw_on_depth(&self.atlas),
             timestamp_writes: profiler.as_mut().map(|profiler| profiler.render(name)),
             ..Default::default()
         });
@@ -975,6 +947,7 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::{Images, Material};
 
     #[test]
     fn levels_settle_when_answers_come_late() {
@@ -1021,6 +994,39 @@ mod tests {
             let aside = sun.origin + direction.any_orthonormal_vector() * 3.0;
             assert!((place(aside).truncate().length() - 3.0).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn only_edits_of_holes_change_shadows() {
+        let plain = Material::plain([0.5; 3], 0.5);
+        let mut leaf = plain;
+        leaf.images.cutoff = 0.5;
+        let scene = |materials: [Material; 2], parameter: f32| {
+            let mut scene = Scene::new("holes", |_| unreachable!(), |_| unreachable!());
+            scene.materials = materials.to_vec();
+            scene.graphs.parameters = vec![[parameter; 4]];
+            scene
+        };
+        let old = scene([plain, leaf], 0.0);
+        let red = Material {
+            color: Vec3::X,
+            ..plain
+        };
+        assert!(have_same_holes(&old, &scene([red, leaf], 1.0)));
+        assert!(!have_same_holes(&old, &scene([leaf, leaf], 0.0)));
+        let image = Images {
+            cutoff: 0.9,
+            ..leaf.images
+        };
+        let other = Material {
+            images: image,
+            ..leaf
+        };
+        assert!(!have_same_holes(&old, &scene([plain, other], 0.0)));
+        let graph = Material { graph: 1, ..leaf };
+        let old = scene([plain, graph], 0.0);
+        assert!(have_same_holes(&old, &scene([red, graph], 0.0)));
+        assert!(!have_same_holes(&old, &scene([plain, graph], 1.0)));
     }
 
     #[test]
