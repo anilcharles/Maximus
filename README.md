@@ -47,7 +47,7 @@ cargo run --release
 
 ## Limitations
 
-Maximus is built on a Mac with Apple's M1 Max. There is no guarantee that it runs on Windows, or on other older or newer devices.
+Maximus is built on a Mac with Apple's M1 Max. Windows is supported and every change is built, started and tested there, but so far without a real graphics card. There is no guarantee that it runs on every device, older or newer.
 
 ## License
 

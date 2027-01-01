@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 /// Tells the version that is started what happened before. Versions that don't know a word of it
 /// go on as usual, which an option on the command line would not allow.
 const AFTER: &str = "MAXIMUS_AFTER_UPDATE";
+/// Set for a program that an update starts.
+pub const STARTS: &str = "MAXIMUS_STARTED_BY_UPDATE";
 /// How long a new version may take until it draws. The first start can be slow, and so can a large
 /// scene that it opens again.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -154,7 +156,7 @@ impl Program {
 
     fn start(&self, arguments: &[OsString], after: Option<&After>) -> io::Result<Child> {
         let mut command = Command::new(Self::executable(&self.place));
-        command.args(arguments).env_remove(AFTER);
+        command.args(arguments).env_remove(AFTER).env(STARTS, "1");
         if let Some(after) = after {
             command.env(AFTER, after.text());
         }

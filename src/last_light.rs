@@ -529,6 +529,8 @@ impl ApplicationHandler for App {
             }
             Err(error) => {
                 eprintln!("error: {error}");
+                #[cfg(windows)]
+                crate::windows_start::say(&error.to_string());
                 event_loop.exit();
             }
         }
