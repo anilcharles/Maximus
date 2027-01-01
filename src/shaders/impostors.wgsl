@@ -56,8 +56,9 @@ fn choose(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     if uses(USE_CULLING) {
+        let reach = radius + sway_reach(object, center, radius);
         for (var i = 0u; i < 6u; i++) {
-            if dot(view.planes[i], vec4f(center, 1.0)) < -radius {
+            if dot(view.planes[i], vec4f(center, 1.0)) < -reach {
                 return;
             }
         }

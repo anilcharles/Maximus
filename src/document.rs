@@ -2022,7 +2022,7 @@ impl Library {
                     })
                 })
         };
-        if copies.iter().any(|copy| *copy != crowds::Copy::Own) && displaces() {
+        if room - crowds::taken(&wishes, &copies) < room / 4 && displaces() {
             copies = crowds::share(&wishes, room / 4 * 3);
         }
         let taken = crowds::taken(&wishes, &copies);
