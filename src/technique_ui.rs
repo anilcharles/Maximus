@@ -156,7 +156,10 @@ const PASSES: [(&str, &[&str]); 14] = [
         &["cull pages", "shadow pages", "virtual shadows"],
     ),
     (LAMPS, &["lamp shadows"]),
-    (EVERY_LAMP, &["lamp rays", "lamp denoiser"]),
+    (
+        EVERY_LAMP,
+        &["lamp choices", "lamp rays", "lamp lists", "lamp denoiser"],
+    ),
     ("gtao", &["gtao", "gtao blur"]),
     (
         "gi",
