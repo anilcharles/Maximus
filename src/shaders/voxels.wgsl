@@ -29,6 +29,7 @@ struct Chunk {
 const VOXEL_VIEWS = 1u + CASCADES;
 const CHUNK = 128u;
 const MOST_CHUNKS = 131072u;
+const PER_PIXEL = 1.5;
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> stand_ins: array<StandIn>;
@@ -51,9 +52,9 @@ fn in_view(number: u32, center: vec3f, radius: f32) -> bool {
     return true;
 }
 
-// How many voxels of an object are as many as there are pixels for it, where a pixel is this wide.
+// How many voxels of an object cover as much as its mesh, where a pixel is this wide.
 fn voxels_for(mesh: VoxelMesh, scale: f32, pixel: f32) -> u32 {
-    let wanted = mesh.area * scale * scale / (pixel * pixel);
+    let wanted = PER_PIXEL * mesh.area * scale * scale / (pixel * pixel);
     return u32(clamp(ceil(wanted), 1.0, f32(mesh.count)));
 }
 
@@ -150,7 +151,7 @@ fn find(vertex: u32, instance: u32, number: u32, to_sun: vec3f) -> Found {
     let to_viewer = select(to_sun, normalize(to_camera), number == 0u);
     let front = dot(facing, to_viewer);
     // Each stands for this many pixels, if it faces the viewer.
-    var pixels = mesh.area * scale * scale / (f32(count) * pixel * pixel);
+    var pixels = PER_PIXEL * mesh.area * scale * scale / (f32(count) * pixel * pixel);
     if number == 0u {
         let own = length(to_camera) * 2.0 * frame.slopes.y / frame.size.y;
         pixels *= pixel * pixel / (own * own);

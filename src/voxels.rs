@@ -40,9 +40,11 @@ const MOST_CHUNKS: u32 = 1 << 17;
 /// How many voxels a mesh has at least and at most, at 16 bytes each.
 const FEWEST: usize = CHUNK as usize;
 const MOST: usize = 1 << 18;
-/// How many voxels at most replace each triangle with and without holes. Drawing more of them would take
-/// longer than drawing the triangles.
-const PER_TRIANGLE: [usize; 2] = [4, 1];
+/// How many voxels are made for each triangle.
+const PER_TRIANGLE: usize = 2;
+/// How many voxels are drawn for each pixel of surface. Some hide others, so one is too few.
+/// Must match voxels.wgsl.
+const PER_PIXEL: f32 = 1.5;
 /// How many places tell how much of a mesh is holes.
 const PROBES: usize = 1 << 14;
 /// Images are read at no more than this size.
@@ -104,6 +106,8 @@ struct Voxels {
     low: Vec3,
     size: Vec3,
     area: f32,
+    /// How many triangles it was made from.
+    triangles: usize,
 }
 
 /// A point of an image.
@@ -234,11 +238,11 @@ impl Voxels {
                 low,
                 size,
                 area: 0.0,
+                triangles: 0,
             };
         }
         let solid = sample(PROBES).len().max(1) as f32 / PROBES as f32;
-        let has_holes = mesh.cutout || subject.cutoff != 0;
-        let wanted = (triangles.len() * PER_TRIANGLE[usize::from(!has_holes)]).clamp(FEWEST, MOST);
+        let wanted = (triangles.len() * PER_TRIANGLE).clamp(FEWEST, MOST);
         let samples = ((wanted as f32 / solid) as usize).min(MOST * 8);
         let mut list = sample(samples);
         list.sort_by_cached_key(|voxel| morton(voxel.place));
@@ -248,15 +252,15 @@ impl Voxels {
             low,
             size,
             area,
+            triangles: triangles.len(),
         }
     }
 
-    /// The width of the area that each of them stands for.
+    /// The smallest pixels that they are enough for. Its triangles are then smaller than a pixel too:
+    /// larger ones have shapes that can be seen, and are cheaper to draw as they are.
     fn finest(&self) -> f32 {
-        match self.list.len() {
-            0 => 0.0,
-            count => (self.area / count as f32).sqrt(),
-        }
+        let enough = self.list.len() as f32 / PER_PIXEL;
+        (self.area / enough.min(self.triangles as f32).max(1.0)).sqrt()
     }
 }
 
@@ -661,8 +665,10 @@ mod tests {
         let voxels = voxels(plate());
         assert!((voxels.area - 4.0).abs() < 0.01, "{}", voxels.area);
         assert!(voxels.list.len() >= FEWEST);
-        let all = voxels.finest().powi(2) * voxels.list.len() as f32;
+        // Each triangle is then as large as a pixel.
+        let all = voxels.finest().powi(2) * voxels.triangles as f32;
         assert!((all - 4.0).abs() < 0.01);
+        assert!(voxels.list.len() as f32 >= voxels.triangles as f32 * PER_PIXEL);
     }
 
     #[test]
