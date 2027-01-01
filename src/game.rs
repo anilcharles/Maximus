@@ -2282,6 +2282,40 @@ impl Game for Rules {
     }
 
     #[test]
+    fn nobody_gets_stuck_on_a_level_floor() {
+        // In some places the normal of the floor is rounded to a bit less than 1.
+        let mut people = Vec::new();
+        for place in 0..56 {
+            let (row, lane) = (place / 14, place % 14);
+            let x = 9.0 + lane as f32 * 0.13 + row as f32 * 40.0;
+            let at = vec3(x, 0.0, -39.0 + lane as f32 * 1.03);
+            people.push(crate::figures::person("Walker", [1.0; 3], at));
+        }
+        let count = people.len();
+        people.extend((0..4).map(|row| Object {
+            scale: vec3(16.0, 0.4, 16.0),
+            ..object(
+                "Floor",
+                Body::Fixed,
+                vec3(16.0 + row as f32 * 40.0, -0.2, -32.0),
+            )
+        }));
+        let update = "me.walk(vec3(0.0, -2.0, 0.0)); me.walk(vec3(6.0, -2.0 - 20.0 * dt, 0.0));";
+        let mut document = Document::default();
+        document.objects = people.clone();
+        let id = document.add_script("test", Some(&script("", update, "")));
+        document
+            .attach(&(0..count).collect::<Vec<_>>(), id)
+            .unwrap();
+        let mut test = Test::of(document);
+        test.play(2.0);
+        for (index, person) in people[..count].iter().enumerate() {
+            let way = test.at(index).x - person.position.x;
+            assert!(way > 11.8, "{}: {way}", person.position);
+        }
+    }
+
+    #[test]
     fn what_is_gone_makes_room_for_new_objects() {
         // One each step, far more than there can be at once.
         let update = "self.count += 1;

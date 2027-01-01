@@ -465,7 +465,7 @@ impl Physics {
         let is_held = moved.translation.with_y(0.0).length() < level.length() * 0.01;
         if way.y < 0.0 && is_held && level.length() > 1e-5 {
             let is_floor = |hit: &CharacterCollision| hit.hit.normal1.y > 0.999;
-            if !hits.is_empty() && hits.iter().all(is_floor) {
+            if hits.iter().any(is_floor) {
                 hits.clear();
                 moved =
                     walker.move_shape(STEP, &queries, &*shape, &start, level, |hit| hits.push(hit));
