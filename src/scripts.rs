@@ -1278,6 +1278,10 @@ impl Game for {name} {{
 pub const PLAYER: &str = include_str!("player_script.rs");
 
 impl Object {
+    pub fn has_script(&self, script: u32) -> bool {
+        self.scripts.iter().any(|given| given.script == script)
+    }
+
     /// Changes its scripts in the same way as those of another object.
     pub fn take_script_changes(&mut self, before: &[AttachedScript], after: &[AttachedScript]) {
         if before == after {

@@ -250,9 +250,7 @@ impl<T: Copy> Keys<T> {
         let part = (time - self.times[before]) / step.max(1e-9);
         Some(mix(self.values[before], self.values[next], part))
     }
-}
 
-impl<T: Copy> Keys<T> {
     /// Nothing if the file has nonsense there.
     pub fn new(times: Vec<f32>, values: Vec<T>, steps: bool) -> Option<Self> {
         let fits = !times.is_empty()

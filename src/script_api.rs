@@ -322,30 +322,6 @@ impl Body {
         }
     }
 
-    pub fn health(self, health: f32) -> Self {
-        Self { health, ..self }
-    }
-
-    pub fn speed(self, speed: f32) -> Self {
-        Self { speed, ..self }
-    }
-
-    pub fn sight(self, sight: f32) -> Self {
-        Self { sight, ..self }
-    }
-
-    pub fn reach(self, reach: f32) -> Self {
-        Self { reach, ..self }
-    }
-
-    pub fn damage(self, damage: f32) -> Self {
-        Self { damage, ..self }
-    }
-
-    pub fn pause(self, pause: f32) -> Self {
-        Self { pause, ..self }
-    }
-
     pub fn flies(self) -> Self {
         Self {
             flies: true,
@@ -469,12 +445,6 @@ impl Body {
     }
 }
 
-impl Default for Body {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// If nothing but other enemies is between them.
 fn is_free(me: Object, at: Vec3, to: Vec3, target: Object) -> bool {
     let goal = at + to;
@@ -546,6 +516,10 @@ macro_rules! builders {
             }
         }
     };
+}
+
+builders! {
+    Body health f32 speed f32 sight f32 reach f32 damage f32 pause f32
 }
 
 /// Makes someone who lives in the scene: a villager, a guard or an animal. It has a `Walk`, so it goes

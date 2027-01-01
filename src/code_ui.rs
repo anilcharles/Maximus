@@ -487,7 +487,7 @@ impl Editor {
             ui.label(soft("Rules of the game"));
             return;
         }
-        let has_it = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        let has_it = |object: &Object| object.has_script(id);
         let mut users = self.document.objects.iter().filter(|object| has_it(object));
         let text = match (users.next(), users.count()) {
             (None, _) => "Choose Object".into(),
@@ -529,7 +529,7 @@ impl Editor {
 
     /// What to do next, so that the code does something in the game.
     fn next_step(&self, id: u32) -> (String, Color32) {
-        let uses = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        let uses = |object: &Object| object.has_script(id);
         if self.play != Play::Stopped {
             let text = "The game is running. Stop it to change the code.";
             return (text.into(), SOFT);
@@ -867,8 +867,7 @@ impl Editor {
                 Popup::menu(&button).show(|ui| {
                     ui.set_width(width.max(180.0));
                     for script in self.document.scripts.clone() {
-                        let mut given = object.scripts.iter();
-                        let has_it = given.any(|given| given.script == script.id);
+                        let has_it = object.has_script(script.id);
                         if script.is_game() {
                             continue;
                         }
@@ -921,11 +920,7 @@ impl Editor {
             }
             ui.horizontal(|ui| self.build_state(ui));
         });
-        if self
-            .document
-            .script(id)
-            .is_some_and(|script| script.is_game())
-        {
+        if script.is_game() {
             section(ui, "Used By", |ui| {
                 ui.label(soft(
                     "The whole game. It runs by itself, without an object.",
@@ -943,8 +938,7 @@ impl Editor {
         }
         section(ui, "Used By", |ui| {
             let objects = self.document.all_objects();
-            let uses = |object: &&Object| object.scripts.iter().any(|given| given.script == id);
-            let users = objects.filter(uses).count();
+            let users = objects.filter(|object| object.has_script(id)).count();
             ui.label(soft(count(users, "object")));
             if users == 0 {
                 ui.label(soft(

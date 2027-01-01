@@ -641,8 +641,7 @@ impl Host {
                 if object.hidden {
                     continue;
                 }
-                let place = (self.physics.as_ref()).and_then(|physics| physics.place_now(index));
-                let at = place.map_or(object.position, |(at, _)| at);
+                let (at, _) = self.place(index);
                 let square = crowd.squares.entry(Crowd::square(at)).or_default();
                 square.push((index, apart, at));
             }
@@ -708,9 +707,7 @@ impl Host {
             "There is no scene called {name}. There is: {}.",
             scenes.join(", ")
         );
-        if self.complained.insert(text.clone()) {
-            self.say(Level::Warning, &text);
-        }
+        self.complain(text);
     }
 
     fn remember(&mut self, name: String, value: String) -> Result<(), wasmi::Error> {
@@ -794,14 +791,20 @@ impl Host {
         }
     }
 
+    /// Where an object is now, and how it is turned. Physics knows better than the document.
+    fn place(&self, index: usize) -> (Vec3, Quat) {
+        let place = (self.physics.as_ref()).and_then(|physics| physics.place_now(index));
+        let object = &self.document.objects[index];
+        place.unwrap_or_else(|| (object.position, object.turn()))
+    }
+
     fn get(&self, object: u32, what: u32) -> Vec3 {
         let Some(index) = self.object(object) else {
             return Vec3::ZERO;
         };
         let object = &self.document.objects[index];
         let physics = self.physics.as_ref();
-        let place = physics.and_then(|physics| physics.place_now(index));
-        let (position, turn) = place.unwrap_or((object.position, object.turn()));
+        let (position, turn) = self.place(index);
         match what {
             0 => position,
             // As the script said it, because the same turn can be written in many ways.
@@ -831,12 +834,8 @@ impl Host {
             );
             return;
         }
-        let place = self
-            .physics
-            .as_ref()
-            .and_then(|physics| physics.place_now(index));
+        let (position, turn) = self.place(index);
         let object = &mut self.document.objects[index];
-        let (position, turn) = place.unwrap_or((object.position, object.turn()));
         match what {
             0 => self.put(index, (value, turn)),
             1 => {
@@ -1029,8 +1028,7 @@ impl Host {
         let bone = self.characters.bone(index, name, self.time)?;
         let object = &self.document.objects[index];
         let physics = self.physics.as_ref();
-        let place = physics.and_then(|physics| physics.place_now(index));
-        let (position, turn) = place.unwrap_or((object.position, object.turn()));
+        let (position, turn) = self.place(index);
         let scale = physics.map_or(object.scale, |physics| physics.scale(index));
         Some(position + turn * (bone.w_axis.truncate() * scale))
     }
@@ -1131,6 +1129,13 @@ fn write(caller: &mut Of, place: u32, numbers: &[f32]) -> Result<(), wasmi::Erro
     Ok(())
 }
 
+fn put(memory: &mut [u8], place: u32, bytes: &[u8]) -> Result<(), wasmi::Error> {
+    let place = place as usize;
+    let room = memory.get_mut(place..place + bytes.len());
+    room.ok_or_else(bad_place)?.copy_from_slice(bytes);
+    Ok(())
+}
+
 fn read_text(caller: &mut Of, place: u32, length: u32) -> Result<String, wasmi::Error> {
     let (memory, _) = memory(caller)?;
     let place = place as usize;
@@ -1208,8 +1213,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             };
             let text = text.unwrap_or_default();
             if text.len() <= most as usize {
-                let room = memory.get_mut(out as usize..out as usize + text.len());
-                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+                put(memory, out, text.as_bytes())?;
             }
             Ok(text.len() as u32)
         },
@@ -1277,9 +1281,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let (memory, host) = memory(&mut caller)?;
             let name = (host.object(object)).map_or("", |index| &host.document.objects[index].name);
             let length = name.len().min(most as usize);
-            let room = memory.get_mut(out as usize..out as usize + length);
-            let room = room.ok_or_else(bad_place)?;
-            room.copy_from_slice(&name.as_bytes()[..length]);
+            put(memory, out, &name.as_bytes()[..length])?;
             Ok(length as u32)
         },
     )?;
@@ -1523,8 +1525,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 return Ok(NOTHING);
             };
             if text.len() <= most as usize {
-                let room = memory.get_mut(out as usize..out as usize + text.len());
-                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+                put(memory, out, text.as_bytes())?;
             }
             Ok(text.len() as u32)
         },

@@ -82,7 +82,16 @@ fn coarser<'a>(names: impl Iterator<Item = &'a str>) -> Vec<bool> {
 const ONE_LEVEL: &str =
     "Only the most detailed level of each object with levels of detail is shown.";
 const NO_SHAPES: &str = "Its shape keys, such as those of a face, are left out.";
+const SEE_THROUGH: &str = "Its see-through parts are either solid or left out.";
+const NO_GLOW: &str = "Its glow is left out.";
 const NO_TRIANGLES: &str = "it has no triangles";
+
+/// Says once that something in a file is not shown.
+fn note(notes: &mut Vec<&'static str>, text: &'static str) {
+    if !notes.contains(&text) {
+        notes.push(text);
+    }
+}
 
 /// A square image, followed by versions of it that are each half as large.
 ///
@@ -515,15 +524,10 @@ impl Model {
         };
         let nodes = Nodes::new(&document, &scene)?;
         let mut notes = Vec::new();
-        let mut note = |text| {
-            if !notes.contains(&text) {
-                notes.push(text);
-            }
-        };
         let roots: Vec<_> = scene.nodes().collect();
         let is_coarser = coarser(roots.iter().map(|node| node.name().unwrap_or_default()));
         if is_coarser.contains(&true) {
-            note(ONE_LEVEL);
+            note(&mut notes, ONE_LEVEL);
         }
         let skeletons = nodes.skeletons(&document, &roots, &is_coarser);
         // The parts of a root. With a rig, they are as they were before the bones moved them.
@@ -539,28 +543,34 @@ impl Model {
                     .map(|child| child.name().unwrap_or_default());
                 for (child, is_coarser) in node.children().zip(coarser(names)) {
                     if is_coarser {
-                        note(ONE_LEVEL);
+                        note(&mut notes, ONE_LEVEL);
                     } else {
                         waiting.push((child, place));
                     }
                 }
                 for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
                     if primitive.mode() != Mode::Triangles {
-                        note("Its points, lines and strips of triangles are left out.");
+                        note(
+                            &mut notes,
+                            "Its points, lines and strips of triangles are left out.",
+                        );
                         continue;
                     }
                     let material = primitive.material();
                     if material.alpha_mode() == AlphaMode::Blend {
-                        note("Its see-through parts are either solid or left out.");
+                        note(&mut notes, SEE_THROUGH);
                     }
                     if has_leaf_images(&material) {
-                        note("Its images of what shines through or mirrors less are left out.");
+                        note(
+                            &mut notes,
+                            "Its images of what shines through or mirrors less are left out.",
+                        );
                     }
                     if material.emissive_factor() != [0.0; 3] {
-                        note("Its glow is left out.");
+                        note(&mut notes, NO_GLOW);
                     }
                     if primitive.morph_targets().next().is_some() {
-                        note(NO_SHAPES);
+                        note(&mut notes, NO_SHAPES);
                     }
                     let mesh = match &mut rig {
                         Some(rig) => {

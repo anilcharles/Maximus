@@ -255,7 +255,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
 }
 
 fn find_file(editor: &Editor, name: &str) -> Result<u32, String> {
-    let wanted = module_name(name.strip_suffix(".rs").unwrap_or(name));
+    let wanted = module_name(name);
     let mut scripts = editor.document.scripts.iter();
     let known = scripts.find(|script| script.name == wanted);
     known
@@ -294,10 +294,7 @@ pub fn get_code(editor: &mut Editor, given: GetCode) -> Result<Outcome, String> 
     let state = state(editor);
     let document = &editor.document;
     let files = document.scripts.iter().map(|script| {
-        let uses = |object: &&Object| {
-            let mut scripts = object.scripts.iter();
-            scripts.any(|given| given.script == script.id)
-        };
+        let uses = |object: &&Object| object.has_script(script.id);
         let users = document.objects.iter().filter(uses);
         let users: Vec<_> = users.map(|object| &object.name).take(100).collect();
         let mut value = json!({ "file": script.file(), "on_objects": users });
@@ -338,9 +335,7 @@ pub fn change_code(editor: &mut Editor, given: ChangeCode) -> Result<Outcome, St
     let known = find_file(editor, &given.file).ok();
     if given.delete {
         let id = find_file(editor, &given.file)?;
-        editor.document.delete_script(id);
-        editor.codes.check(&editor.document);
-        editor.materials.check(&editor.document);
+        editor.delete_code(id);
         return Ok(Outcome::Done(
             format!("Deleted {}", given.file),
             Value::Null,
@@ -366,8 +361,7 @@ pub fn change_code(editor: &mut Editor, given: ChangeCode) -> Result<Outcome, St
         editor.document.set_rules(id, runs);
     }
     if let Some(name) = given.new_name {
-        let name = name.strip_suffix(".rs").unwrap_or(&name);
-        let name = editor.document.free_script_name(name, Some(id));
+        let name = editor.document.free_script_name(&name, Some(id));
         editor.document.script_mut(id)?.name = name;
     }
     let file = editor.document.script_mut(id)?.file();
