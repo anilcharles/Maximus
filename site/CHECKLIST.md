@@ -16,16 +16,23 @@ Go through this for every change to the website before calling it done.
    missing pictures.
 3. **Words.** The website shows what the engine can do, not how fast it was measured. Compare what
    the pages say with the engine: presets and techniques come from `src/settings.rs`.
-4. **Pictures.** Pictures of the editor and the demos should be 4K, 3840 pixels wide. The home page has:
-   - the summit at the top and the valley, path traced: `pictures.mjs` says how. The valley isn't in 4K yet
+4. **Pictures.** Pictures of the editor and the demos should be 4K, 3840 pixels wide. `pictures.mjs` makes
+   the smaller ones and the parts.
+   - the summit at the top, path traced: `pictures.mjs` says how
    - the editor, `src/assets/editor-mountains.jpg`: the whole landscape is open, so its lake and woods are
      in the Hierarchy, Path Traced is on, and the view is that of the picture at the top. Its height maps
      need the branch feature/mountain-ground until that is in main
-   - the code and the nodes, cut out of `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`, with `WINIT_X11_SCALE_FACTOR=1.75`)
-     and `assets/material-editor.png` by `node pictures.mjs --parts`
+   - procedural generation, `src/assets/editor-wood.jpg` and `editor-wood-2.jpg`: open the scene of
+     `docs/wood.py`, select Fir Wood and switch to Path Traced. The second one has seed 8
+   - the forest, `src/assets/forest.jpg`: the scene of `docs/forest.py`, as in `docs/images/forest.jpg`.
+     It isn't in 4K yet
+   - the code and the nodes, cut out of `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`,
+     with `WINIT_X11_SCALE_FACTOR=1.75`)
+     and `assets/material-editor.png`
    - `src/assets/v8.webp`, the engine as the Assets page shows it, without the background
 
-   If the engine draws the gallery differently, make it again with `pictures.mjs`.
+   A new feature page goes into `src/features.ts` and `src/pages/features`. When the editor changes, take
+   the pictures that show the change again.
 5. **Assets page.** Its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
    them. If a model changes, make a new release. `npm run build` downloads what the viewer shows.
    Then run `models/shade.mjs`, which bakes the soft shadows of the viewer into `public/shade`.

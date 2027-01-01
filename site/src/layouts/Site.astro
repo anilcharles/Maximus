@@ -5,7 +5,7 @@ import '../styles/site.css';
 import { REPO, url } from '../engine';
 interface Props { title: string; description: string }
 const { title, description } = Astro.props;
-const links = [['#editor', 'Editor'], ['#gallery', 'Gallery'], ['assets/', 'Assets'], ['docs/', 'Docs']];
+const links = [['features/', 'Features'], ['assets/', 'Assets'], ['docs/', 'Docs']];
 const here = Astro.url.pathname.replace(/\/?$/, '/');
 const picture = new URL(url('img/social.jpg'), Astro.site);
 ---
@@ -27,9 +27,9 @@ const picture = new URL(url('img/social.jpg'), Astro.site);
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top wrap">
-  <a class="brand" href={url()}><svg width="32" height="29" viewBox="92 108 328 296" aria-hidden="true"><path fill="#FF7A00" d="M92 108 168 184V404H92Z" /><path fill="#FFA033" d="M168 184 256 272V380L168 292Z" /><path fill="#D95300" d="M344 184 256 272V380L344 292Z" /><path fill="#FF7A00" d="M420 108 344 184V404H420Z" /></svg>Maximus</a>
+  <a class="brand" href={url()} aria-label="Maximus, home"><svg width="28" height="25" viewBox="92 108 328 296" aria-hidden="true"><path fill="#FF7A00" d="M92 108 168 184V404H92Z" /><path fill="#FFA033" d="M168 184 256 272V380L168 292Z" /><path fill="#D95300" d="M344 184 256 272V380L344 292Z" /><path fill="#FF7A00" d="M420 108 344 184V404H420Z" /></svg><span aria-hidden="true">aximus</span></a>
   <nav aria-label="Main">
-    {links.map(([path, name]) => <a href={url(path)} aria-current={here === url(path) ? 'page' : undefined}>{name}</a>)}
+    {links.map(([path, name]) => <a href={url(path)} aria-current={here === url(path) ? 'page' : here.startsWith(url(path)) ? 'true' : undefined}>{name}</a>)}
     <a href={REPO}>GitHub</a>
   </nav>
 </header>

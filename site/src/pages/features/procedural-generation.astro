@@ -1,0 +1,23 @@
+---
+import Feature from '../../components/Feature.astro';
+import Shot from '../../components/Shot.astro';
+import wood from '../../assets/editor-wood.jpg';
+import other from '../../assets/editor-wood-2.jpg';
+import rules from '../../assets/wood-rules.jpg';
+---
+<Feature id="procedural-generation" docs="#landscapes" how="How to fill a landscape">
+  <div class="wrap big"><Shot first src={wood} alt="The Maximus editor with a wood of firs, ferns, mossy rocks and grass inside an orange box, and the rules that made it on the right" /></div>
+  <div class="wrap facts">
+    <div><h2>Place a box</h2><p>The ground that runs through the box gets covered. Move the box or make it larger, and the wood follows.</p></div>
+    <div><h2>Choose what grows</h2><p>Each layer has its own models: tall firs, young firs, rocks, ferns, grass. Use the shapes that come with Maximus, or models you imported.</p></div>
+    <div><h2>Set the rules</h2><p>Say how dense a layer is, how large things get, how steep the ground may be, and how far they keep from the layers above.</p></div>
+  </div>
+  <section class="wrap feature rules">
+    <div><h2>Rules, not thousands of clicks.</h2><p>This wood was placed by five layers. Ferns stand close together but leave room for the trunks. Rocks lean with the slope. Firs stay off steep ground.</p><p>Want to move one tree by hand? Turn into Objects makes each of them an object of its own.</p></div>
+    <Shot half src={rules} opens={wood} alt="The rules for the firs: density, spacing, clearance, size, slope, height and coverage" />
+  </section>
+  <section class="wrap wide">
+    <h2>Another number, another forest.</h2><p>The same rules with a new seed. Every seed gives the same arrangement each time, so you can always go back.</p>
+    <Shot src={other} alt="The same scene in the editor with another seed: the firs, ferns and rocks stand in other places" />
+  </section>
+</Feature>
