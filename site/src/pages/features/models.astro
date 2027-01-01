@@ -1,4 +1,5 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import editor from '../../assets/editor-models.jpg';
@@ -11,4 +12,40 @@ import editor from '../../assets/editor-models.jpg';
     <div><h2>Keep order</h2><p>Sort models and everything else into folders, and find any of them by name.</p></div>
   </div>
   <section class="wrap aside"><h2>Or shape your own.</h2><p>Press Tab to change the points, edges and faces of a shape. Pull them out, round them off and cut them, right in the scene.</p></section>
+  <Details title={'What can be imported'} note={'The glow of a file\'s own material and shape keys are left out for now.'} items={[
+    ['Files', 'glTF, GLB and FBX, from the menu or by dropping them on the window.'],
+    ['Textures', 'Color, bumps, roughness and metal come along with the model.'],
+    ['Skeletons and animations', 'A character keeps its bones and everything it can do.'],
+    ['Sets of objects', 'A file with several things, such as a set of plants, becomes several objects.'],
+    ['Levels of detail', 'If a file holds several versions of a thing, the most detailed one is used, and Maximus makes simpler ones itself.'],
+    ['Leaves that glow in the sun', 'Light shines through the leaves of glTF files that say so.'],
+  ]} />
+  <Details title={'Shapes that are already there'} items={[
+    ['Basic shapes', 'Plane, cube, sphere, torus and post, to start a scene or to build on.'],
+    ['Nature', 'Rocks, trees, grass and a whole terrain.'],
+    ['Light and cameras', 'Lamps, the sun, the sky and cameras.'],
+    ['Effects', 'Water, smoke, dust, sparks and decals.'],
+    ['Places', 'Boxes for procedural generation, for another mood, and points that a sound comes from.'],
+    ['Your own', 'Everything you import or model waits beside them.'],
+  ]} />
+  <Details title={'Model inside the editor'} text={'Press Tab on a shape to change it, without another program.'} items={[
+    ['Points, edges and faces', 'Switch between them with 1, 2 and 3. Select a whole line of edges with a double click.'],
+    ['Extrude', 'Pull new faces out of a shape, to make a wall, a roof or a handle.'],
+    ['Inset', 'Put a smaller face inside another one, for windows and panels.'],
+    ['Bevel', 'Round off edges and corners, with as many segments as you want.'],
+    ['Cut around', 'Add a line of edges all around a shape where you click.'],
+    ['Subdivide', 'Divide faces into smaller ones.'],
+    ['Connect, merge and fill', 'Join points, or close a hole.'],
+    ['Dissolve and flip', 'Take edges away without leaving a hole, or turn faces around.'],
+    ['Smooth', 'Decide from which angle on an edge looks sharp.'],
+    ['Last step', 'Change the distance or the width of what you just did, without doing it again.'],
+  ]} />
+  <Details title={'What an object in the scene can have'} items={[
+    ['A place', 'Location, rotation and scale, typed or dragged.'],
+    ['A material', 'A plain color with roughness, metal and glow, or one made of nodes. Models bring their own.'],
+    ['A body', 'Nothing, fixed or moving, with its mass and bounce.'],
+    ['A sound', 'Something that is heard from where it is.'],
+    ['Scripts', 'As many as you like, with their numbers in the Inspector.'],
+    ['A motion', 'Turning, tumbling, circling or swaying in the wind, without a key or a line of code, unless physics moves it.'],
+  ]} />
 </Feature>
