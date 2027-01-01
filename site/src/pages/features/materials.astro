@@ -11,7 +11,7 @@ import balls from '../../assets/balls.jpg';
   <div class="wrap big"><Shot first src={editor} alt="The Material Editor of Maximus with a brick material that has moss on it: a preview, its settings and its nodes" /></div>
   <div class="wrap facts">
     <div><h2>Made of nodes</h2><p>Connect images, noise and math by wire. Search for a node by name, and change its values right where it is.</p></div>
-    <div><h2>Any surface</h2><p>Glass, skin, leaves, car paint, velvet and brushed metal each have a way that light acts on them.</p></div>
+    <div><h2>Any surface</h2><p>Glass, skin, hair, leaves, car paint, velvet and brushed metal each have a way that light acts on them.</p></div>
     <div><h2>Real bumps</h2><p>Connect an image of heights, and the surface itself moves. Its outline and its shadows change too.</p></div>
   </div>
   <section class="wrap feature">
@@ -22,10 +22,11 @@ import balls from '../../assets/balls.jpg';
     <h2>Six surfaces, one light.</h2><p>Car paint, glass, gold, velvet, brushed steel and wax, each made of a few values and path traced in Maximus.</p>
     <Shot src={balls} alt="Six balls in a row on a dark, glossy floor: red car paint, glass, gold, blue velvet, brushed steel and wax" />
   </section>
-  <Details title={'How light acts on it'} text={'Six shading models, chosen from a list.'} items={[
+  <Details title={'How light acts on it'} text={'Seven shading models, chosen from a list.'} items={[
     ['Default Lit', 'Metal, stone, wood, plastic and most other things.'],
     ['Clear Coat', 'A second, clear layer on top, for car paint and lacquered wood.'],
     ['Cloth', 'Soft fibers that are bright at the edges, for velvet and wool.'],
+    ['Hair', 'Strands that shine in two bands, one of them in their own color, and let light through.'],
     ['Subsurface', 'Light gets inside and comes out nearby, for skin, wax and marble.'],
     ['Two Sided Foliage', 'Light shines through to the other side, for leaves and paper.'],
     ['Unlit', 'Only shows its own light, for screens and signs.'],

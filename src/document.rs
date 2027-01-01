@@ -15,11 +15,12 @@ use crate::{
     camera::Camera,
     cameras::{self, Filmback, USUAL_LENS},
     characters::{Actor, Animator, Cast, CastKey, Characters, only_animations},
+    cloth::{Kind, Loose},
     daylight::Daylight,
     displacement,
     environment::Environment,
     file_assets::{FileAsset, FileKind, full_path},
-    material_graph::Graph,
+    material_graph::{Blend, Graph, Kind as NodeKind, Shading, Value},
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
     mixer::Mixer,
@@ -55,7 +56,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -2083,6 +2084,7 @@ impl Library {
         let cast = self.cast(object).filter(|cast| cast.rig.bends)?;
         Some(Animator {
             clip: cast.usual(),
+            loose: cast.usual_loose(),
             ..Animator::default()
         })
     }
@@ -2206,8 +2208,13 @@ impl Library {
                 scene.images.push(found.clone());
             }
         }
-        let place = |id| places.get(&id).copied();
+        let place = |id| match id {
+            FILE_IMAGES.. => Some((id - FILE_IMAGES) as usize),
+            _ => places.get(&id).copied(),
+        };
         let mut maker = Maker::new(&document.materials, &place);
+        // What the hair of models looks like, by what the file says.
+        let mut hairs: Vec<(Material, Material)> = Vec::new();
         let bark = scene.material(Material::plain([0.16, 0.10, 0.065], 0.9));
         // After the others, so that those keep their places.
         let made = self.all_made(document);
@@ -2376,6 +2383,7 @@ impl Library {
                     .and_then(|animator| Some(Actor::new(self.cast(object)?, animator, 0.0))),
             };
             let mut posed = Vec::new();
+            let mut hair = Vec::new();
             if let Some(Actor { cast, playing }) = actor {
                 // Also where its vertices were in the frame before.
                 let bytes = 2 * bytes_of(parts.iter().map(|(mesh, _)| &self.meshes[*mesh]));
@@ -2387,11 +2395,30 @@ impl Library {
                         scene.meshes.push(self.meshes[mesh].clone());
                         (scene.meshes.len() - 1, own)
                     }));
+                    let chosen = object.animator.iter().flat_map(|animator| &animator.loose);
+                    let chosen: Vec<_> = chosen.collect();
+                    let meshes = posed.iter().map(|(mesh, _)| *mesh);
+                    let loose: Vec<_> = meshes
+                        .filter_map(|mesh| {
+                            let name = &scene.meshes[mesh].name;
+                            let found = chosen.iter().find(|loose| loose.part == *name)?;
+                            Some((mesh, Loose::clone(found)))
+                        })
+                        .collect();
+                    let is_hair = |(_, loose): &&(usize, Loose)| loose.kind == Kind::Hair;
+                    hair.extend(loose.iter().filter(is_hair).map(|(mesh, _)| *mesh));
+                    // It can swing out as far as it is long.
+                    let longest = loose.iter().map(|(mesh, _)| {
+                        let [low, high] = scene.meshes[*mesh].corners();
+                        low.distance(high)
+                    });
+                    let (middle, radius) = cast.reach;
                     scene.characters.push(Character {
                         rig: cast.rig.clone(),
                         playing,
                         meshes: posed.iter().map(|(mesh, _)| *mesh).collect(),
-                        reach: cast.reach,
+                        reach: (middle, radius + longest.fold(0.0, f32::max)),
+                        loose,
                     });
                 }
             }
@@ -2449,6 +2476,15 @@ impl Library {
             for (index, (mesh, own)) in parts.iter().enumerate() {
                 let material = match own {
                     Some(_) if shared.is_some() => material,
+                    Some(own) if hair.contains(mesh) => {
+                        let known = hairs.iter().find(|(known, _)| known == own);
+                        let made = known.map(|(_, made)| *made).or_else(|| {
+                            let made = maker.graph(&hair_graph(own), None)?;
+                            hairs.push((*own, made));
+                            Some(made)
+                        });
+                        scene.material(made.unwrap_or(*own))
+                    }
                     Some(own) => scene.material(*own),
                     None if is_bark(index, own) => bark,
                     None => material,
@@ -2479,6 +2515,55 @@ impl Library {
         scene.graphs = maker.graphs;
         scene.finish()
     }
+}
+
+/// From this number on, the image of a material is one of the scene's own, such as those of models. Image
+/// numbers are kept as `f32`, which is exact up to twice as much.
+const FILE_IMAGES: u32 = 1 << 23;
+
+/// Light acts on it as on hair. The rest is as the file of the model says, but for bumps, because light only
+/// depends on where strands go.
+fn hair_graph(material: &Material) -> Graph {
+    fill_hair(material).expect("every node has what is set and connected here")
+}
+
+fn fill_hair(material: &Material) -> Result<Graph, String> {
+    let mut graph = Graph::default();
+    graph.shade(Shading::Hair);
+    graph.two_sided = true;
+    let images = material.images;
+    let main = graph.main().id;
+    let read = |graph: &mut Graph, image: usize, reading: &str| {
+        let node = graph.add(NodeKind::TextureSample, [0.0; 2])?;
+        let number = (FILE_IMAGES + image as u32) as f32;
+        graph.set(node, "image", Value::Number(number))?;
+        graph.set(node, "read_as", Value::Text(reading.into()))?;
+        Ok::<_, String>(node)
+    };
+    graph.set(main, "base_color", Value::Color(material.color.to_array()))?;
+    if let Some(image) = images.color {
+        let node = read(&mut graph, image, "Color")?;
+        let tint = graph.add(NodeKind::Constant3Vector, [0.0; 2])?;
+        graph.set(tint, "value", Value::Color(material.color.to_array()))?;
+        let both = graph.add(NodeKind::Multiply, [0.0; 2])?;
+        graph.connect(node, "rgb", both, "a")?;
+        graph.connect(tint, "out", both, "b")?;
+        graph.connect(both, "out", main, "base_color")?;
+        if material.is_cut_out() {
+            graph.blend = Blend::Masked;
+            graph.clip = images.cutoff;
+            graph.connect(node, "a", main, "opacity_mask")?;
+        }
+    }
+    graph.set(main, "roughness", Value::Number(material.roughness))?;
+    if let Some(image) = images.surface {
+        let node = read(&mut graph, image, "Linear")?;
+        let both = graph.add(NodeKind::Multiply, [0.0; 2])?;
+        graph.set(both, "b", Value::Number(material.roughness))?;
+        graph.connect(node, "g", both, "a")?;
+        graph.connect(both, "out", main, "roughness")?;
+    }
+    Ok(graph)
 }
 
 /// The meshes that only this object and its copies have.
