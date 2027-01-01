@@ -2,17 +2,19 @@
 //! background, wires and comments are drawn.
 
 use egui::{
-    Align2, Color32, CornerRadius, Event, Key, MouseWheelUnit, Painter, PointerButton, Pos2, Rect,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Area, Color32, CornerRadius, Event, FontId, Frame, Id, Key, MouseWheelUnit, Order,
+    Painter, PointerButton, Pos2, Rect, Response, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2,
+    vec2,
 };
 
-use crate::widgets::*;
+use crate::{icons, widgets::*};
 
 /// Nodes land on a grid with this many points between its lines.
 pub const STEP: f32 = 8.0;
 pub const NODE: Color32 = Color32::from_rgb(45, 48, 51);
 pub const NODE_EDGE: Color32 = Color32::from_rgb(12, 13, 14);
-const BACKGROUND: Color32 = Color32::from_rgb(27, 29, 31);
+/// Also seen through the pins without a wire.
+pub const BACKGROUND: Color32 = Color32::from_rgb(27, 29, 31);
 
 /// The part of a graph that is seen: where its origin is in the panel, and how large it is.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -171,6 +173,130 @@ pub fn letters(size: f32, zoom: f32) -> f32 {
     ((size * zoom * 2.0).round() / 2.0).max(1.0)
 }
 
+/// Round above, and straight where the rest of a node begins.
+fn only_top(round: u8) -> CornerRadius {
+    CornerRadius {
+        nw: round,
+        ne: round,
+        sw: 0,
+        se: 0,
+    }
+}
+
+/// A node without anything on it: its shadow, and its head in the color of its group.
+pub fn paint_body(
+    painter: &Painter,
+    [area, head]: [Rect; 2],
+    round: u8,
+    color: Color32,
+    zoom: f32,
+) {
+    let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
+    painter.rect_filled(shadow, round, Color32::from_black_alpha(110));
+    painter.rect_filled(area, round, NODE);
+    painter.rect_filled(head, only_top(round), color);
+}
+
+/// A kind of node in a list, with the color of its group.
+pub fn group_row(ui: &mut Ui, name: &str, right: &str, marked: bool, color: Color32) -> Response {
+    let row = Row {
+        // Room for the color.
+        icon: Some(icons::EMPTY),
+        text: name,
+        right,
+        selected: marked,
+        dim: false,
+        indent: 0.0,
+    };
+    let response = row.show(ui, 22.0, 10.0);
+    let middle = response.rect.left_center() + vec2(18.0, 0.0);
+    let dot = Rect::from_center_size(middle, Vec2::splat(8.0));
+    ui.painter().rect_filled(dot, 2.0, color);
+    response
+}
+
+/// What becomes of an open menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuEnd {
+    Stays,
+    /// Something was chosen, or a click somewhere else closed it. What was typed counts.
+    Done,
+    /// Escape closed it.
+    GivenUp,
+}
+
+/// Shows a menu in the graph. `content` returns true once something was chosen. `is_bare` is for a field
+/// without a frame, and `is_new` for the first time, when the click that opened it still counts.
+pub fn show_menu(
+    ui: &Ui,
+    id: &str,
+    place: Pos2,
+    [is_bare, is_new]: [bool; 2],
+    content: impl FnOnce(&mut Ui) -> bool,
+) -> MenuEnd {
+    let area = Area::new(Id::unique(id))
+        .kind(egui::UiKind::Menu)
+        .order(Order::Foreground)
+        .fixed_pos(place)
+        .constrain(true)
+        .show(ui.ctx(), |ui| {
+            let frame = match is_bare {
+                true => Frame::NONE,
+                false => Frame::menu(ui.style()),
+            };
+            frame.show(ui, content).inner
+        });
+    let (gives_up, is_outside) = ui.input(|input| {
+        let at = input.pointer.interact_pos();
+        let is_inside = at.is_some_and(|at| area.response.rect.contains(at));
+        (
+            input.key_pressed(Key::Escape),
+            input.pointer.any_pressed() && !is_inside,
+        )
+    });
+    let is_left = (gives_up || is_outside) && !is_new;
+    match area.inner || area.response.should_close() || is_left {
+        true if gives_up => MenuEnd::GivenUp,
+        true => MenuEnd::Done,
+        false => MenuEnd::Stays,
+    }
+}
+
+/// A field over a node to type something. When it is new, all of its text is selected.
+pub fn typing_field(
+    ui: &mut Ui,
+    size: Vec2,
+    text: &mut String,
+    letters: FontId,
+    align: Align2,
+    is_new: bool,
+) -> Response {
+    let field = TextEdit::singleline(text)
+        .margin(egui::Margin::symmetric(5, 0))
+        .font(letters)
+        .text_color(BRIGHT)
+        .align(align);
+    let field = ui.add_sized(size, field);
+    if is_new {
+        let end = egui::text::CCursor::new(text.chars().count());
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+        let mut state =
+            egui::text_edit::TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), field.id);
+        field.request_focus();
+    }
+    field
+}
+
+/// The number that was typed, if it is one and another than `known`.
+pub fn typed_number(text: &str, known: f32) -> Option<f32> {
+    // Germans type a comma.
+    let text = text.trim().replace(',', ".").replace('\u{2212}', "-");
+    let number = text.parse::<f32>().ok().filter(|number| number.is_finite());
+    number.filter(|_| text != short_number(known.into()))
+}
+
 /// A frame around nodes with a title.
 pub struct Comment<'a> {
     /// Where it is in the graph.
@@ -186,6 +312,11 @@ impl Comment<'_> {
     /// How high the bar with the title is.
     pub const HEAD: f32 = 24.0;
 
+    /// Where the mouse takes hold of it to change its size, for its place in the graph.
+    pub fn corner(place: Rect) -> Rect {
+        Rect::from_min_size(place.max - Vec2::splat(16.0), Vec2::splat(18.0))
+    }
+
     /// `rect` is the panel.
     pub fn paint(&self, painter: &Painter, rect: Rect, view: View) {
         let Self { place, color, .. } = *self;
@@ -193,13 +324,7 @@ impl Comment<'_> {
         let area = Rect::from_min_max(least, most);
         painter.rect_filled(area, 4.0, color.gamma_multiply(0.22));
         let head = area.with_max_y(area.top() + Self::HEAD * view.zoom);
-        let top = CornerRadius {
-            nw: 4,
-            ne: 4,
-            sw: 0,
-            se: 0,
-        };
-        painter.rect_filled(head, top, color);
+        painter.rect_filled(head, only_top(4), color);
         let edge = match self.selected {
             true => Stroke::new(2.0, FOCUS),
             false => Stroke::new(1.0, color),
@@ -261,6 +386,15 @@ mod tests {
         let wide = part.with_max_x(5000.0);
         let end = View::around(wide, rect, 0.6).to_window(rect, wide.max);
         assert!((end.x - (rect.right() - 24.0)).abs() < 1e-2);
+    }
+
+    #[test]
+    fn a_typed_number_is_read_as_people_write_it() {
+        assert_eq!(typed_number(" 1,5 ", 2.0), Some(1.5));
+        assert_eq!(typed_number("\u{2212}3", 2.0), Some(-3.0));
+        for same_or_none in ["2", "", "two", "inf"] {
+            assert_eq!(typed_number(same_or_none, 2.0), None, "{same_or_none}");
+        }
     }
 
     #[test]

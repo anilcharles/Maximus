@@ -6,7 +6,8 @@ use egui::{Key, Modifiers, Rect};
 
 use crate::{
     editor_ui::{ALT, SHIFT},
-    graph_ui::{STEP, place_of, rect_of},
+    graph_canvas::STEP,
+    graph_ui::{place_of, rect_of},
     material_graph::{Graph, Kind, Pin},
 };
 

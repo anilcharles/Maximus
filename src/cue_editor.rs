@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use egui::{Event, Key};
 
 use crate::{
-    cue_graph::{Held, Menu, STEP, bounds_of, free_place, rect_of},
+    cue_graph::{Held, Menu, bounds_of, free_place, rect_of},
     cues::{Cue, CueKind, CueNode, OUTPUT},
     editor::{Below, Command, Editor},
-    graph_ui::View,
+    graph_canvas::{View, snapped},
     material_editor::{Asset, Note},
     music::Music,
     music_ui::MusicPart,
@@ -111,7 +111,7 @@ impl Editor {
     pub fn add_cue_node(&mut self, kind: CueKind, [x, y]: [f32; 2]) -> Option<u32> {
         let mut new = None;
         self.edit_cue(|cue| {
-            new = cue.add(kind, [x, y].map(|at| (at / STEP).round() * STEP));
+            new = cue.add(kind, [x, y].map(snapped));
             new.map(drop).ok_or("A cue has room for 200 nodes.".into())
         });
         if let Some(id) = new {
@@ -212,7 +212,7 @@ impl Editor {
             Some([x, y]) => [x - corner.x, y - corner.y],
             None => [32.0; 2],
         };
-        let moved = moved.map(|by| (by / STEP).round() * STEP);
+        let moved = moved.map(snapped);
         self.paste_cue_part(part, moved);
     }
 

@@ -3,15 +3,18 @@
 use std::collections::HashSet;
 
 use egui::{
-    Align2, Area, Color32, CornerRadius, Event, Frame, Id, Key, Modifiers, Order, Painter,
-    PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
-    ecolor::Hsva, pos2, vec2,
+    Align2, Color32, Event, Id, Key, Modifiers, Painter, PointerButton, Pos2, Rect, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, ecolor::Hsva, pos2, vec2,
 };
 
 use crate::{
     editor::{Command, Editor},
     editor_ui::{COMMAND, SHIFT},
-    graph_canvas::{Comment, paint_box, paint_hint, select, snapped},
+    graph_canvas::{
+        BACKGROUND, Comment, MenuEnd, NODE, NODE_EDGE, STEP, View, curve, distance, group_row,
+        letters, paint_body, paint_box, paint_grid, paint_hint, paint_wire, select, show_menu,
+        snapped, typed_number, typing_field,
+    },
     graph_layout::{Arrange, related},
     icons,
     material_editor::{Act, Asset, Edit, Facts},
@@ -19,11 +22,6 @@ use crate::{
         Checked, GROUPS, Graph, Input, KINDS, Kind, Node, Output, Pin, Setting, Value, WORDS, Wire,
     },
     widgets::*,
-};
-
-// cue_graph.rs takes these from here.
-pub use crate::graph_canvas::{
-    NODE, NODE_EDGE, STEP, View, curve, distance, letters, paint_grid, paint_wire,
 };
 
 /// What follows the mouse until its button is let go.
@@ -683,7 +681,7 @@ fn target(graph: &Graph, point: Pos2, zoom: f32) -> Target {
     }
     for node in nodes().filter(|node| node.kind == Kind::Comment) {
         let rect = rect_of(node);
-        if Rect::from_min_size(rect.max - Vec2::splat(16.0), Vec2::splat(18.0)).contains(point) {
+        if Comment::corner(rect).contains(point) {
             return Target::Corner(node.id);
         }
         if rect.with_max_y(rect.top() + Comment::HEAD).contains(point) {
@@ -901,14 +899,7 @@ impl Editor {
     fn take_number(&mut self, graph: &Graph, id: u32, setting: &'static str, text: &str) {
         let Some(node) = graph.node(id) else { return };
         let known = number_in(node, setting);
-        // Germans type a comma.
-        let text = text.trim().replace(',', ".").replace('\u{2212}', "-");
-        if text == short_number(known.into()) {
-            return;
-        }
-        if let Ok(number) = text.parse::<f32>()
-            && number.is_finite()
-        {
+        if let Some(number) = typed_number(text, known) {
             let [least, most] = bounds_of(node, setting);
             self.edit_nodes(number_edit(node, setting, number.clamp(least, most)));
         }
@@ -1701,37 +1692,18 @@ impl Editor {
         let Some(mut menu) = self.materials.menu.take() else {
             return;
         };
-        let area = Area::new(Id::unique("graph menu"))
-            .kind(egui::UiKind::Menu)
-            .order(Order::Foreground)
-            .fixed_pos(menu.place)
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
-                let frame = match menu.kind {
-                    MenuKind::Number(..) | MenuKind::Name(..) => Frame::NONE,
-                    _ => Frame::menu(ui.style()),
-                };
-                frame
-                    .show(ui, |ui| self.menu_content(ui, graph, &mut menu))
-                    .inner
-            });
-        let outside = ui.input(|input| {
-            input.key_pressed(Key::Escape)
-                || input.pointer.any_pressed()
-                    && !(input.pointer.interact_pos())
-                        .is_some_and(|at| area.response.rect.contains(at))
+        let is_bare = matches!(menu.kind, MenuKind::Number(..) | MenuKind::Name(..));
+        let looks = [is_bare, menu.is_new];
+        let end = show_menu(ui, "graph menu", menu.place, looks, |ui| {
+            self.menu_content(ui, graph, &mut menu)
         });
-        let done = area.inner || area.response.should_close() || outside && !menu.is_new;
         menu.is_new = false;
-        let gives_up = ui.input(|input| input.key_pressed(Key::Escape));
-        if done
-            && !gives_up
+        if end == MenuEnd::Done
             && let MenuKind::Number(id, setting, _) = menu.kind
         {
             self.take_number(graph, id, setting, &menu.search);
         }
-        if done
-            && !gives_up
+        if end == MenuEnd::Done
             && let MenuKind::Name(id, _) = menu.kind
             && graph
                 .node(id)
@@ -1740,7 +1712,7 @@ impl Editor {
             self.edit_nodes(Edit::Rename(id, menu.search.clone()));
         }
         // A click with the other button may have opened the next one already.
-        if !done && self.materials.menu.is_none() {
+        if end == MenuEnd::Stays && self.materials.menu.is_none() {
             self.materials.menu = Some(menu);
         }
     }
@@ -1753,26 +1725,12 @@ impl Editor {
             MenuKind::Add { at, from, known } => (*at, from.clone(), known),
             MenuKind::Number(_, _, size) | MenuKind::Name(_, size) => {
                 let is_name = matches!(menu.kind, MenuKind::Name(..));
-                let align = match is_name {
-                    true => Align2::LEFT_CENTER,
-                    false => Align2::RIGHT_CENTER,
+                let (letters, align) = match is_name {
+                    true => (bold(14.0), Align2::LEFT_CENTER),
+                    false => (font(13.0), Align2::RIGHT_CENTER),
                 };
-                let field = TextEdit::singleline(&mut menu.search)
-                    .margin(egui::Margin::symmetric(5, 0))
-                    .font(if is_name { bold(14.0) } else { font(13.0) })
-                    .text_color(BRIGHT)
-                    .align(align);
-                let field = ui.add_sized(*size, field);
-                if menu.is_new {
-                    let end = egui::text::CCursor::new(menu.search.chars().count());
-                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
-                    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
-                        .unwrap_or_default();
-                    state.cursor.set_char_range(Some(all));
-                    state.store(ui.ctx(), field.id);
-                    field.request_focus();
-                }
-                return field.lost_focus();
+                let text = &mut menu.search;
+                return typing_field(ui, *size, text, letters, align, menu.is_new).lost_focus();
             }
             MenuKind::Color(id, setting, known) => {
                 let (id, setting, mut color) = (*id, *setting, *known);
@@ -2014,23 +1972,8 @@ pub fn kind_row(ui: &mut Ui, kind: Kind, marked: bool) -> egui::Response {
 
 /// The same with another name, for a function.
 pub fn addition_row(ui: &mut Ui, kind: Kind, name: &str, marked: bool) -> egui::Response {
-    let row = Row {
-        // Room for the color.
-        icon: Some(icons::EMPTY),
-        text: name,
-        right: &key_of(kind),
-        selected: marked,
-        dim: false,
-        indent: 0.0,
-    };
-    let response = row.show(ui, 22.0, 10.0);
-    let dot = Rect::from_center_size(
-        response.rect.left_center() + vec2(18.0, 0.0),
-        Vec2::splat(8.0),
-    );
     let color = group_color(kind.info().group);
-    ui.painter().rect_filled(dot, 2.0, color);
-    response
+    group_row(ui, name, &key_of(kind), marked, color)
 }
 
 fn paint_comment(painter: &Painter, node: &Node, rect: Rect, view: View, selected: bool) {
@@ -2108,17 +2051,8 @@ impl NodeLook<'_> {
         }
         // A little rounder than elsewhere, at any size.
         let round = (8.0 * zoom).round().clamp(2.0, 16.0) as u8;
-        let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
-        painter.rect_filled(shadow, round, Color32::from_black_alpha(110));
-        painter.rect_filled(area, round, NODE);
         let head = Rect::from_min_max(area.min, at(width_of(node.kind), HEAD));
-        let top = CornerRadius {
-            nw: round,
-            ne: round,
-            sw: 0,
-            se: 0,
-        };
-        painter.rect_filled(head, top, group_color(info.group));
+        paint_body(painter, [area, head], round, group_color(info.group), zoom);
         let title = head.with_max_x(head.right() - 12.0 * zoom);
         painter
             .with_clip_rect(title.intersect(painter.clip_rect()))
@@ -2288,10 +2222,13 @@ impl NodeLook<'_> {
             true => color.gamma_multiply(0.25),
             false => color,
         };
-        let hole = Color32::from_rgb(27, 29, 31);
         let radius = 5.0 * zoom;
         painter.circle_filled(place, radius + 2.4 * zoom, NODE_EDGE);
-        let fill = if wire.is_some() { faint(color) } else { hole };
+        let fill = if wire.is_some() {
+            faint(color)
+        } else {
+            BACKGROUND
+        };
         let stroke = Stroke::new(2.2 * zoom.max(0.7), faint(color));
         painter.circle(place, radius, fill, stroke);
         let letters = font(letters(13.0, zoom));
