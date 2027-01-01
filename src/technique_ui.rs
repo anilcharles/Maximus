@@ -259,7 +259,9 @@ impl Editor {
     /// Why a technique does nothing in this scene.
     pub fn why_idle(&self, name: &str) -> Option<&'static str> {
         let idle = self.idle.iter().find(|(idle, _)| *idle == name);
-        idle.map(|(_, why)| *why).filter(|_| self.is_used(name))
+        // Only realtime looks for them.
+        idle.map(|(_, why)| *why)
+            .filter(|_| !self.is_path_tracing())
     }
 
     /// What to say beside a technique, and about it.
@@ -267,7 +269,11 @@ impl Editor {
         if let Some(why) = self.why_idle(name) {
             return Some(("No effect".into(), DIM, why.into()));
         }
-        if let Some(time) = self.costs.of(name).filter(|_| self.has(name)) {
+        if let Some(time) = self
+            .costs
+            .of(name)
+            .filter(|_| self.has(name) && !self.is_path_tracing())
+        {
             let why = "How long the graphics card works on it in this scene, measured now. It works \
                        on several things at once, so a frame can get less faster than that without it.";
             return Some((milliseconds(time), TEXT, why.into()));

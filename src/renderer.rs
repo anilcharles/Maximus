@@ -325,7 +325,7 @@ pub struct Renderer {
     number: u32,
     /// What the scene has for techniques to work on.
     facts: Facts,
-    /// The techniques that would do nothing in the last frame, and why.
+    /// The techniques that would do nothing in the last frame of the window, and why.
     pub idle: Vec<Idle>,
     /// The techniques that had something to do since the scene was edited, as in `Settings::bits`.
     needed: u32,
@@ -1282,15 +1282,26 @@ impl Renderer {
     fn without_idle(&mut self, frame: &Frame) -> Frame {
         let (sky, _) = (self.scene).sky_around(frame.time, frame.camera.position);
         let mut settings = frame.settings;
-        self.idle = self.facts.idle(&sky, settings, frame.camera.aperture);
-        let is_idle = |name: &str| self.idle.iter().any(|(idle, _)| *idle == name);
+        if !self.can_bounce_light() {
+            // Then shadow maps are used instead.
+            settings.switch("manylights", false);
+        }
+        let idle = self.facts.idle(&sky, settings, frame.camera.aperture);
+        let is_idle = |name: &str| idle.iter().any(|(idle, _)| *idle == name);
         for (name, _) in TECHNIQUES {
             let bit = Settings::bit(name).expect("a known technique");
             if !is_idle(name) {
-                self.needed |= bit;
+                // Each camera has its own lens, and previews of others are drawn in between.
+                if *name != "depthoffield" {
+                    self.needed |= bit;
+                }
             } else if self.needed & bit == 0 {
                 settings.switch(name, false);
             }
+        }
+        // Not what the camera of a preview sees.
+        if self.takes_time {
+            self.idle = idle;
         }
         Frame { settings, ..*frame }
     }
