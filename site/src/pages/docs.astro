@@ -72,7 +72,7 @@ impl Game for Waves {
 ---
 <Site title="Docs: Maximus" description="Build and run Maximus, make a scene in its editor, write a game in Rust, choose a preset and measure your graphics card.">
   <section class="wrap docs-head"><h1>Run Maximus</h1>
-    <p>Downloads for macOS, Windows and Linux are on the <a href={`${REPO}/releases`}>releases page</a>, starting with version 0.1.0. macOS blocks the app the first time, because Apple hasn't checked it: try to open it, then choose <b>Open Anyway</b> in <b>System Settings > Privacy & Security</b>. Once a day, Maximus asks GitHub for a newer version and sends nothing about you or your scenes. Downloaded copies can update themselves, and the check can be turned off in <b>Settings > Updates</b>. You can also build Maximus from the source code, and the first build takes a few minutes.</p>
+    <p>Downloads for macOS, Windows and Linux are on the <a href={`${REPO}/releases`}>releases page</a>, starting with version 0.1.0. macOS blocks the app the first time, because Apple hasn't checked it: try to open it, then choose <b>Open Anyway</b> in <b>System Settings > Privacy & Security</b>. Windows may say that it protected your PC, because the program isn't signed: choose <b>More info</b>, then <b>Run anyway</b>. Once a day, Maximus asks GitHub for a newer version and sends nothing about you or your scenes. Downloaded copies can update themselves, and the check can be turned off in <b>Settings > Updates</b>. You can also build Maximus from the source code, and the first build takes a few minutes.</p>
     <nav class="contents" aria-label="On this page">
       {CONTENTS.map(([id, name]) => <a href={'#' + id}>{name}</a>)}
     </nav></section>
@@ -109,7 +109,7 @@ cargo run --release</code></pre>
       <p>To take pictures, drag a <code>Camera</code> from <code>Assets</code> into the scene and press <code>Pilot</code> to look through it and steer it. <code>Render Queue</code> in the toolbar saves a picture from each checked camera, in realtime or path traced. <code>F9</code> saves what the viewport shows, without the grid and the handles. The pictures are PNG files in <code>Pictures/Maximus</code>.</p>
       <h3>Connect AI tools</h3>
       <p>An AI tool such as Claude Code can use the editor too, through the Model Context Protocol (MCP). Choose <code>File</code> &gt; <code>Connect AI Tools</code>, turn it on, and paste the copied command in a terminal. You see what it changes, and can undo changes to the scene. Only programs on your computer that have the key can connect. They can also import models, images, HDRIs and sounds from any folder, and write and try the code of a game.</p>
-      <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
+      <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what. On Windows, a card without Vulkan needs the folder <code>cpu-renderer</code> to trace rays. Downloads have it, and if you build Maximus yourself, run <code>./get-cpu-renderer.sh</code>.</p>
     </div></section>
 
   <section class="wrap block split" id="code"><div><h2>Make a game</h2></div>
