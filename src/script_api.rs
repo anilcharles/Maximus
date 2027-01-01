@@ -377,7 +377,8 @@ impl Object {
     }
 
     /// Plays an animation once and stays as it is at its end, such as for lying down. If it
-    /// plays already, it goes on, and at its end it stays there.
+    /// plays already, it goes on, and at its end it stays there. To see it again, play something else
+    /// before, or use `play_once`.
     pub fn play_and_stay(self, animation: &str, fade: f32) -> bool {
         self.animate(1, animation, fade, 0.0)
     }
@@ -405,7 +406,9 @@ impl Object {
         self.animate(3, &parts.join("\u{1}"), fade, value)
     }
 
-    /// How fast its animation plays: 1 is as it was made, and 0 stands still.
+    /// How fast its animation plays: 1 is as it was made, and 0 stands still. What `play`,
+    /// `play_and_stay` and `mix` start later keeps this speed, and `play_once` always has 1. Without this,
+    /// it is the speed in the Inspector.
     pub fn set_animation_speed(self, speed: f32) {
         self.animate(4, "", 0.0, speed);
     }

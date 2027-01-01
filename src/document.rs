@@ -1996,7 +1996,7 @@ impl Library {
             };
             // With a skeleton, every object has meshes for itself, because each is in another pose.
             let actor = match characters {
-                Some(characters) => characters.get(place).cloned(),
+                Some(characters) => characters.moved(place).cloned(),
                 // What a generator places can be thousands, which stand still.
                 None if place >= document.objects.len() => None,
                 None => object

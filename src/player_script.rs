@@ -118,6 +118,10 @@ impl Player {
         // Small steps down a stair are no jump.
         self.in_air = if self.on_floor { 0.0 } else { self.in_air + dt };
         if self.in_air > 0.15 && !self.air.is_empty() {
+            if self.idle.is_empty() {
+                // Standing may have stopped it.
+                me.set_animation_speed(1.0);
+            }
             me.play_and_stay(&self.air, FADE);
             return;
         }

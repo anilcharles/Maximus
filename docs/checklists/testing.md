@@ -152,4 +152,6 @@ Do these by hand:
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In place, undo it all. Drop a file with only an
    animation for the same bones on the window while the character is selected: it is in the list. Save and open the scene again.
+   Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
+   the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.

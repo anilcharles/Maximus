@@ -324,6 +324,15 @@ impl Animation {
     }
 }
 
+/// How a track fits a bone, whose axes can be others than in the file of the track.
+#[derive(Clone, Copy, Debug)]
+struct Turn {
+    left: Quat,
+    right: Quat,
+    /// The bone only carries the body, and isn't part of it.
+    carries: bool,
+}
+
 /// An animation for a certain skeleton, which can be from another file than the animation.
 #[derive(Debug)]
 pub struct Clip {
@@ -333,7 +342,7 @@ pub struct Clip {
     /// The bone that each track moves.
     bones: Vec<Option<usize>>,
     /// What turns the rotations of each track into those of the bone, from the left and the right.
-    turns: Vec<[Quat; 2]>,
+    turns: Vec<Turn>,
     /// The bone that carries the character away, and how far over the ground from start to end.
     travel: Option<(usize, Vec3)>,
 }
@@ -395,7 +404,7 @@ impl Clip {
     /// Moves the bones that it has to where they are at a time from its start.
     pub fn apply(&self, time: f32, rig: &Rig, pose: &mut [Place]) {
         let tracks = self.animation.tracks.iter().zip(&self.turns);
-        for ((track, [left, right]), bone) in tracks.zip(&self.bones) {
+        for ((track, turn), bone) in tracks.zip(&self.bones) {
             let Some(bone) = *bone else {
                 continue;
             };
@@ -403,17 +412,18 @@ impl Clip {
             let place = &mut pose[bone];
             if let Some(position) = track.positions.at(time, |a, b, part| a.lerp(b, part)) {
                 let (own, other) = (rest.position.length(), track.rest.position.length());
-                place.position = if other <= 1e-6 {
+                place.position = if other <= 1e-6 && !turn.carries {
                     // Its file doesn't say where it is at rest.
-                    *left * position
+                    turn.left * position
                 } else {
                     // Another character can be larger, or its file can count in other units.
-                    let ratio = if own > 1e-6 { own / other } else { 1.0 };
-                    rest.position + *left * (position - track.rest.position) * ratio
+                    let is_known = own.min(other) > 1e-6;
+                    let ratio = if is_known { own / other } else { 1.0 };
+                    rest.position + turn.left * (position - track.rest.position) * ratio
                 };
             }
             if let Some(rotation) = track.rotations.at(time, Quat::slerp) {
-                place.rotation = (*left * rotation * *right).normalize();
+                place.rotation = (turn.left * rotation * turn.right).normalize();
             }
             if let Some(scale) = track.scales.at(time, |a, b, part| a.lerp(b, part)) {
                 // A file that counts in other units can have them in a scale.
@@ -435,7 +445,7 @@ impl Clip {
 /// Programs turn what a skeleton hangs on in different ways: Blender writes it lying down into an FBX file,
 /// and upright into a glTF file. This makes up for it, so that an animation from one file fits a character
 /// from another. See `Clip::turns`.
-fn turns(animation: &Animation, rig: &Rig, bones: &[Option<usize>]) -> Vec<[Quat; 2]> {
+fn turns(animation: &Animation, rig: &Rig, bones: &[Option<usize>]) -> Vec<Turn> {
     let (_, base, _) = rig.base.to_scale_rotation_translation();
     // How each bone is turned at rest, and how what it hangs on is.
     let mut rest: Vec<Quat> = Vec::with_capacity(rig.bones.len());
@@ -460,6 +470,11 @@ fn turns(animation: &Animation, rig: &Rig, bones: &[Option<usize>]) -> Vec<[Quat
             is_below[index] = is_below[parent] || is_body[parent] && is_moved[parent];
         }
     }
+    let none = Turn {
+        left: Quat::IDENTITY,
+        right: Quat::IDENTITY,
+        carries: false,
+    };
     let turn = |(track, bone): (&BoneTrack, &Option<usize>)| match *bone {
         Some(bone) if !is_below[bone] => {
             let left = hangs[bone].inverse() * track.hangs;
@@ -469,9 +484,13 @@ fn turns(animation: &Animation, rig: &Rig, bones: &[Option<usize>]) -> Vec<[Quat
                 // It only turns as far as it does in its own file.
                 (left * track.rest.rotation).inverse() * rig.bones[bone].rest.rotation
             };
-            [left, right]
+            Turn {
+                left,
+                right,
+                carries: !is_body[bone],
+            }
         }
-        _ => [Quat::IDENTITY; 2],
+        _ => none,
     };
     animation.tracks.iter().zip(bones).map(turn).collect()
 }
@@ -1109,6 +1128,26 @@ pub mod tests {
         playing.play(3.0, &away, ALL);
         assert!((playing.pose(3.5, &rig)[0].position.y - 1.5).abs() < 1e-4);
         assert!(playing.changed_after(2.0));
+    }
+
+    #[test]
+    fn a_character_stays_where_its_own_file_has_it() {
+        let mut rig = arm();
+        let moved =
+            |bone: &mut Bone| bone.parent = Some(bone.parent.map_or(0, |parent| parent + 1));
+        rig.bones.iter_mut().for_each(moved);
+        let armature = Bone {
+            name: "Armature".into(),
+            parent: None,
+            rest: at(Vec3::X * 2.0),
+        };
+        rig.bones.insert(0, armature);
+        rig.joints.iter_mut().for_each(|joint| joint.bone += 1);
+        // The other file has it in the middle.
+        let other = moves("Armature", Vec3::ZERO, Vec3::Z, 1.0);
+        let mut pose = rig.rest();
+        clip(&animation("walk", 1.0, vec![other]), &rig).apply(1.0, &rig, &mut pose);
+        assert!(pose[0].position.abs_diff_eq(vec3(2.0, 0.0, 1.0), 1e-5));
     }
 
     /// Blender writes the same character lying down and in centimeters into an FBX file, and upright into

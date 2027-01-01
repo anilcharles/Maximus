@@ -605,6 +605,7 @@ impl Host {
             _ => Order::Speed(value),
         };
         let done = self.characters.order(index, self.time, fade, &order);
+        self.changed |= done == Ok(true);
         if let Err(error) = &done {
             let text = format!("{}: {error}.", self.document.objects[index].name);
             // A script can ask for it in every step.
@@ -1327,6 +1328,58 @@ impl Script for Test {{
                 "Lean"
             ]
         );
+    }
+
+    #[test]
+    fn a_script_moves_another_object_that_stood_still() {
+        let (library, mut door) = pillar("door");
+        (door.name, door.animator) = ("Door".into(), None);
+        let button = object("Button", Body::None, Vec3::Y);
+        let update = "if time() > 0.5 && self.count == 0 {
+                self.count = 1;
+                log(Object::find(\"Door\").unwrap().play(\"Lean\", 0.0));
+            }";
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend([door, button]);
+        let id = document.add_script("test", Some(&script("", update, "")));
+        document.attach(&[2], id).unwrap();
+        let mut test = Test::with(document, &library);
+        test.play(0.3);
+        let characters = test.game().characters();
+        assert!(characters.get(1).is_some() && characters.moved(1).is_none());
+        test.game().take_changed();
+        test.play(1.0);
+        assert!(test.game().characters().moved(1).is_some());
+        // It has to be drawn in another way from now on.
+        assert!(test.game().take_changed());
+        assert_eq!(test.said(), ["true"]);
+    }
+
+    #[test]
+    fn a_character_that_cannot_stand_still_jumps() {
+        let (library, mut object) = pillar("jumps");
+        object.position = Vec3::Y * 0.1;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        let player = document.add_player(vec3(0.0, 0.5, 0.0)).unwrap();
+        document.objects[player] = object;
+        document.make_player(player).unwrap();
+        let text = &mut std::sync::Arc::make_mut(&mut document.scripts[0]).code;
+        *text = text.replace(
+            "self.animate(me, dt);",
+            "self.idle.clear(); self.air = \"Lean\".into(); self.animate(me, dt);",
+        );
+        assert!(text.contains("self.idle.clear()"));
+        let mut test = Test::with(document, &library);
+        test.play(1.0);
+        test.press(KeyCode::Space, true);
+        test.play(1.7);
+        let time = test.game().time();
+        let characters = test.game().characters();
+        assert_eq!(characters.current(player, time).as_deref(), Some("Lean"));
+        let bone = |time| characters.bone(player, "Spine", time).unwrap();
+        assert!(!bone(time).abs_diff_eq(bone(time - 0.3), 1e-2));
     }
 
     #[test]

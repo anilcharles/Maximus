@@ -111,6 +111,7 @@ fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Re
                 None => {}
             }
         }
+        object.animator = object.animator.and_then(|own| own.kept(&cast.rig));
         object.check()?;
         editor.document.objects[place] = object;
     }

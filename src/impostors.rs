@@ -598,6 +598,7 @@ impl Impostors {
                     (5, view(&data.colors)),
                     (6, view(&data.values)),
                     (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+                    (9, data.vertices.as_entire_binding()),
                     (8, data.parameters.as_entire_binding()),
                 ],
             );

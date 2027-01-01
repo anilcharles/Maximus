@@ -211,9 +211,7 @@ impl Editor {
                 .animator
                 .as_ref()
                 .is_some_and(|before| before.files.len() > animator.files.len());
-            // A building whose door no longer turns is drawn as quickly as any other.
-            let is_still = animator.clip.is_empty() && animator.files.is_empty() && !cast.rig.bends;
-            object.animator = (!is_still).then_some(animator);
+            object.animator = animator.kept(&cast.rig);
             // What played was from the file that is gone.
             if lost_files
                 && let Some(cast) = self.library.cast(object)

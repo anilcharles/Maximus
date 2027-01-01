@@ -2,7 +2,7 @@
 //! about that while the scene plays.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
 };
@@ -59,6 +59,13 @@ impl Animator {
         } else {
             Err("has an impossible animation speed or start".into())
         }
+    }
+
+    /// As it is kept with an object. A building whose door doesn't turn is drawn as quickly as any other
+    /// without one.
+    pub fn kept(self, rig: &Rig) -> Option<Self> {
+        let is_still = self.clip.is_empty() && self.files.is_empty() && !rig.bends;
+        (!is_still).then_some(self)
     }
 
     /// Changes the same things that are different between two versions of another one.
@@ -175,6 +182,9 @@ impl Actor {
 #[derive(Default)]
 pub struct Characters {
     actors: HashMap<usize, Actor>,
+    /// Those that only scripts can let move, and that none has moved yet. They are drawn like everything
+    /// else, which is faster.
+    still: HashSet<usize>,
 }
 
 /// What a script wants to see.
@@ -200,35 +210,55 @@ pub enum Order {
 
 impl Characters {
     pub fn new(document: &Document, library: &Library) -> Self {
-        let objects = document.objects.iter().enumerate();
-        let actors = objects.filter_map(|(index, object)| {
-            let usual = Animator::default();
-            // Without one, only a script can let it play something.
-            let animator = match &object.animator {
-                Some(animator) => animator,
-                None if object.scripts.is_empty() => return None,
-                None => &usual,
+        let mut characters = Self::default();
+        let usual = Animator::default();
+        // A script can also move other objects than its own.
+        let has_scripts = (document.objects.iter()).any(|object| !object.scripts.is_empty());
+        for (index, object) in document.objects.iter().enumerate() {
+            if object.animator.is_none() && !has_scripts {
+                continue;
+            }
+            let Some(cast) = library.cast(object) else {
+                continue;
             };
-            Some((index, Actor::new(library.cast(object)?, animator, 0.0)))
-        });
-        Self {
-            actors: actors.collect(),
+            let animator = object.animator.as_ref().unwrap_or(&usual);
+            if object.animator.is_none() {
+                characters.still.insert(index);
+            }
+            let actor = Actor::new(cast, animator, 0.0);
+            characters.actors.insert(index, actor);
         }
+        characters
     }
 
     pub fn get(&self, object: usize) -> Option<&Actor> {
         self.actors.get(&object)
     }
 
+    /// The same for one that is drawn as its animations move it.
+    pub fn moved(&self, object: usize) -> Option<&Actor> {
+        self.get(object).filter(|_| !self.still.contains(&object))
+    }
+
     /// An object has a copy now, which starts from the beginning.
     pub fn copy(&mut self, from: usize, to: usize, animator: &Animator, time: f32) {
         if let Some(cast) = self.actors.get(&from).map(|actor| actor.cast.clone()) {
             self.actors.insert(to, Actor::new(cast, animator, time));
+            if self.still.contains(&from) {
+                self.still.insert(to);
+            }
         }
     }
 
-    /// Says what is wrong if it can't be done.
-    pub fn order(&self, object: usize, time: f32, fade: f32, order: &Order) -> Result<(), String> {
+    /// Returns whether it moves for the first time, so that it has to be drawn in another way. Says what is
+    /// wrong if it can't be done.
+    pub fn order(
+        &mut self,
+        object: usize,
+        time: f32,
+        fade: f32,
+        order: &Order,
+    ) -> Result<bool, String> {
         let actor = self.actors.get(&object).ok_or("it has no animations")?;
         let cast = &actor.cast;
         let find = |name: &str| {
@@ -275,7 +305,7 @@ impl Characters {
             }
             Order::Speed(_) => return Err("its speed is no number".into()),
         }
-        Ok(())
+        Ok(!matches!(order, Order::Speed(_)) && self.still.remove(&object))
     }
 
     /// The name of what it plays.
