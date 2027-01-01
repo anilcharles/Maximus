@@ -57,8 +57,8 @@ impl Ragdoll {
         before: &[Place],
         size: f32,
     ) -> Self {
-        // Limbs go through each other, and through crowds, which would push them around all the time.
-        let others = !(LIMBS | Group::GROUP_2);
+        // Crowds would push them around all the time.
+        let others = !Group::GROUP_2;
         let groups = InteractionGroups::new(LIMBS, others, InteractionTestMode::And);
         let mut handles: Vec<RigidBodyHandle> = Vec::new();
         let mut shapes = Vec::new();
@@ -88,6 +88,16 @@ impl Ragdoll {
             if let Some(on) = limb.on {
                 let joint = joint(limb.hinge, limb.joint, places[on], (at, turn));
                 world.insert_impulse_joint(handles[on], body, joint);
+            }
+            // Limbs close to each other overlap as soon as they bend, and would push each other away.
+            let hangs_on = |limb: usize| limbs.0[limb].on;
+            for (other, &handle) in handles.iter().enumerate() {
+                let is_beside = hangs_on(other) == limb.on;
+                let is_above = limb.on.and_then(hangs_on) == Some(other);
+                if is_beside || is_above {
+                    let apart = GenericJointBuilder::new(JointAxesMask::empty());
+                    world.insert_impulse_joint(handle, body, apart.contacts_enabled(false));
+                }
             }
             handles.push(body);
             shapes.push((ends, radius));

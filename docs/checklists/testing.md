@@ -26,6 +26,9 @@ work with a software graphics card, though not all of them with the one of Windo
 failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_are_sharp_far_away`,
 `exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
+Two more check upscaling: that it comes closer to a picture with 16 times as many pixels, and that it keeps a
+detailed sky sharp.
+
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed. Maximus should have its own icon in the Dock or the taskbar.

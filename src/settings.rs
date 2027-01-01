@@ -19,7 +19,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     ),
     (
         "upscaling",
-        "sharpen the picture with earlier frames (MetalFX)",
+        "smooth edges and sharpen the picture with earlier frames",
     ),
     (
         "gi",
