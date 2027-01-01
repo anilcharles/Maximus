@@ -70,7 +70,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 let to_there = view_position(there) - center;
                 let distance = length(to_there);
                 let weight = saturate(2.0 - 2.0 * distance / RADIUS);
-                horizon = max(horizon, mix(lowest, dot(to_there, view) / max(distance, 1e-4), weight));
+                let found = mix(lowest, dot(to_there, view) / max(distance, 1e-4), weight);
+                // Light comes in behind thin things, such as grass: the horizon sinks again once
+                // there is something lower behind them.
+                horizon = select(mix(horizon, found, 0.2), found, found > horizon);
             }
             var h = side * acos(clamp(horizon, -1.0, 1.0));
             h = n + clamp(h - n, -PI * 0.5, PI * 0.5);
