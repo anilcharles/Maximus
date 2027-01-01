@@ -335,8 +335,6 @@ for n, (key, (points, faces, o)) in enumerate(joined.items()):
     j["mesh"] = dict(points=", ".join(points), faces=", ".join(faces), smooth=key[-1])
     rest.append(j)
 
-out = ROOT / "target" / "last_light"
-out.mkdir(parents=True, exist_ok=True)
-(out / "game.json").write_text(json.dumps(
+(OUT / "game.json").write_text(json.dumps(
     dict(version=5, world={"fog": .018, "exposure": 1.5}, objects=rest, materials=mats, images=images)))
-print(out / "game.json", len(rest), "objects")
+print(OUT / "game.json", len(rest), "objects")

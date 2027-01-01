@@ -1,8 +1,8 @@
 # Testing before a merge
 
 Every pull request is checked automatically: formatting, clippy, tests, a secret scan, a dependency
-audit, builds for macOS and Windows with a test that replaces a program there, and a start of the engine on Linux, with the start screen and with a scene. The Linux run uses a
-software graphics card and only checks that the engine keeps running, not how it looks. When the
+audit, builds for macOS and Windows with a test that replaces a program there, all tests that don't draw on Windows too, and a start of the engine on Linux and on Windows, with the start screen and with a scene. These starts use a
+software graphics card and only check that the engine keeps running, not how it looks. When the
 website or a file it reads changes, the website is built, tested and opened on a phone and a desktop
 screen too. The denoiser for pictures that stand still cleans up a small pattern on Linux and Windows, without a
 graphics card. The processor also path traces a small picture on Windows, with a program that comes
@@ -22,11 +22,15 @@ ends at the exact picture, and that its blotches stay calm while a scene plays. 
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
 the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that a cloak swings, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
-work with a software graphics card.
+work with a software graphics card, though not all of them with the one of Windows: it is slow, and on 2027-01-01 it
+failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_are_sharp_far_away`,
+`exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
 Do these by hand:
 
 1. Run `cargo run --release` and try what you changed. Maximus should have its own icon in the Dock or the taskbar.
+   On Windows, no black window opens with a release build, the title bar is dark, a small screen is filled, `maximus --version` can be
+   read in a command line, and an option that doesn't exist opens a window that says so when a shortcut has it.
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
    wheel (the view glides, without steps, and always gets further forward), tap W for the Move tool (also while editing a mesh),
    turn the wheel while flying (the speed changes, and stays after a restart), change both speeds with the
@@ -54,7 +58,10 @@ Do these by hand:
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
    In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
-5. Choose New Project on the start screen, name it and choose its folder with Choose. A name that is taken can't be
+5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose its folder with Choose.
+   Make one from each template: it should look like its picture, have its files in a folder beside it, and play. Shoot a barrel, load the
+   pistol and go through the store's door in First Person Game, ride the platform and get the key card in Third Person Game, and walk
+   through the house with the lamps off (L). A name that is taken can't be
    created, and Esc changes nothing. Create another one while the open project has unsaved changes, and cancel that
    question once: the name should still be there. After a restart, the last folder is offered again.
    Add, move, rotate, scale and delete an object, with the mouse and with the keys. Then do the same

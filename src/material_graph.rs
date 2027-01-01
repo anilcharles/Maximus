@@ -1994,8 +1994,21 @@ pub const SPACES: [&str; 4] = ["World", "Object", "Camera", "Tangent"];
 
 impl Kind {
     pub fn info(self) -> &'static Info {
-        let known = KINDS.iter().find(|info| info.kind == self);
-        known.expect("every kind is described")
+        const ALL: &[Info; KINDS.len()] = &KINDS;
+        /// Where each kind is in `KINDS`, whose order is that of the menus. It is asked for so often
+        /// that searching takes too long.
+        const PLACES: [usize; KINDS.len()] = {
+            let mut places = [usize::MAX; KINDS.len()];
+            let mut index = 0;
+            while index < KINDS.len() {
+                let place = &mut places[ALL[index].kind as usize];
+                assert!(*place == usize::MAX, "a kind is described twice");
+                *place = index;
+                index += 1;
+            }
+            places
+        };
+        &ALL[PLACES[self as usize]]
     }
 
     pub fn has_image(self) -> bool {
@@ -2184,6 +2197,20 @@ pub struct Pin {
 }
 
 impl Pin {
+    /// The output and the input of a wire between two pins, or why there can't be one.
+    fn in_order<'a>(a: &'a Self, b: &'a Self) -> Result<(&'a Self, &'a Self), String> {
+        let (from, to) = match (a.is_output, b.is_output) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            (true, true) => return Err("Both are outputs.".into()),
+            (false, false) => return Err("Both are inputs.".into()),
+        };
+        if from.node == to.node {
+            return Err("A node can't feed itself.".into());
+        }
+        Ok((from, to))
+    }
+
     pub fn input(node: u32, id: &str) -> Self {
         let id = id.into();
         let is_output = false;
@@ -2415,7 +2442,8 @@ pub struct Graph {
     /// False in files from before nodes had their values in them. Those need more room.
     #[serde(default)]
     pub roomy: bool,
-    /// New nodes get higher ids than this. Only while a graph is edited.
+    /// New nodes get higher ids than this. Only while a graph is edited, so that a new node isn't
+    /// taken for one that the applied graph still has under that id.
     #[serde(skip)]
     pub reserved: u32,
     /// What a function does, for those that use it.
@@ -2428,6 +2456,7 @@ pub struct Graph {
 /// What a graph has from others: see material_functions.rs.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Linked {
+    /// Every function that it uses, also through others, by the id of its material.
     pub functions: BTreeMap<u32, Arc<Graph>>,
     /// The graph without functions.
     pub flat: Option<Arc<Graph>>,
@@ -2462,7 +2491,8 @@ pub struct Problem {
     pub is_error: bool,
 }
 
-const WORDS: [&str; 5] = [
+/// How many values there are, in words.
+pub const WORDS: [&str; 5] = [
     "no values",
     "one value",
     "two values",
@@ -2718,6 +2748,20 @@ impl Graph {
     /// Connects an output to an input, in place of what was connected there. Says why if they
     /// don't fit.
     pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<(), String> {
+        *self = self.connected(from, output, to, input, None)?;
+        Ok(())
+    }
+
+    /// The same as a new graph. `before` is what was wrong without the wire, if that is known and the
+    /// input is free.
+    fn connected(
+        &self,
+        from: u32,
+        output: &str,
+        to: u32,
+        input: &str,
+        before: Option<&[Problem]>,
+    ) -> Result<Self, String> {
         let gone = |id| format!("There is no node {id}.");
         let source = self.node(from).ok_or_else(|| gone(from))?;
         let target = self.node(to).ok_or_else(|| gone(to))?;
@@ -2729,8 +2773,15 @@ impl Graph {
             return Err(missing(target, "input", input));
         }
         let mut next = self.clone();
-        next.disconnect(to, input);
-        let before = next.check().problems;
+        let was_free = !next.disconnect(to, input);
+        let own;
+        let before = match before.filter(|_| was_free) {
+            Some(known) => known,
+            None => {
+                own = next.check().problems;
+                &own[..]
+            }
+        };
         next.wires.push(Wire {
             from,
             output: output.into(),
@@ -2741,22 +2792,35 @@ impl Graph {
         if let Some(new) = after.find(|problem| problem.is_error && !before.contains(problem)) {
             return Err(new.text);
         }
-        *self = next;
-        Ok(())
+        Ok(next)
     }
 
     /// Connects two pins, in any order.
     pub fn join(&mut self, a: &Pin, b: &Pin) -> Result<(), String> {
-        let (from, to) = match (a.is_output, b.is_output) {
-            (true, false) => (a, b),
-            (false, true) => (b, a),
-            (true, true) => return Err("Both are outputs.".into()),
-            (false, false) => return Err("Both are inputs.".into()),
-        };
-        if from.node == to.node {
-            return Err("A node can't feed itself.".into());
-        }
+        let (from, to) = Pin::in_order(a, b)?;
         self.connect(from.node, &from.id, to.node, &to.id)
+    }
+
+    /// Which of some pins another can be connected to, in place of what is connected there.
+    /// Quicker than trying each with `join`.
+    pub fn fitting_pins<'a>(
+        &self,
+        pin: &'a Pin,
+        others: impl IntoIterator<Item = Pin> + 'a,
+    ) -> impl Iterator<Item = Pin> + 'a {
+        let mut free = self.clone();
+        // Then an input is free for each of them.
+        if !pin.is_output {
+            free.disconnect(pin.node, &pin.id);
+        }
+        let before = free.check().problems;
+        let fits = move |other: &Pin| {
+            Pin::in_order(pin, other).is_ok_and(|(from, to)| {
+                let next = free.connected(from.node, &from.id, to.node, &to.id, Some(&before));
+                next.is_ok()
+            })
+        };
+        others.into_iter().filter(fits)
     }
 
     /// The first pin of a node that another can be connected to.
@@ -2770,8 +2834,7 @@ impl Graph {
                 .map(|(output, _)| Pin::output(node, output.id))
                 .collect(),
         };
-        let fits = |other: &Pin| self.clone().join(pin, other).is_ok();
-        pins.into_iter().find(fits)
+        self.fitting_pins(pin, pins).next()
     }
 
     /// The ids of the images that it reads, some more than once.
@@ -3181,9 +3244,8 @@ impl Graph {
         for ((node, output), (from, own)) in &flat.results {
             let known = self.node(*node).map(|node| node.kind.info());
             let output = known.and_then(|info| info.output(output));
-            let mut all = widths.iter();
-            let width = all.find(|((id, name), _)| id == from && name == own);
-            if let (Some(output), Some(width)) = (output, width.map(|(_, width)| *width)) {
+            let width = width_in(&widths, *from, own);
+            if let (Some(output), Some(width)) = (output, width) {
                 widths.insert((*node, output.id), width);
             }
         }
@@ -3401,10 +3463,12 @@ pub struct Checked {
 
 impl Checked {
     pub fn width(&self, node: u32, output: &str) -> u8 {
-        let mut known = self.widths.iter();
-        let known = known.find(|((id, name), _)| *id == node && *name == output);
-        known.map_or(1, |(_, width)| *width)
+        width_in(&self.widths, node, output).unwrap_or(1)
     }
+}
+
+fn width_in<'a>(widths: &HashMap<(u32, &'a str), u8>, node: u32, output: &'a str) -> Option<u8> {
+    widths.get(&(node, output)).copied()
 }
 
 /// A value that the code reads from outside: a setting of a node.

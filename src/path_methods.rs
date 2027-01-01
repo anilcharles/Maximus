@@ -30,6 +30,7 @@ pub struct Recalled {
     padding: [u32; 2],
 }
 
+/// What a method of path tracing remembers from one sample to the next, on the graphics card.
 pub struct Memory {
     method: Method,
     pub buffer: Option<wgpu::Buffer>,

@@ -11,10 +11,10 @@ use kira::Frame;
 use crate::{
     bus::Number,
     cues::{Value, Values, word},
-    made::{BLOCK, Engine},
-    music::{MOST_HITS, MOST_LAYERS, Music, SECTION, Starts, Then, bars_of},
+    made::{BLOCK, Engine, toward},
+    music::{MOST_HITS, MOST_LAYERS, Music, Starts, Then, asked, bars_of},
     synth::hit_word,
-    synth_player::{Clip, Clips, between, held_back},
+    synth_player::{Clip, Clips, heard_at, held_back},
 };
 
 /// How many sections can still be heard after they were left.
@@ -82,18 +82,18 @@ impl MusicLive {
         for (layer, level) in music.layers.iter().zip(&self.levels) {
             level.set(music.level(layer, values));
         }
-        let count = |name: &str| match values.get(&hit_word(name)) {
+        let count = |name: u64| match values.get(&name) {
             Some(Value::Number(count)) => *count,
             _ => 0.0,
         };
         for (hit, hits) in music.hits.iter().zip(&self.hits) {
-            hits.set(count(&hit.name));
+            hits.set(count(hit_word(&hit.name)));
         }
         if let Some(wanted) = music.wanted(values) {
             self.wanted.set(wanted as f32);
             // Who sees the new number below also sees what is wanted.
             fence(Ordering::Release);
-            self.asked.set(count(SECTION));
+            self.asked.set(count(asked()));
         }
     }
 }
@@ -111,6 +111,8 @@ struct Loop {
     /// The places of its section and its layer.
     section: usize,
     layer: usize,
+    /// Their ids.
+    ids: [u32; 2],
     clip: Clip,
     /// After how many beats it starts again, and the last time that it does in the section.
     every: f64,
@@ -165,12 +167,7 @@ pub struct MusicEngine {
 }
 
 fn many(count: usize, value: f32) -> Vec<Number> {
-    let new = |_| {
-        let number = Number::default();
-        number.set(value);
-        number
-    };
-    (0..count).map(new).collect()
+    (0..count).map(|_| Number::of(value)).collect()
 }
 
 impl MusicEngine {
@@ -220,6 +217,7 @@ impl MusicEngine {
             Some(Loop {
                 section: section.1,
                 layer,
+                ids: [cell.section, cell.layer],
                 clip: clip.clone(),
                 every,
                 cut: (whole > length).then_some(length),
@@ -402,6 +400,10 @@ impl MusicEngine {
             let mut is_heard = false;
             let loops = self.loops.iter_mut();
             for own in loops.filter(|own| own.section == playing.section) {
+                // One that only rings has to be followed to its end.
+                if own.heard == 0.0 && !playing.rings {
+                    continue;
+                }
                 let frames = &own.clip.frames;
                 let of_beat = of_beat * f64::from(own.clip.rate);
                 for (index, out) in out.iter_mut().enumerate() {
@@ -430,14 +432,9 @@ impl MusicEngine {
                         if whole < frames.len() {
                             is_heard = true;
                             let way = (place - whole as f64).max(0.0) as f32;
-                            let frame = |by: usize| {
-                                let place = (whole + by).checked_sub(1);
-                                let frame = place.and_then(|place| frames.get(place));
-                                frame.copied().unwrap_or(Frame::ZERO)
-                            };
                             let frame = match way < 1e-3 {
                                 true => frames[whole],
-                                false => between([0, 1, 2, 3].map(frame), way),
+                                false => heard_at(frames, whole, way),
                             };
                             sum += frame * left.min(1.0) as f32;
                         }
@@ -487,13 +484,8 @@ impl MusicEngine {
                     if is_over {
                         break;
                     }
-                    let frame = |by: usize| {
-                        let place = (whole + by).checked_sub(1);
-                        let frame = place.and_then(|place| clip.frames.get(place));
-                        frame.copied().unwrap_or(Frame::ZERO)
-                    };
                     let way = place.fract() as f32;
-                    *out += between([0, 1, 2, 3].map(frame), way) * short.volume;
+                    *out += heard_at(&clip.frames, whole, way) * short.volume;
                 }
                 if is_over {
                     *plays = None;
@@ -527,7 +519,7 @@ impl Engine for MusicEngine {
         let way = 1.0 - (-(out.len().min(BLOCK) as f32) / rate / SWELLS).exp();
         for own in &mut self.loops {
             let goal = own.volume * self.live.levels[own.layer].get();
-            own.heard += (goal - own.heard) * way;
+            own.heard = toward(own.heard, goal, way);
         }
         let mut done = 0;
         while done < out.len() {
@@ -536,17 +528,18 @@ impl Engine for MusicEngine {
                 let end = playing.start + self.parts[playing.section].length;
                 self.next.map_or(end, |(_, at)| at.min(end))
             });
-            let left = end.map_or(out.len(), |end| {
-                let left = ((end - self.beat) / step - 1e-3).ceil();
-                done + left.max(0.0).min((out.len() - done) as f64) as usize
+            let frames = end.map_or(f64::INFINITY, |end| {
+                ((end - self.beat) / step - 1e-3).ceil().max(0.0)
             });
+            let left = done + frames.min((out.len() - done) as f64) as usize;
             if left > done {
                 self.add(&mut out[done..left], step);
                 self.beat += step * (left - done) as f64;
                 done = left;
             }
+            // Without frames before it, it has to be now, or this would never end.
             if let Some(end) = end
-                && end - self.beat < step * 1e-3
+                && (frames == 0.0 || end - self.beat < step * 1e-3)
             {
                 match self.next {
                     Some((next, at)) if at <= end => self.go_to(next, at),
@@ -592,6 +585,15 @@ impl Engine for MusicEngine {
             let length = self.parts[playing.section].length;
             let passed = ((self.beat - playing.start) / length).floor().max(0.0);
             playing.start += passed * length;
+        }
+        // Those that are heard get to their new volume from the old one, or it would click.
+        for own in &mut self.loops {
+            let playing = self.playing.iter().chain(self.leaving.iter().flatten());
+            let mut heard = playing.map(|playing| playing.section);
+            let known = old.loops.iter().find(|known| known.ids == own.ids);
+            if let Some(known) = known.filter(|_| heard.any(|section| section == own.section)) {
+                own.heard = known.heard;
+            }
         }
         for short in &mut self.shorts {
             if let Some(known) = old.shorts.iter().find(|known| known.id == short.id) {
@@ -852,5 +854,67 @@ mod tests {
         // Somewhere else, such as in another group, it goes on as well.
         let (live, _) = MusicEngine::new(&test.music, &test.values, &clips, 2.0, Some(place));
         assert_eq!(live.place(), place);
+    }
+
+    #[test]
+    fn a_change_right_now_is_not_waited_for_forever() {
+        let (mut music, clips) = two();
+        music.tempo = 60.0;
+        let (_, mut engine) = MusicEngine::new(&music, &Values::new(), &clips, 0.0, None);
+        // With a frame in a second, a beat is a frame, and the end is just so close that there is none before it.
+        engine.playing.as_mut().unwrap().start = -8.0;
+        engine.beat = -0.001;
+        engine.render(&mut [Frame::ZERO; 4], 1.0);
+        assert_eq!(engine.playing.unwrap().start, 0.0);
+    }
+
+    #[test]
+    fn a_new_volume_does_not_click() {
+        let mut test = Test::new(two());
+        test.run(1.0);
+        let (mut music, clips) = two();
+        music.cells[0].volume = 0.25;
+        let (live, mut engine) = MusicEngine::new(&music, &test.values, &clips, 0.0, None);
+        engine.take_over(&mut test.engine);
+        (test.engine, test.live, test.music) = (engine, live, music);
+        test.run(3.0);
+        assert!((test.at(0.9) - 0.2).abs() < 1e-3 && (test.at(3.9) - 0.05).abs() < 1e-3);
+        let steps = test.heard[1000..].windows(2);
+        let steps = steps.map(|two| (two[1] - two[0]).abs());
+        assert!(steps.fold(0.0, f32::max) < 0.01);
+    }
+
+    #[test]
+    fn a_silent_layer_is_really_silent() {
+        let (mut music, clips) = two();
+        music.louden(music.layers[0].id, Some("Danger"));
+        let mut test = Test::new((music, clips));
+        test.values.insert(word("danger"), Value::Number(1.0));
+        test.run(1.0);
+        test.values.insert(word("danger"), Value::Number(0.0));
+        test.run(8.0);
+        assert!(test.engine.loops.iter().all(|own| own.heard == 0.0));
+        assert_eq!(test.at(8.9), 0.0);
+        test.values.insert(word("danger"), Value::Number(1.0));
+        test.run(3.0);
+        assert!((test.at(11.9) - 0.2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_short_hit_can_be_called_section() {
+        let (mut music, mut clips) = two();
+        clips.insert(3, flat(0.5, 0.3));
+        music.add_hit("Section", 3).unwrap();
+        music.check().unwrap();
+        let mut test = Test::new((music, clips));
+        test.run(1.5);
+        go_to(&mut test.values, word("fight"));
+        test.run(0.2);
+        // Only the section was asked for.
+        assert!(test.live.place().next.is_some());
+        assert_eq!(test.live.waits(0), None);
+        hit(&mut test.values, hit_word("section"));
+        test.run(0.1);
+        assert_eq!(test.live.waits(0), Some(2.0));
     }
 }

@@ -274,6 +274,21 @@ pub fn find_material(document: &Document, name: &str) -> Result<u32, String> {
     }
 }
 
+fn check_place(place: [f32; 2]) -> Result<(), String> {
+    match place.iter().all(|x| x.abs() <= 1e5) {
+        true => Ok(()),
+        false => Err("That place is too far away.".into()),
+    }
+}
+
+/// Whether a graph has room for more nodes.
+fn check_room(graph: &Graph, more: usize) -> Result<(), String> {
+    match graph.nodes.len() + more <= MOST {
+        true => Ok(()),
+        false => Err(format!("A material can have at most {MOST} nodes.")),
+    }
+}
+
 fn find_image(document: &Document, name: &str) -> Result<u32, String> {
     let mut found = document.images.iter().filter(|known| known.name == name);
     match (found.next(), found.next()) {
@@ -670,9 +685,7 @@ fn do_step(
             settings,
             place,
         } => {
-            if graph.nodes.len() >= MOST {
-                return Err(format!("A material can have at most {MOST} nodes."));
-            }
+            check_room(graph, 1)?;
             let kind: Kind = serde_json::from_value(kind.clone().into())
                 .map_err(|_| format!("There is no kind of node {kind:?}."))?;
             let settings = settings.into_iter().map(|(name, value)| {
@@ -683,9 +696,7 @@ fn do_step(
             // An image says how to read it, but not against what the tool wants.
             let (first, last) =
                 (settings.into_iter()).partition::<Vec<_>, _>(|(n, _)| n == "image");
-            if place.is_some_and(|place| place.iter().any(|x| x.abs() > 1e5 || !x.is_finite())) {
-                return Err("That place is too far away.".into());
-            }
+            place.map_or(Ok(()), check_place)?;
             let node = editor.act_quietly(Act::Edit(
                 id,
                 Edit::Add {
@@ -735,20 +746,14 @@ fn do_step(
             Edit::Remove(nodes.collect::<Result<_, String>>()?)
         }
         Step::Move { node, place } => {
-            if place.iter().any(|x| x.abs() > 1e5 || !x.is_finite()) {
-                return Err("That place is too far away.".into());
-            }
+            check_place(place)?;
             Edit::Place(vec![(find(&node)?.id, place)])
         }
         Step::Rename { node, name } => Edit::Rename(find(&node)?.id, name),
         Step::Note { node, text } => Edit::Note(find(&node)?.id, text),
         Step::Reroute { node, input, place } => {
-            if place.iter().any(|x| x.abs() > 1e5 || !x.is_finite()) {
-                return Err("That place is too far away.".into());
-            }
-            if graph.nodes.len() >= MOST {
-                return Err(format!("A material can have at most {MOST} nodes."));
-            }
+            check_place(place)?;
+            check_room(graph, 1)?;
             Edit::Reroute(Pin::input(find(&node)?.id, &input), place)
         }
         Step::MakeParameter { node, name } => {
@@ -772,9 +777,7 @@ fn do_step(
             let node = find(&node)?;
             let function = node.get("function").number() as u32;
             let inside = graph.linked.functions.get(&function);
-            if graph.nodes.len() + inside.map_or(0, |inside| inside.nodes.len()) > MOST {
-                return Err(format!("A material can have at most {MOST} nodes."));
-            }
+            check_room(graph, inside.map_or(0, |inside| inside.nodes.len()))?;
             Edit::Expand(node.id)
         }
         Step::About { text } => Edit::About(text),

@@ -1,5 +1,5 @@
 //! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
-//! viewport in the middle, the inspector on the right, and assets, messages
+//! viewport in the middle, the inspector on the right, and assets, messages,
 //! animation and the Mixer below.
 
 use egui::{
@@ -40,6 +40,7 @@ use crate::{
     still_denoiser,
     surfaces::SoundsLike,
     technique_ui::NOT_TRACED,
+    templates::Template,
     timeline::{Action, key_button},
     update_ui::open_outside,
     walk::speed_text,
@@ -2093,8 +2094,7 @@ impl Editor {
                         text: name,
                         right: &sizes[index].to_string(),
                         selected: self.folder == index,
-                        dim: false,
-                        indent: 0.0,
+                        ..Row::default()
                     };
                     let response = row.show(ui, 22.0, 10.0);
                     if response.clicked() {
@@ -2335,21 +2335,23 @@ impl Editor {
         ui.painter()
             .hline(ui.max_rect().x_range(), top, Stroke::new(1.0, LINE));
         let wanted = self.searches[2].to_lowercase();
+        let messages = self.messages.iter();
+        let found: Vec<_> = messages
+            .filter(|message| {
+                self.levels[message.level as usize]
+                    && (wanted.is_empty() || message.text.to_lowercase().contains(&wanted))
+            })
+            .collect();
         ScrollArea::vertical()
             .auto_shrink(false)
             .stick_to_bottom(true)
-            .show(ui, |ui| {
-                let mut dark = true;
-                for message in &self.messages {
+            .show_rows(ui, 22.0, found.len(), |ui, rows| {
+                for row in rows {
+                    let message = found[row];
                     let index = message.level as usize;
-                    if !self.levels[index] || !message.text.to_lowercase().contains(&wanted) {
-                        continue;
-                    }
-                    dark = !dark;
-                    let fill = if dark {
-                        Color32::from_rgb(39, 41, 44)
-                    } else {
-                        PANEL
+                    let fill = match row % 2 {
+                        0 => PANEL,
+                        _ => Color32::from_rgb(39, 41, 44),
                     };
                     bar(ui, 22.0, fill, 10.0, |ui| {
                         let (_, icon, _, color) = LEVELS[index];
@@ -2566,9 +2568,19 @@ pub fn shape_picture(ui: &Ui, shape: Shape) -> Option<egui::TextureHandle> {
 
 /// A picture of an example.
 pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
-    let Some(texture) = known_picture(ui, name, || scenes::picture(name)) else {
-        return;
-    };
+    if let Some(texture) = known_picture(ui, name, || scenes::picture(name)) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+pub fn template_picture(ui: &Ui, template: &Template, rect: Rect) {
+    let name = format!("template {}", template.name);
+    if let Some(texture) = known_picture(ui, &name, || template.picture()) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+fn fill_with(ui: &Ui, texture: &egui::TextureHandle, rect: Rect) {
     // Fills the place, without the parts that don't fit.
     let [width, height] = texture.resolution().map(|size| size as f32);
     let shown = (rect.width() / rect.height()) / (width / height);
@@ -3361,15 +3373,41 @@ pub mod tests {
     }
 
     #[test]
-    fn a_long_menu_can_be_scrolled_in_a_small_window() {
-        let size = vec2(1040.0, 420.0);
+    fn the_console_shows_the_newest_of_many_messages() {
         let mut editor = Editor::new(None, None);
         editor.run_now(Command::New);
+        editor.messages.clear();
+        for number in 0..900 {
+            let level = if number % 2 == 0 {
+                Level::Info
+            } else {
+                Level::Warning
+            };
+            editor.say(level, format!("Message {number}"));
+        }
+        editor.open_below(Below::Console);
         let context = egui::Context::default();
         apply_style(&context);
-        draw_in(&mut editor, &context, Vec::new(), size);
-        let texts = draw_in(&mut editor, &context, Vec::new(), size);
-        let at = texts.iter().find(|(text, _)| text == "Object").unwrap().1;
+        let seen = |editor: &mut Editor| -> Vec<String> {
+            (0..3).for_each(|_| drop(draw(editor, &context, Vec::new())));
+            let texts = draw(editor, &context, Vec::new()).into_iter();
+            let texts = texts.map(|(text, _)| text);
+            texts.filter(|text| text.starts_with("Message ")).collect()
+        };
+        let all = seen(&mut editor);
+        assert_eq!(all.last().unwrap(), "Message 899");
+        // Those out of sight cost nothing.
+        assert!(all.len() > 3 && all.len() < 60, "{}", all.len());
+        editor.searches[2] = "message 12".into();
+        let found = seen(&mut editor);
+        assert_eq!(found.last().unwrap(), "Message 129");
+        assert!(found.iter().all(|text| text.starts_with("Message 12")));
+    }
+
+    /// Clicks on a text in a window of this size, and says where it is.
+    fn click_on(editor: &mut Editor, context: &egui::Context, name: &str, size: Vec2) -> Pos2 {
+        let texts = draw_in(editor, context, Vec::new(), size);
+        let at = texts.iter().find(|(text, _)| text == name).unwrap().1;
         for pressed in [true, false] {
             let event = egui::Event::PointerButton {
                 pos: at,
@@ -3378,9 +3416,27 @@ pub mod tests {
                 modifiers: Default::default(),
             };
             let events = vec![egui::Event::PointerMoved(at), event];
-            draw_in(&mut editor, &context, events, size);
+            draw_in(editor, context, events, size);
         }
+        draw_in(editor, context, Vec::new(), size);
+        at
+    }
+
+    /// An editor in a window of this size with the Object menu open, and where its name is.
+    fn with_object_menu(size: Vec2) -> (Editor, egui::Context, Pos2) {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
         draw_in(&mut editor, &context, Vec::new(), size);
+        let at = click_on(&mut editor, &context, "Object", size);
+        (editor, context, at)
+    }
+
+    #[test]
+    fn a_long_menu_can_be_scrolled_in_a_small_window() {
+        let size = vec2(1040.0, 420.0);
+        let (mut editor, context, at) = with_object_menu(size);
         let inside = at + vec2(20.0, 120.0);
         let last = |texts: &Texts| {
             let found = texts.iter().find(|(text, _)| text == "Exact Camera View");
@@ -3405,28 +3461,9 @@ pub mod tests {
     #[test]
     fn a_long_menu_is_whole_in_a_tall_window() {
         let size = vec2(1600.0, 1000.0);
-        let mut editor = Editor::new(None, None);
-        editor.run_now(Command::New);
-        let context = egui::Context::default();
-        apply_style(&context);
-        draw_in(&mut editor, &context, Vec::new(), size);
+        let (mut editor, context, _) = with_object_menu(size);
+        click_on(&mut editor, &context, "Add", size);
         let texts = draw_in(&mut editor, &context, Vec::new(), size);
-        let mut texts = texts;
-        for name in ["Object", "Add"] {
-            let at = texts.iter().find(|(text, _)| text == name).unwrap().1;
-            for pressed in [true, false] {
-                let event = egui::Event::PointerButton {
-                    pos: at,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                };
-                let events = vec![egui::Event::PointerMoved(at), event];
-                draw_in(&mut editor, &context, events, size);
-            }
-            draw_in(&mut editor, &context, Vec::new(), size);
-            texts = draw_in(&mut editor, &context, Vec::new(), size);
-        }
         let has = |name: &str| texts.iter().any(|(text, _)| text == name);
         // egui leaves out what is scrolled out of view.
         assert!(has("Move Object to Camera"));

@@ -82,7 +82,16 @@ fn coarser<'a>(names: impl Iterator<Item = &'a str>) -> Vec<bool> {
 const ONE_LEVEL: &str =
     "Only the most detailed level of each object with levels of detail is shown.";
 const NO_SHAPES: &str = "Its shape keys, such as those of a face, are left out.";
+const SEE_THROUGH: &str = "Its see-through parts are either solid or left out.";
+const NO_GLOW: &str = "Its glow is left out.";
 const NO_TRIANGLES: &str = "it has no triangles";
+
+/// Says once that something in a file is not shown.
+fn note(notes: &mut Vec<&'static str>, text: &'static str) {
+    if !notes.contains(&text) {
+        notes.push(text);
+    }
+}
 
 /// A square image, followed by versions of it that are each half as large.
 ///
@@ -419,7 +428,9 @@ fn has_leaf_images(material: &gltf::Material) -> bool {
 struct Known<'a> {
     data: &'a [gltf::image::Data],
     images: Vec<Arc<Image>>,
-    places: HashMap<usize, usize>,
+    /// By the image in the file, and the alpha that its simpler versions keep if it is a color. An
+    /// image that is a color here and bumps there is needed twice.
+    places: HashMap<(usize, Option<u32>), usize>,
     cache: Option<&'a TextureCache>,
     /// The cache has new files.
     has_written: bool,
@@ -433,14 +444,15 @@ impl Known<'_> {
         cutoff: f32,
     ) -> Result<usize, String> {
         let source = texture.source().index();
-        if let Some(&place) = self.places.get(&source) {
+        let key = (source, is_color.then_some(cutoff.to_bits()));
+        if let Some(&place) = self.places.get(&key) {
             return Ok(place);
         }
         let data = self.data.get(source).ok_or("an image is missing")?;
         let (image, is_new) = Image::cached(rgba(data)?, is_color, cutoff, self.cache);
         self.has_written |= is_new;
         self.images.push(Arc::new(image));
-        self.places.insert(source, self.images.len() - 1);
+        self.places.insert(key, self.images.len() - 1);
         Ok(self.images.len() - 1)
     }
 
@@ -512,15 +524,10 @@ impl Model {
         };
         let nodes = Nodes::new(&document, &scene)?;
         let mut notes = Vec::new();
-        let mut note = |text| {
-            if !notes.contains(&text) {
-                notes.push(text);
-            }
-        };
         let roots: Vec<_> = scene.nodes().collect();
         let is_coarser = coarser(roots.iter().map(|node| node.name().unwrap_or_default()));
         if is_coarser.contains(&true) {
-            note(ONE_LEVEL);
+            note(&mut notes, ONE_LEVEL);
         }
         let skeletons = nodes.skeletons(&document, &roots, &is_coarser);
         // The parts of a root. With a rig, they are as they were before the bones moved them.
@@ -536,28 +543,34 @@ impl Model {
                     .map(|child| child.name().unwrap_or_default());
                 for (child, is_coarser) in node.children().zip(coarser(names)) {
                     if is_coarser {
-                        note(ONE_LEVEL);
+                        note(&mut notes, ONE_LEVEL);
                     } else {
                         waiting.push((child, place));
                     }
                 }
                 for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
                     if primitive.mode() != Mode::Triangles {
-                        note("Its points, lines and strips of triangles are left out.");
+                        note(
+                            &mut notes,
+                            "Its points, lines and strips of triangles are left out.",
+                        );
                         continue;
                     }
                     let material = primitive.material();
                     if material.alpha_mode() == AlphaMode::Blend {
-                        note("Its see-through parts are either solid or left out.");
+                        note(&mut notes, SEE_THROUGH);
                     }
                     if has_leaf_images(&material) {
-                        note("Its images of what shines through or mirrors less are left out.");
+                        note(
+                            &mut notes,
+                            "Its images of what shines through or mirrors less are left out.",
+                        );
                     }
                     if material.emissive_factor() != [0.0; 3] {
-                        note("Its glow is left out.");
+                        note(&mut notes, NO_GLOW);
                     }
                     if primitive.morph_targets().next().is_some() {
-                        note(NO_SHAPES);
+                        note(&mut notes, NO_SHAPES);
                     }
                     let mesh = match &mut rig {
                         Some(rig) => {
@@ -1258,6 +1271,22 @@ pub mod tests {
         assert_eq!(model.images[0].pixels(0)[1..4], [0, 0, 255]);
         assert!(mesh.cutout && material.images.cutoff == 0.5);
         assert!(model.notes.is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_image_that_is_used_in_two_ways_is_read_twice() {
+        let path = write_square("twice", [0, 1, 2, 0, 2, 3]);
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text.replace(
+            r#""alphaMode": "MASK""#,
+            r#""alphaMode": "MASK", "normalTexture": {"index": 0}"#,
+        );
+        fs::write(&path, text).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        let images = model.pieces[0].parts[0].1.images;
+        assert_eq!((images.color, images.normal), (Some(0), Some(1)));
+        assert_eq!(model.images.len(), 2);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
