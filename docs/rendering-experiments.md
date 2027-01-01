@@ -890,9 +890,32 @@ the same settings took up to a third longer in some rounds, and it is not known 
 `volumetrics`, `contactshadows`, `reflections` and `subsurface` cost up to 3 ms. Without `culling`, a single
 frame took 68 s, so `--compare` refuses that in large scenes.
 
-Since then, streaming brings single versions of a mesh, the sun's shadow map is kept while nothing in it
-changes and leaves out small plants that a finer part has, and noise finer than a pixel is left out.
-None of these is measured yet.
+These were measured one on top of the other, the programs taking turns, as the middle of six runs. Each row
+includes those above it:
+
+| | Start, still | Start, moving | Lake, still | Lake, moving |
+|---|---|---|---|---|
+| Before | 32 | 36 | 59 | 76 |
+| The sun's shadow map is kept while nothing in it changes | 29 | 34 | 46 | 76 |
+| Small plants only in the finest part of it that has them | 29 | 34 | 46 | 74 |
+| Noise finer than a pixel is left out | 25 | 31 | 42 | 71 |
+
+The one for small plants is taken out again: it made the shadow maps less than 1 ms faster.
+
+`streaming` then brought only the versions of a mesh that are needed, instead of whole ones. With it on:
+
+| | Start, still | Start, moving | Lake, still | Lake, moving | Graphics memory |
+|---|---|---|---|---|---|
+| Whole meshes | 28 | 32 | 94 | 147 | 3.0 GB |
+| Needed versions | 26 | 32 | 108 | 126 | 3.0 GB |
+
+Without `streaming` it is 4.1 GB. Needed versions look the same as no streaming at the start, but far hills at
+the lake still lack detail. At the lake the processor was busy for 58 ms in each frame, also while
+the camera stood still. That streaming never settles is the likely reason, and not proven yet. The table
+further up has 50 ms for the lake, because that older test loaded everything in its first frame.
+
+What is uncertain: a virtual machine and a browser ran on the same computer, and the rounds differ by up to
+9 ms with streaming and 4 ms without. That `manylights` does nothing without lamps is not measured yet.
 
 ### Rejected or not tested
 
