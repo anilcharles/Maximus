@@ -522,12 +522,13 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "add_player",
-        "Add a player",
+        "Add a player or an enemy",
         Changes,
         AddPlayer,
         add_player,
         "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
-         camera that follows it. Its code is a file of the scene, player.rs, that can be changed."
+         camera that follows it. Its code is a file of the scene, player.rs, that can be changed. \
+         With enemy, adds a figure that sees, chases and attacks the player instead."
     ),
     tool!(
         "try_game",
@@ -3518,10 +3519,10 @@ pub mod tests {
         Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
         Command::AddSelected(_) | Command::SelectAll => "select_objects",
         Command::Focus | Command::Look(_) => "move_camera",
-        Command::Code(CodeAct::New(_) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
+        Command::Code(CodeAct::New(..) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
         Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
         Command::Code(CodeAct::Attach(..)) => "change_scripts",
-        Command::Code(CodeAct::AddPlayer) => "add_player",
+        Command::Code(CodeAct::AddPlayer | CodeAct::AddEnemy) => "add_player",
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",

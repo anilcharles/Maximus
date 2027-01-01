@@ -147,4 +147,7 @@ Do these by hand:
    an object above the code, and press Play next to it: the object turns.
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
+   Choose Game > Add Player and Game > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
+   Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
+   Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.

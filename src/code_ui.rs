@@ -19,7 +19,7 @@ use crate::{
     icons,
     material_editor::Asset,
     material_ui::{asset_name, document_tab, text_field},
-    scripts::{OWN_CODE, Outcome, Setting, Value},
+    scripts::{OWN_CODE, Outcome, Setting, Start, Value},
     widgets::*,
 };
 
@@ -42,7 +42,7 @@ const PLAIN: Color32 = Color32::from_rgb(214, 217, 221);
 
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
-const PIECES: [(&str, &[(&str, &str)]); 5] = [
+const PIECES: [(&str, &[(&str, &str)]); 6] = [
     (
         "Keys and mouse",
         &[
@@ -93,6 +93,24 @@ const PIECES: [(&str, &[(&str, &str)]); 5] = [
             (
                 "What is in front of it",
                 "if let Some(hit) = ray(me.position(), Vec3::Z, 10.0, Some(me)) {\n    \n}\n",
+            ),
+        ],
+    ),
+    (
+        "Enemies",
+        &[
+            ("Hurt something", "other.hurt(25.0, me);\n"),
+            (
+                "Everyone close to this object",
+                "for other in me.nearby(5.0) {\n    \n}\n",
+            ),
+            (
+                "Bring a copy of an object",
+                "spawn(\"Enemy\", vec3(0.0, 1.0, -8.0));\n",
+            ),
+            (
+                "Shoot at what the camera looks at",
+                "if let Some(hit) = ray(camera::position(), camera::forward(), 60.0, Some(me)) {\n    hit.object.hurt(25.0, me);\n}\n",
             ),
         ],
     ),
@@ -394,6 +412,14 @@ impl Editor {
 
     /// The objects that a file belongs to, and a menu to give it to more.
     fn code_users(&mut self, ui: &mut Ui, id: u32) {
+        if self
+            .document
+            .script(id)
+            .is_some_and(|script| script.is_game())
+        {
+            ui.label(soft("Rules of the game"));
+            return;
+        }
         let has_it = |object: &Object| object.scripts.iter().any(|given| given.script == id);
         let mut users = self.document.objects.iter().filter(|object| has_it(object));
         let text = match (users.next(), users.count()) {
@@ -441,6 +467,8 @@ impl Editor {
             let text = "The game is running. Stop it to change the code.";
             return (text.into(), SOFT);
         }
+        let script = self.document.script(id);
+        let is_game = script.is_some_and(|script| script.is_game());
         let outcome = self.builds.outcome(&self.document.scripts);
         let text = match outcome {
             Some(Outcome::Broken(_)) => {
@@ -450,7 +478,7 @@ impl Editor {
                 let error = outcome.error(&self.document.scripts);
                 return (error.unwrap_or_default().replace('\n', " "), WARNING);
             }
-            _ if !self.document.objects.iter().any(uses) => {
+            _ if !is_game && !self.document.objects.iter().any(uses) => {
                 let text = "This code is on no object yet, so it does nothing. Choose one above.";
                 return (text.into(), WARNING);
             }
@@ -761,6 +789,9 @@ impl Editor {
                     for script in self.document.scripts.clone() {
                         let mut given = object.scripts.iter();
                         let has_it = given.any(|given| given.script == script.id);
+                        if script.is_game() {
+                            continue;
+                        }
                         if menu_item(ui, &script.title(), &script.file(), has_it, !has_it) {
                             let objects = self.selected.clone();
                             self.code_act(CodeAct::Attach(objects, script.id));
@@ -769,8 +800,10 @@ impl Editor {
                     if !self.document.scripts.is_empty() {
                         menu_line(ui);
                     }
-                    if menu_item(ui, "New Code File", "", false, true) {
-                        self.code_act(CodeAct::New(self.selected.clone()));
+                    for start in [Start::Script, Start::Enemy] {
+                        if menu_item(ui, start.label(), "", false, true) {
+                            self.code_act(CodeAct::New(self.selected.clone(), start));
+                        }
                     }
                 });
             });
@@ -1081,7 +1114,7 @@ mod tests {
         let mut editor = Editor::new(None, None);
         editor.run_now(Command::New);
         editor.run_now(Command::Select(Some(0)));
-        editor.run_now(Command::Code(CodeAct::New(vec![0])));
+        editor.run_now(Command::Code(CodeAct::New(vec![0], Start::Script)));
         editor.finish_frame(false);
         editor.builds.wait(&editor.document.scripts);
         let context = egui::Context::default();
@@ -1143,7 +1176,7 @@ mod tests {
     #[test]
     fn a_new_file_leads_to_the_game() {
         let (mut editor, context, _) = editor();
-        editor.run_now(Command::Code(CodeAct::New(Vec::new())));
+        editor.run_now(Command::Code(CodeAct::New(Vec::new(), Start::Script)));
         let id = editor.document.scripts.last().unwrap().id;
         editor.document.objects[0].scripts.clear();
         editor.run_now(Command::Code(CodeAct::Open(id)));

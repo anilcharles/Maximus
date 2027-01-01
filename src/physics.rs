@@ -12,9 +12,10 @@ use rapier3d::{
     control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
     parry::shape::{ConvexPolyhedron, TriMesh},
     prelude::{
-        ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, PhysicsWorld,
-        Pose, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType,
-        Rotation, SharedShape, Vector,
+        ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, Group,
+        InteractionGroups, InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray,
+        RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation, SharedShape,
+        Vector,
     },
 };
 
@@ -417,6 +418,7 @@ impl Physics {
             self.world.bodies[handle].set_next_kinematic_position(to);
             return Some((false, is_new));
         };
+        let groups = collider.collision_groups();
         let (shape, mass) = (collider.shared_shape().clone(), 60.0);
         let own = collider
             .position_wrt_parent()
@@ -447,7 +449,7 @@ impl Physics {
         let mut hits = Vec::new();
         let filter = || {
             let filter = QueryFilter::default().exclude_sensors();
-            filter.exclude_rigid_body(handle)
+            filter.exclude_rigid_body(handle).groups(groups)
         };
         let world = &mut self.world;
         let queries = world.query_pipeline_with_filter(filter());
@@ -472,6 +474,19 @@ impl Physics {
             }
         }
         Some((moved.grounded, is_new))
+    }
+
+    /// Others of the crowd no longer stop it. Game scripts keep them apart, and in a large crowd
+    /// looking for every touch would take most of the time.
+    pub fn join_crowd(&mut self, index: usize) {
+        let Some(handle) = self.handle(index) else {
+            return;
+        };
+        let crowd = Group::GROUP_2;
+        let groups = InteractionGroups::new(crowd, !crowd, InteractionTestMode::And);
+        for collider in self.world.bodies[handle].colliders().to_vec() {
+            self.world.colliders[collider].set_collision_groups(groups);
+        }
     }
 
     pub fn scale(&self, index: usize) -> Vec3 {

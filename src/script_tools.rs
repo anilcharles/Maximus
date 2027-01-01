@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 
 use crate::{
     animation::Moves,
+    code_editor::CodeAct,
     document::Document,
     editor::{Command, Editor},
     game::{Button, Game, KEYS},
     material_editor::Asset,
     physics::{self, Physics, STEP},
-    scripts::{Outcome as Build, Value as Setting, module_name},
+    scripts::{Outcome as Build, Start, Value as Setting, module_name},
     tools::{LONGEST_FALL, Outcome, find, find_all, needs_editing, shown},
 };
 
@@ -37,6 +38,9 @@ pub struct ChangeCode {
     file: String,
     /// All of its code. A new file without it gets an example of a script.
     code: Option<String>,
+    /// What the example is, for a new file without code.
+    #[serde(default)]
+    start_from: Start,
     /// Calls it something else, after the other changes.
     new_name: Option<String>,
     /// Deletes it, and takes its script from all objects.
@@ -64,6 +68,9 @@ pub struct ChangeScripts {
 pub struct AddPlayer {
     /// Where its feet are. In front of the camera if left out.
     position: Option<[f32; 3]>,
+    /// Adds an enemy. It uses the first code file with an enemy, or gets a new one.
+    #[serde(default)]
+    enemy: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -205,6 +212,9 @@ pub fn get_code(editor: &mut Editor, given: GetCode) -> Result<Outcome, String> 
                 })
             });
             value["about"] = about.about.clone().into();
+            if about.is_game {
+                value["runs_without_object"] = true.into();
+            }
             value["settings"] = settings.collect();
         }
         if wanted.contains(&script.id) {
@@ -240,7 +250,10 @@ pub fn change_code(editor: &mut Editor, given: ChangeCode) -> Result<Outcome, St
             }
             id
         }
-        None => editor.document.add_script(name, given.code.as_deref()),
+        None => {
+            let code = given.code.as_deref().ok_or(given.start_from);
+            editor.document.add_script_from(name, code)
+        }
     };
     if let Some(name) = given.new_name {
         let name = name.strip_suffix(".rs").unwrap_or(&name);
@@ -324,11 +337,17 @@ pub fn add_player(editor: &mut Editor, given: AddPlayer) -> Result<Outcome, Stri
             if !position.iter().all(|number| number.abs() <= 1e5) {
                 return Err("The position should be from -100000 to 100000.".into());
             }
-            let place = editor.document.add_player(position.into())?;
+            let place = match given.enemy {
+                true => editor.document.add_enemy(position.into())?,
+                false => editor.document.add_player(position.into())?,
+            };
             editor.run_for_tool(Command::Select(Some(place)));
         }
         None => {
-            let act = crate::code_editor::CodeAct::AddPlayer;
+            let act = match given.enemy {
+                true => CodeAct::AddEnemy,
+                false => CodeAct::AddPlayer,
+            };
             editor.run_for_tool(Command::Code(act));
         }
     }

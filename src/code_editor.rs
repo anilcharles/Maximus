@@ -13,7 +13,7 @@ use crate::{
     game::Game,
     material_editor::Asset,
     physics::{self, Physics},
-    scripts::{AttachedScript, Outcome, PLAYER, Problem},
+    scripts::{AttachedScript, Outcome, PLAYER, Problem, Start},
     solid::{SMOOTH, SharedSolid, Solid},
 };
 
@@ -26,7 +26,7 @@ const LARGEST_FILE: u64 = 1 << 20;
 #[derive(Clone, PartialEq, Debug)]
 pub enum CodeAct {
     /// Makes a file, without opening it. Objects can get its script at once.
-    New(Vec<usize>),
+    New(Vec<usize>, Start),
     /// Asks for a file.
     Import,
     ImportFile(PathBuf),
@@ -42,6 +42,8 @@ pub enum CodeAct {
     Attach(Vec<usize>, u32),
     /// Adds a figure that walks, with a camera that follows.
     AddPlayer,
+    /// Adds a figure that hunts the player.
+    AddEnemy,
     /// Downloads what Rust needs for code files.
     SetUp,
     /// Compiles again, after something outside of Maximus changed.
@@ -101,15 +103,34 @@ impl Document {
         let known = self.scripts.iter().find(|script| script.code == PLAYER);
         let known = known.map(|script| script.id);
         let script = known.unwrap_or_else(|| self.add_script("player", Some(PLAYER)));
-        let mut player = Object::new(Shape::Cube);
-        player.name = "Player".into();
-        player.mesh = Some(SharedSolid::new(figure()));
-        player.body = Body::Moving;
-        player.mass = 70.0;
-        player.color = [0.12, 0.3, 0.52];
-        player.roughness = 0.5;
-        player.position = floor + Vec3::Y * HALF_FIGURE;
-        self.add(vec![player]);
+        self.add_figure("Player", [0.12, 0.3, 0.52], floor, script)
+    }
+
+    /// An enemy that hunts the player. It gets the first code file with an enemy, or a new one.
+    pub fn add_enemy(&mut self, floor: Vec3) -> Result<usize, String> {
+        let known = self.scripts.iter().find(|script| script.is_enemy());
+        let known = known.map(|script| script.id);
+        let start = Start::Enemy;
+        let script = known.unwrap_or_else(|| self.add_script_from(start.name(), Err(start)));
+        self.add_figure("Enemy", [0.5, 0.1, 0.07], floor, script)
+    }
+
+    fn add_figure(
+        &mut self,
+        name: &str,
+        color: [f32; 3],
+        floor: Vec3,
+        script: u32,
+    ) -> Result<usize, String> {
+        let mut figure = Object::new(Shape::Cube);
+        figure.name = name.into();
+        figure.mesh = Some(SharedSolid::new(walker()));
+        figure.body = Body::Moving;
+        figure.mass = 70.0;
+        figure.color = color;
+        figure.roughness = 0.5;
+        figure.position = floor + Vec3::Y * HALF_FIGURE;
+        self.add(vec![figure]);
         let index = self.objects.len() - 1;
         self.attach(&[index], script)?;
         Ok(index)
@@ -119,7 +140,7 @@ impl Document {
 const HALF_FIGURE: f32 = 0.9;
 
 /// A simple figure, as high as a person. Its visor shows which way it looks.
-fn figure() -> Solid {
+fn walker() -> Solid {
     const SIDES: u32 = 24;
     const RINGS: u32 = 6;
     const RADIUS: f32 = 0.32;
@@ -184,9 +205,9 @@ impl Editor {
 
     fn code_act_now(&mut self, act: CodeAct) -> Result<(), String> {
         match act {
-            CodeAct::New(objects) => {
+            CodeAct::New(objects, start) => {
                 let folder = self.seen_asset_folder();
-                let id = self.document.add_script("script", None);
+                let id = (self.document).add_script_from(start.name(), Err(start));
                 self.document.script_mut(id)?.folder = folder;
                 self.document.attach(&objects, id)?;
                 // Its tab opens when it is double clicked, as with any file.
@@ -235,11 +256,15 @@ impl Editor {
                 }
             }
             CodeAct::Attach(objects, id) => self.document.attach(&objects, id)?,
-            CodeAct::AddPlayer => {
+            CodeAct::AddPlayer | CodeAct::AddEnemy => {
                 let mut player = Object::new(Shape::Cube);
                 player.scale = vec3(0.7, 2.0 * HALF_FIGURE, 0.7);
                 let place = self.free_place(&player, None);
-                let index = self.document.add_player(place - Vec3::Y * HALF_FIGURE)?;
+                let floor = place - Vec3::Y * HALF_FIGURE;
+                let index = match act {
+                    CodeAct::AddPlayer => self.document.add_player(floor)?,
+                    _ => self.document.add_enemy(floor)?,
+                };
                 self.show_viewport();
                 self.run_now(Command::Select(Some(index)));
             }
