@@ -111,7 +111,8 @@ fn graph_surface(plain: Surface, made: GraphResult, place: Place) -> Surface {
         surface.special = true;
         surface.shiny = saturate(2.0 * made.specular - 1.0);
         surface.occluded = 1.0 - saturate(made.occlusion);
-        surface.coat = saturate(made.coat);
+        // In the steps that the G-buffer has, so that it isn't 0 in only one of both.
+        surface.coat = round(saturate(made.coat) * 63.0) / 63.0;
         surface.coat_roughness = clamp(made.coat_roughness, 0.03, 1.0);
         surface.stretch = clamp(made.anisotropy, -1.0, 1.0) * 0.95;
         surface.along = image_lies(plain.normal, place)[0];

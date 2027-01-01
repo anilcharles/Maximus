@@ -1890,9 +1890,12 @@ impl Graph {
     /// Changes how light acts on it. What that needs gets a usual value if it has none.
     pub fn shade(&mut self, shading: Shading) {
         self.shading = shading;
-        if shading == Shading::DefaultLit {
-            // A file with one of them is taken for one from before there was a choice.
-            (self.translucent, self.subsurface) = (0.0, 0.0);
+        // What is left of another choice would count again with `let_in`, or with the file.
+        if shading != Shading::Foliage {
+            self.translucent = 0.0;
+        }
+        if shading != Shading::Subsurface {
+            self.subsurface = 0.0;
         }
         if shading == Shading::Foliage && self.translucent == 0.0 {
             self.translucent = 0.4;
@@ -2967,6 +2970,10 @@ pub mod tests {
         graph.shade(Shading::DefaultLit);
         graph.repair().unwrap();
         assert_eq!(graph.shading, Shading::DefaultLit);
+        graph.shade(Shading::Subsurface);
+        graph.shade(Shading::Foliage);
+        graph.let_in(0.6, graph.subsurface);
+        assert_eq!(graph.shading, Shading::Foliage);
         // Files from before there was a choice.
         for (text, shading) in [
             (

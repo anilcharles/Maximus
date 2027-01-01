@@ -29,7 +29,7 @@ const WHOLE: Rect = Rect {
     max: pos2(1.0, 1.0),
 };
 /// The room for the names of values in the details.
-const NAMES: f32 = 88.0;
+const NAMES: f32 = 116.0;
 
 /// A text that only counts once the keyboard goes somewhere else.
 pub fn text_field(ui: &mut Ui, id: Id, known: &str, focus: bool) -> Option<String> {
@@ -335,10 +335,17 @@ impl Editor {
         section(ui, "Material", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             wide_property(ui, "Blend Mode", NAMES, false, |ui| {
-                let chosen = Some(usize::from(graph.masked));
-                if let Some(clicked) = choices(ui, &["Opaque", "Masked"], chosen) {
-                    edits.push(Edit::Blend(clicked == 1, graph.clip));
-                }
+                let blends = [
+                    (false, "Opaque", "solid things"),
+                    (true, "Masked", "with holes"),
+                ];
+                Popup::menu(&drop_button(ui, blends[usize::from(graph.masked)].1)).show(|ui| {
+                    for (masked, name, about) in blends {
+                        if menu_item(ui, name, about, masked == graph.masked, true) {
+                            edits.push(Edit::Blend(masked, graph.clip));
+                        }
+                    }
+                });
             });
             if graph.masked {
                 let usual = Graph::default().clip;

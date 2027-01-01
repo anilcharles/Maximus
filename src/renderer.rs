@@ -47,7 +47,8 @@ use crate::{
 pub const MOTION_FORMAT: Format = Format::Rg16Float;
 pub const DEPTH_FORMAT: Format = Format::Depth32Float;
 pub const HDR_FORMAT: Format = Format::Rgba16Float;
-/// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some. Must match
+/// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some, and then what
+/// only some materials have in `TRAITS_FORMAT`. Must match
 /// `FragmentOutput` in gbuffer.wgsl.
 const GBUFFER_FORMATS: [Format; 3] = [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
 /// Two whole numbers, for `pack_traits` in common.wgsl.
@@ -1906,6 +1907,7 @@ impl Targets {
                     views: &views,
                     gbuffer: &gbuffer,
                     depth: &depth,
+                    traits: &traits,
                 };
                 ManyLights::new(device, pipelines, size, inputs)
             });
@@ -2044,6 +2046,7 @@ impl Targets {
                 views: &shared.visibility.views(),
                 gbuffer: &self.gbuffer,
                 depth: &self.depth,
+                traits: &self.traits,
             };
             lights.bind_again(device, pipelines, inputs);
         }
@@ -2446,7 +2449,7 @@ mod tests {
         document::{Document, Library, Object, SHAPES, Shape},
         material_graph::{Graph, Kind, Shading, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
-        path_settings::PathSettings,
+        path_settings::{Method, PathSettings},
         picture::{self, Canvas, Picture},
         reference::Live,
         sky::{Lighting, SkySettings, SkySource},
@@ -3201,9 +3204,9 @@ mod tests {
         }
     }
 
-    /// Everything that the Material node can do, on a ball each: how the balls look in Realtime, how
-    /// they look path traced, and where they are in the picture.
-    fn shaded_balls(gpu: &Gpu, graphs: &[(&str, Graph)], samples: u32) -> [Picture; 2] {
+    /// Everything that the Material node can do, on a ball each: how the balls look in Realtime, also
+    /// with shadows for every lamp, and path traced, with two methods.
+    fn shaded_balls(gpu: &Gpu, graphs: &[(&str, Graph)], samples: u32) -> [Picture; 4] {
         const ACROSS: usize = 4;
         let mut document = Document::default();
         document.objects.remove(1);
@@ -3237,21 +3240,29 @@ mod tests {
         }
         renderer.draw_settled(&canvas.view, &frame);
         let realtime = canvas.read(gpu).unwrap();
-        let mut live = Live::new(gpu, &renderer).unwrap();
-        let paths = PathSettings {
-            samples,
-            denoise: false,
-            denoise_static: false,
-            ..PathSettings::default()
-        };
-        for _ in 0..10_000 {
-            live.draw(gpu, &mut renderer, &canvas.view, &frame, paths);
-            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
-            if live.samples().0 == samples {
-                break;
+        frame.settings.switch("manylights", true);
+        renderer.draw_settled(&canvas.view, &frame);
+        let many = canvas.read(gpu).unwrap();
+        let traced = [Method::BruteForce, Method::Restir].map(|method| {
+            let mut live = Live::new(gpu, &renderer).unwrap();
+            let paths = PathSettings {
+                method,
+                samples,
+                denoise: false,
+                denoise_static: false,
+                ..PathSettings::default()
+            };
+            for _ in 0..10_000 {
+                live.draw(gpu, &mut renderer, &canvas.view, &frame, paths);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                if live.samples().0 == samples {
+                    break;
+                }
             }
-        }
-        [realtime, canvas.read(gpu).unwrap()]
+            canvas.read(gpu).unwrap()
+        });
+        let [brute, restir] = traced;
+        [realtime, many, brute, restir]
     }
 
     /// The average color of each ball in `shaded_balls`, from 0 to 255.
@@ -3362,9 +3373,21 @@ mod tests {
             ),
         ];
         let samples = if gpu.is_software() { 64 } else { 512 };
-        let [realtime, traced] = shaded_balls(&gpu, &graphs, samples);
+        let [realtime, many, traced, restir] = shaded_balls(&gpu, &graphs, samples);
         save_for_a_look(&realtime, "shading-realtime");
         save_for_a_look(&traced, "shading-traced");
+        save_for_a_look(&restir, "shading-restir");
+        save_for_a_look(&many, "shading-many");
+        for (name, other, same, limit) in [
+            ("ReSTIR", &restir, &traced, 5.0),
+            ("shadows for every lamp", &many, &realtime, 14.0),
+        ] {
+            let pairs = balls(other, graphs.len()).into_iter();
+            for ((ball, _), (a, b)) in graphs.iter().zip(pairs.zip(balls(same, graphs.len()))) {
+                println!("{ball} with {name}: {a:.1}, without {b:.1}");
+                assert!((a - b).abs().max_element() < limit, "{ball} with {name}");
+            }
+        }
         let (found, expected) = (balls(&realtime, graphs.len()), balls(&traced, graphs.len()));
         for ((name, _), (found, expected)) in graphs.iter().zip(found.iter().zip(&expected)) {
             println!("{name}: {found:.1} in realtime, {expected:.1} path traced");

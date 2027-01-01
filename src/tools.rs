@@ -368,8 +368,9 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeMaterial,
         change_material,
-        "Renames a material, gives it holes, or changes the parent and the values of a Material \
-         Instance. What isn't named stays as it is."
+        "Renames a material, gives it holes, says how light acts on it and how far Displacement moves \
+         it, or changes the parent and the values of a Material Instance. What isn't named stays as \
+         it is."
     ),
     tool!(
         "change_material_nodes",

@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light if a material has some), lighting in a compute pass to HDR color, water, particles, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
@@ -539,7 +539,8 @@ parts. Surfaces that face away from the decal's upper side stay as they are, and
 Decals are drawn after everything else and before the light, so light, shadows and bumps work as usual, and
 nothing is lit twice. That is one more render pass, and one copy of the directions of the surfaces, about 16 MB
 at 1920×1080. Without decals in the scene it costs nothing, so there is no technique for it to switch on. Not in it: rays, so
-path tracing leaves decals out, and bounced light doesn't get their color. **The speed on the M1 Max is not
+path tracing leaves decals out, and bounced light doesn't get their color. A decal only brings its color, roughness, metal
+and bumps, not the rest of its Shading Model, and on varnish it changes how rough the varnish is. **The speed on the M1 Max is not
 measured yet.**
 
 ### Film look

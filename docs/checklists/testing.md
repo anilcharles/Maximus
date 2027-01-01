@@ -11,7 +11,7 @@ with Windows and stands in for a graphics card.
 Some tests are left out of the automatic checks, because they draw. Run them yourself after a change to
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, a material made of nodes with a plain
-one that has the same values, and path-traced pictures with
+one that has the same values, a ball of each Shading Model in realtime with the path-traced one, and path-traced pictures with
 different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), mirrors show
 what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
 with and without block compression. Others check the denoiser:

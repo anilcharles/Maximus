@@ -109,7 +109,8 @@ fn worth(hit: Hit, found: Found) -> f32 {
 // If a surface can use what its neighbors found.
 fn shares(hit: Hit) -> bool {
     let surface = hit.surface;
-    return outer_roughness(surface) >= 0.25 && surface.translucent == 0.0 && surface.scatter == 0.0;
+    return sharpest_roughness(surface) >= 0.25 && surface.translucent == 0.0
+        && surface.scatter == 0.0;
 }
 
 // `light` is what the path found that `own` started.

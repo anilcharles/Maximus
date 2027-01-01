@@ -437,6 +437,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         if blur > 0.0 && lowest_density < blur {
             let least = sqrt(1.0 - lowest_density / blur) * 0.5;
             hit.surface.roughness = max(hit.surface.roughness, sqrt(least));
+            hit.surface.coat_roughness = max(hit.surface.coat_roughness, sqrt(least));
         }
         prepare(hit, i);
         let known = known_light(hit, i, lowest_density);
@@ -502,12 +503,14 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             direct = light;
             direct_matte = matte;
             light = vec3f(0.0);
+            first_hit = hit;
+            first_carried = carried;
             if all(next.weight == vec3f(0.0)) || !can_leave(hit, next.direction) {
                 break;
             }
+            // The rest of the path starts again, without what the first surface does to it.
+            carried = vec3f(1.0);
             first_bounce = next;
-            first_hit = hit;
-            first_carried = carried;
         } else {
             carried *= next.weight;
         }

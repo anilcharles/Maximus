@@ -705,6 +705,11 @@ fn outer_roughness(surface: Surface) -> f32 {
     return select(surface.roughness, surface.coat_roughness, surface.coat > 0.0);
 }
 
+// The same where it is sharpest: across brushed lines.
+fn sharpest_roughness(surface: Surface) -> f32 {
+    return min(outer_roughness(surface), surface.roughness * sqrt(1.0 - abs(surface.stretch)));
+}
+
 // How far each color gets inside, for `profile`. Colors that a thing takes more of get less far.
 fn scatter_shape(scatter: f32, color: vec3f) -> vec3f {
     let bright = color / max(max(color.r, max(color.g, color.b)), 1e-3);
