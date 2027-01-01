@@ -11,6 +11,7 @@ use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 use crate::{
     air::{self, Air, CloudNoise},
     camera::{Camera, NEAR},
+    cloth::Breeze,
     decals::{self, Decals},
     environment::Panorama,
     exposure::{self, Exposure, Meter},
@@ -167,7 +168,7 @@ struct Targets {
     /// The same for the shadows of lamps.
     has_lamp_shadows: bool,
     /// What makes the picture larger, and the result.
-    upscaler: Option<(Upscaler, wgpu::TextureView)>,
+    upscaler: Option<(Upscales, wgpu::TextureView)>,
     gbuffer: [wgpu::TextureView; 3],
     depth: wgpu::TextureView,
     /// The light that materials give off. Only a single pixel if none does.
@@ -209,6 +210,13 @@ struct Targets {
     lens: Option<Lens>,
     exposure: Exposure,
     grid: wgpu::BindGroup,
+}
+
+/// What makes a small picture large.
+enum Upscales {
+    MetalFx(Upscaler),
+    /// Where there is no MetalFX.
+    Own(upscaler::Own),
 }
 
 /// True with occlusion culling. Virtualized geometry has lists of its own, which don't use it.
@@ -272,6 +280,8 @@ struct Shared {
     cluster_bindings: wgpu::BindGroup,
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
+    /// Only made where MetalFX is missing.
+    upscale_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
     lighting_pipeline: wgpu::ComputePipeline,
     film: film::Pipelines,
     exposure: exposure::Pipelines,
@@ -367,6 +377,8 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
+    /// The wind, and where the last frame was seen from.
+    breeze: Breeze,
     /// See `is_crowded`. Unknown after an edit.
     crowded: Option<bool>,
     /// The same in the previous frame.
@@ -456,6 +468,7 @@ impl Renderer {
             cluster_pipeline,
             cluster_bindings,
             gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
+            upscale_pipeline: Default::default(),
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
@@ -525,6 +538,7 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
+            breeze: Breeze::default(),
             crowded: None,
             was_crowded: false,
             glows: false,
@@ -554,7 +568,9 @@ impl Renderer {
         if !shared.data.shares_meshes_with(&scene) {
             return Err(Box::new(scene));
         }
-        let mut edit = shared.data.edit(device, &self.queue, &scene, time);
+        let mut edit = shared
+            .data
+            .edit(device, &self.queue, &scene, time, &self.breeze);
         let old_scene = std::mem::replace(&mut self.scene, scene);
         (self.facts, self.needed) = (Facts::of(&self.scene), 0);
         let old = &old_scene.graphs;
@@ -1005,11 +1021,6 @@ impl Renderer {
         World::is_possible(&self.device)
     }
 
-    /// False if this computer has no MetalFX.
-    pub fn can_upscale(&self) -> bool {
-        Upscaler::is_possible(&self.device)
-    }
-
     pub fn size(&self) -> UVec2 {
         self.targets.size
     }
@@ -1078,9 +1089,12 @@ impl Renderer {
         } else {
             64
         };
-        self.shared
-            .data
-            .update(&self.queue, &self.scene, frame.time, previous.time);
+        self.breeze = Breeze {
+            wind: (self.scene.sky)(frame.time).weather.wind(),
+            eye: frame.camera.position,
+        };
+        let times = [frame.time, previous.time];
+        (self.shared.data).update(&self.queue, &self.scene, times, &self.breeze);
         let environment = self.scene.environment.as_ref();
         self.shared.panorama.show(&self.queue, environment);
         let place = frame.camera.position;
@@ -1645,7 +1659,10 @@ impl Renderer {
             let place = glass::Place::BeforeWater;
             glass.draw(encoder, &self.glass_inputs(), &from, place, &mut profiler);
         }
-        if let Some((upscaler, output)) = &self.targets.upscaler {
+        if let Some((Upscales::Own(upscaler), output)) = &self.targets.upscaler {
+            upscaler.draw(&self.queue, encoder, output, reset, &mut profiler);
+        }
+        if let Some((Upscales::MetalFx(upscaler), output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
             let next = self.device.create_command_encoder(&Default::default());
             commands.push(std::mem::replace(encoder, next).finish());
@@ -2003,21 +2020,6 @@ impl Targets {
         extra: Extra,
     ) -> Self {
         let size = (output * settings.scale / 100).max(UVec2::ONE);
-        let upscaler = settings
-            .has("upscaling")
-            .then(|| Upscaler::new(device, size, output))
-            .flatten()
-            .map(|upscaler| {
-                let usage = Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT;
-                let texture = gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
-                clear_through_wgpu(device, queue, &texture);
-                (upscaler, texture)
-            });
-        // Without an upscaler, a small picture would only be blurry.
-        let size = match upscaler {
-            None if settings.has("upscaling") => output,
-            _ => size,
-        };
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
@@ -2027,6 +2029,21 @@ impl Targets {
         let depth = texture("depth", DEPTH_FORMAT, drawn);
         let hdr = texture("hdr", HDR_FORMAT, Usage::STORAGE_BINDING | drawn);
         let usage = Usage::STORAGE_BINDING;
+        let upscaler = settings.has("upscaling").then(|| {
+            let large = |usage| gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+            if let Some(upscaler) = Upscaler::new(device, size, output) {
+                let large = large(Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT);
+                clear_through_wgpu(device, queue, &large);
+                return (Upscales::MetalFx(upscaler), large);
+            }
+            let large = large(Usage::STORAGE_BINDING | Usage::COPY_SRC);
+            let inputs = [&hdr, &depth, &gbuffer[2]];
+            let (frame, sampler) = (&shared.frame_buffer, &shared.linear_sampler);
+            let pipeline =
+                (shared.upscale_pipeline).get_or_init(|| upscaler::Own::pipeline(device));
+            let own = upscaler::Own::new(device, pipeline, frame, sampler, inputs, &large);
+            (Upscales::Own(own), large)
+        });
         let half = size.map(|side| side.div_ceil(2)).into();
         let raw_occlusion = gfx::texture(device, "raw occlusion", half, Format::R32Float, usage);
         let occlusion = texture("occlusion", Format::R32Float, usage);
@@ -3170,6 +3187,8 @@ mod tests {
             let canvas = Canvas::new(&gpu, size);
             let mut frame = frame(renderer, 0.0);
             frame.settings.switch("demandprobes", by_demand);
+            // At edges it keeps a little of what was there before, for longer than this.
+            frame.settings.switch("upscaling", false);
             for _ in 0..frames {
                 renderer.draw(&canvas.view, &frame, None);
                 (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
@@ -3661,7 +3680,7 @@ mod tests {
         let (number, color) = (Value::Number, Value::Color);
         let red = || ("base_color", color([0.5, 0.05, 0.03]));
         let metal = || ("metallic", number(1.0));
-        use Shading::{ClearCoat, Cloth, DefaultLit, Foliage, Subsurface, Unlit};
+        use Shading::{ClearCoat, Cloth, DefaultLit, Foliage, Hair, Subsurface, Unlit};
         let graphs = [
             ("plain", graph(DefaultLit, &[red()])),
             (
@@ -3709,6 +3728,26 @@ mod tests {
                         red(),
                         ("fuzz_color", color([0.9, 0.5, 0.4])),
                         ("roughness", number(0.7)),
+                    ],
+                ),
+            ),
+            (
+                "brown hair",
+                graph(
+                    Hair,
+                    &[
+                        ("base_color", color([0.2, 0.09, 0.04])),
+                        ("roughness", number(0.4)),
+                    ],
+                ),
+            ),
+            (
+                "fair hair",
+                graph(
+                    Hair,
+                    &[
+                        ("base_color", color([0.7, 0.5, 0.25])),
+                        ("roughness", number(0.3)),
                     ],
                 ),
             ),
@@ -3994,7 +4033,6 @@ mod tests {
     }
 
     /// MetalFX writes where `wgpu` can't see it, which used to leave the first frame black.
-    /// Only a Mac upscales, so elsewhere this draws without it.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn the_first_frame_with_upscaling_is_not_black() {
@@ -4013,6 +4051,120 @@ mod tests {
         assert!(first(&mut renderer) > 0, "at start");
         renderer.resize(SIZE);
         assert!(first(&mut renderer) > 0, "after a resize");
+    }
+
+    /// Compares with a picture that is drawn four times as wide and high, and then made small.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upscaling_looks_like_many_more_pixels() {
+        const FINER: u32 = 4;
+        let size = UVec2::new(480, 270);
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let dir = std::env::var_os("MAXIMUS_TEST_PICTURES").map(std::path::PathBuf::from);
+        for name in ["outdoor", "night"] {
+            let draw = |size: UVec2, settings: &str, frames: u32, moves: bool| {
+                let scene = crate::scenes::by_name(name).unwrap();
+                let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+                let canvas = Canvas::new(&gpu, size);
+                for number in 0..frames {
+                    // It always ends at the same place.
+                    let back = (frames - 1 - number) as f32 / 60.0;
+                    let time = 2.0 - if moves { back } else { 0.0 };
+                    let frame = Frame {
+                        camera: (renderer.scene.path)(time),
+                        time,
+                        settings: Settings::parse(settings).unwrap(),
+                        grid: false,
+                    };
+                    renderer.draw(&canvas.view, &frame, None);
+                    (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+                }
+                canvas.read(&gpu).unwrap()
+            };
+            let plain = "none+sun+lights+sky+culling+shadows+clusters";
+            let fine = draw(size * FINER, plain, 1, false).smaller(FINER);
+            for moves in [false, true] {
+                let off = |scale: u32| {
+                    let picture = draw(size, &format!("{plain}+scale{scale}"), 1, false);
+                    picture.difference(&fine)
+                };
+                let on = |scale: u32| {
+                    let settings = format!("{plain}+upscaling+scale{scale}");
+                    let picture = draw(size, &settings, 40, moves);
+                    if let Some(dir) = &dir {
+                        let name = format!("{name}-{scale}-{moves}.png");
+                        picture.save(&dir.join(name)).unwrap();
+                    }
+                    picture.difference(&fine)
+                };
+                let [off_50, off_67, off_100] = [50, 67, 100].map(off);
+                let [on_50, on_67, on_100] = [50, 67, 100].map(on);
+                println!(
+                    "{name}, moves: {moves}. Off: {off_50} at 50%, {off_67} at 67%, {off_100} at \
+                     100%. On: {on_50}, {on_67}, {on_100}"
+                );
+                assert!(on_50 < off_50 && on_67 < off_67);
+                // With every pixel drawn, all there is to gain are smooth edges. While something
+                // moves they are also a little soft, which counts as much where edges are few.
+                assert!(on_100 < off_100 * if moves { 1.5 } else { 1.0 });
+            }
+            if let Some(dir) = &dir {
+                fine.save(&dir.join(format!("{name}-fine.png"))).unwrap();
+            }
+        }
+    }
+
+    /// The sky has no depth or motion of its own. Fine specks show if it is read at the wrong place.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upscaling_keeps_a_detailed_sky_sharp() {
+        use crate::{environment::Environment, scene::SkyMap};
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let mut random = 12345u32;
+        let specks = image::Rgb32FImage::from_fn(2048, 1024, |_, _| {
+            random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgb(
+                [if (random >> 16).is_multiple_of(3) {
+                    0.8
+                } else {
+                    0.05
+                }; 3],
+            )
+        });
+        let specks = Arc::new(Environment::new(specks));
+        let draw = |size: UVec2, settings: &str, frames: u32| {
+            let mut scene = crate::scenes::by_name("demo").unwrap();
+            let sky = scene.sky.clone();
+            scene.environment = Some(specks.clone());
+            scene.sky = Arc::new(move |time| Sky {
+                map: Some(SkyMap {
+                    turn: 0.7,
+                    strength: 1.0,
+                    background: true,
+                }),
+                ..sky(time)
+            });
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let canvas = Canvas::new(&gpu, size);
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 3.0, 0.0), Vec3::new(3.0, 5.0, 1.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            for _ in 0..frames {
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let size = UVec2::new(480, 270);
+        let fine = draw(size * 4, "none+sky", 1).smaller(4);
+        for scale in [50, 67, 100] {
+            let off = draw(size, &format!("none+sky+scale{scale}"), 1).difference(&fine);
+            let on = draw(size, &format!("none+sky+upscaling+scale{scale}"), 64).difference(&fine);
+            println!("{scale}%: {off} without, {on} with");
+            assert!(on < off * 0.75, "{scale}%: {off} without, {on} with");
+        }
     }
 
     /// Turns block compression off, for graphics cards that can't read compressed images.
@@ -4522,8 +4674,9 @@ mod tests {
                 settings: Settings::parse(settings).unwrap(),
                 ..frame(renderer, time)
             };
-            // It also shows what was there before.
+            // They also show what was there before.
             frame.settings.switch("gi", false);
+            frame.settings.switch("upscaling", false);
             renderer.draw_settled(&canvas.view, &frame);
             canvas.read(&gpu).unwrap()
         };
@@ -6032,6 +6185,9 @@ mod tests {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
         let size = UVec2::new(640, 360);
         let canvas = Canvas::new(&gpu, size);
+        // An NVIDIA card rounds a little differently inside a tile, which turns a few dozen pixels at
+        // the edges of holes into holes, or the other way around. That alone makes about 1.5.
+        const MOST: f32 = 2.0;
         // Close to the cube, over a floor that goes far away.
         let camera = Camera::new(Vec3::new(1.1, 0.5, 1.3), Vec3::new(0.0, 0.3, 0.0));
         let new = || Renderer::new(&gpu, detailed_scene(9, 1024), picture::FORMAT, size);
@@ -6063,7 +6219,12 @@ mod tests {
             assert!(whole == again, "it left something behind");
             let difference = tiled.difference(&whole);
             println!("{tiles}: {difference}");
-            assert!(difference < 1.0, "{difference}");
+            if let Some(dir) = std::env::var_os("MAXIMUS_TEST_PICTURES") {
+                let dir = std::path::PathBuf::from(dir);
+                whole.save(&dir.join(format!("{plain}.png"))).unwrap();
+                tiled.save(&dir.join(format!("{tiles}.png"))).unwrap();
+            }
+            assert!(difference < MOST, "{difference}");
         }
         // Without waiting it starts blurry, and gets there.
         let whole = picture(&mut renderer, "none+sun+sky");
@@ -6079,7 +6240,55 @@ mod tests {
             .unwrap()
             .counts();
         println!("{blurry} at first, then {sharp}, with {loaded} of {all} tiles");
-        assert!(sharp < 1.0 && sharp * 2.0 < blurry);
+        assert!(sharp < MOST && sharp * 2.0 < blurry);
         assert!(loaded > 0 && loaded < all);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_cloak_swings_in_realtime_and_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let mut library = Library::new();
+        let file = crate::model::tests::write_pillar_of("swings", "Cloak");
+        let mut pillar = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        pillar.position = Vec3::ZERO;
+        // It stands still, but its object doesn't.
+        (pillar.circle, pillar.circling) = ([1.0; 2], 200.0);
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects.push(pillar);
+        let mut pictures = [true, false].map(|is_loose| {
+            if !is_loose {
+                let pillar = document.objects.last_mut().unwrap();
+                pillar.animator.as_mut().unwrap().loose.clear();
+            }
+            let scene = library.scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut frame = frame(&renderer, 0.7);
+            frame.settings.switch("gi", false);
+            renderer.draw_settled(&canvas.view, &frame);
+            let realtime = canvas.read(&gpu).unwrap();
+            let traced = Live::is_possible(&gpu).then(|| {
+                let mut live = Live::new(&gpu, &renderer).unwrap();
+                trace(&gpu, &mut renderer, &mut live, 0.7)
+            });
+            (realtime, traced)
+        });
+        let (stiff, loose) = pictures.split_last_mut().unwrap();
+        for (name, loose, stiff) in [
+            ("realtime", Some(&loose[0].0), Some(&stiff.0)),
+            ("path traced", loose[0].1.as_ref(), stiff.1.as_ref()),
+        ] {
+            let (Some(loose), Some(stiff)) = (loose, stiff) else {
+                continue;
+            };
+            save_for_a_look(loose, &format!("swings-{name}"));
+            save_for_a_look(stiff, &format!("stiff-{name}"));
+            let difference = loose.difference(stiff);
+            println!("{name}: {difference} apart");
+            assert!(difference > 0.5, "{name}: {difference}");
+        }
     }
 }

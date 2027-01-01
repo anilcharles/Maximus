@@ -112,6 +112,7 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
         surface.color = vec3f(0.1) + 0.8 * vec3f(shade) / 255.0;
         surface.metallic = 0.0;
         surface.special = false;
+        surface.hair = false;
         surface.coat = 0.0;
         glow = vec3f(0.0);
         emission = 0.0;
