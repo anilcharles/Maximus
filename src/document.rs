@@ -1573,6 +1573,8 @@ impl Library {
                 path.display()
             ));
         }
+        // To put back what the others have, if this one is refused.
+        let before = self.meshes.clone();
         self.meshes.extend(model.meshes.iter().cloned());
         let too_large = |meshes: &[Arc<Mesh>]| {
             let bytes = meshes.iter().map(|mesh| mesh.bytes());
@@ -1586,7 +1588,7 @@ impl Library {
             }
         }
         if too_large(&self.meshes) {
-            self.meshes.truncate(first_mesh);
+            self.meshes = before;
             return Err(format!(
                 "{} has too much detail for this graphics card",
                 path.display()
