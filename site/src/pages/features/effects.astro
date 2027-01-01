@@ -1,4 +1,5 @@
 ---
+import Details from '../../components/Details.astro';
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import harbor from '../../assets/harbor.jpg';
@@ -8,7 +9,7 @@ import fire from '../../assets/fire.jpg';
   <div class="wrap big"><Shot first src={harbor} alt="A sailing ship at a wooden pier in evening mist, with the sun on the waves, drawn in realtime by Maximus" /></div>
   <div class="wrap facts">
     <div><h2>Water</h2><p>Drag it in and scale it, from a pond to a sea. The wind makes its waves, and shallow places stay clear.</p></div>
-    <div><h2>Weather</h2><p>Set the fog, the clouds and the wind for the whole world. Plants and cloaks sway in it, and light shines through the mist. A Post Process Volume gives one place air of its own.</p></div>
+    <div><h2>Weather</h2><p>Set the fog, the clouds and the wind for the whole world. Plants and cloaks sway in it, and light shines through the mist. A Post Process Volume changes the fog while the camera is in its box.</p></div>
     <div><h2>Dirt and signs</h2><p>A Decal puts a crack, a stain or a sign on whatever it touches, without changing the wall behind it.</p></div>
   </div>
   <section class="wrap wide">
@@ -16,4 +17,41 @@ import fire from '../../assets/fire.jpg';
     <Shot src={fire} alt="Sparks fly from a fire pit in a brick yard at night, and a street lamp lights the wall behind it" />
   </section>
   <section class="wrap aside"><h2>Made for realtime.</h2><p>Water, smoke, dust, sparks, decals, clouds and swaying plants are for building and playing. Path traced pictures leave them out for now. Clouds, low fog and the wind for plants are switches in the Render tab.</p></section>
+  <Details title={'Water'} items={[
+    ['Color', 'From clear mountain water to a muddy river.'],
+    ['Visibility Depth', 'How far you can see into it. Shallow places stay clear.'],
+    ['Waves', 'How high they are. The wind of the scene drives them.'],
+    ['Roughness', 'From a mirror to a dull surface.'],
+    ['Any size', 'A puddle, a pond or a sea, by scaling it.'],
+    ['Reflections', 'The sky shows in it, and so does what stands at its edge.'],
+  ]} />
+  <Details title={'Smoke, dust and sparks'} items={[
+    ['Amount', 'How much there is, from a thin trail to a thick cloud.'],
+    ['Range', 'How far smoke rises and sparks fly.'],
+    ['Color', 'White steam, black smoke or blue sparks.'],
+    ['In Wind', 'How much the wind takes them along.'],
+    ['The box', 'Smoke and sparks come out of it, and dust fills it. Make it as small as a chimney or as large as a hall.'],
+    ['In the editor', 'They are there while you build, and move while the scene plays.'],
+  ]} />
+  <Details title={'The air'} items={[
+    ['Fog', 'How thick it is, everywhere.'],
+    ['Fog Height', 'Lets it lie low, over a meadow or a lake.'],
+    ['Beams of light', 'The sun and lamps shine through the fog past trees and window frames.'],
+    ['Clouds', 'How much of the sky they cover and how high they are. They throw shadows. Like low fog and beams of light, they need Fog and Clouds on.'],
+    ['Wind', 'Its strength and its direction. It moves clouds, waves, smoke, trees, grass, cloaks and hair.'],
+    ['Sway', 'Each plant says itself how much it gives way.'],
+  ]} />
+  <Details title={'One place, another mood'} items={[
+    ['Fog, exposure and look', 'A Post Process Volume changes them while the camera is in its box: a cold cellar, a hot kitchen.'],
+    ['Blend', 'How far outside the box the change begins, so that nobody sees an edge.'],
+    ['Priority and weight', 'Which one wins where two overlap, and how strongly it counts.'],
+    ['Sound too', 'The same box can have an echo and keep away the noise from outside.'],
+    ['Everywhere', 'Or let it count in the whole scene.'],
+  ]} />
+  <Details title={'Decals'} items={[
+    ['Drag an image onto it', 'A crack, a poster, dirt or a road marking appears on what is below.'],
+    ['Rough surfaces too', 'It follows bricks, stones and every other bump of a surface that faces it.'],
+    ['Its own material', 'Use a plain color, an image or a material made of nodes.'],
+    ['Nothing is changed', 'Delete the decal, and the wall is as it was.'],
+  ]} />
 </Feature>
