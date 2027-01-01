@@ -40,7 +40,7 @@ use crate::{
     upscaler::{self, Upscaler},
     virtual_shadows::{self, VirtualShadows},
     virtual_textures::{WANTED_FORMAT, Wanted},
-    virtualized_geometry::{self, VirtualizedGeometry},
+    virtualized_geometry::{self, SmallTriangles, VirtualizedGeometry},
     visibility::{self, Visibility},
     water::{self, Water},
 };
@@ -55,7 +55,7 @@ const GBUFFER_FORMATS: [Format; 3] = [Format::Rgba8UnormSrgb, Format::Rgba16Floa
 /// Two whole numbers, for `pack_traits` in common.wgsl.
 const TRAITS_FORMAT: Format = Format::Rg32Uint;
 /// The blocks that the view is cut into to sort lamps. Must match `CLUSTERS` in common.wgsl.
-const CLUSTERS: u32 = 40 * 23 * 24;
+pub const CLUSTERS: u32 = 40 * 23 * 24;
 /// Half the angle that the sun covers in the sky, in radians.
 const SUN_RADIUS: f32 = 0.004_65;
 /// How often a picture is drawn, at most, to find the parts of images it needs before it is shown,
@@ -335,6 +335,10 @@ pub struct Renderer {
     hides_sky: bool,
     /// How many times the scene was edited.
     edits: u32,
+    /// See `is_crowded`. Unknown after an edit.
+    crowded: Option<bool>,
+    /// The same in the previous frame.
+    was_crowded: bool,
     /// Whether the picture glows, which takes smaller versions of it.
     glows: bool,
     /// How this frame draws the sun's shadow.
@@ -487,6 +491,8 @@ impl Renderer {
             number: 0,
             hides_sky: false,
             edits: 0,
+            crowded: None,
+            was_crowded: false,
             glows: false,
             planned_shadows: None,
             known_shadows: None,
@@ -543,6 +549,7 @@ impl Renderer {
             pipelines.graphs_replaced(device, self.scene.graphs.shader_code());
         }
         self.edits = self.edits.wrapping_add(1);
+        self.crowded = None;
         if let (Some(probes), Some(world)) = (&mut shared.probes, &shared.world) {
             let inputs = probes::Inputs {
                 data: &shared.data,
@@ -754,7 +761,10 @@ impl Renderer {
         let known = self.targets.settings;
         let [bounces, many_lights] =
             ["gi", "manylights"].map(|name| settings.has(name) && self.can_bounce_light());
-        let many_lights = many_lights && settings.has("lights");
+        // Without lamps, it would only cost time and memory.
+        let many_lights = many_lights && settings.has("lights") && !self.scene.lights.is_empty();
+        let mut settings = settings;
+        settings.switch("manylights", many_lights);
         if (bounces || many_lights) && self.shared.world.is_none() {
             let world = World::new(&self.device, &self.queue, &self.scene, &self.shared.data);
             self.shared.world = Some(world);
@@ -989,6 +999,16 @@ impl Renderer {
         }
     }
 
+    /// Whether Many Lights only looks at some of the lamps for each pixel. The same until the next edit, or
+    /// what is known from earlier frames would mean something else.
+    fn is_crowded(&mut self, settings: Settings, time: f32) -> bool {
+        if self.targets.many_lights.is_none() || !settings.has("clusters") {
+            return false;
+        }
+        let lights = &self.scene.lights;
+        *(self.crowded).get_or_insert_with(|| many_lights::is_crowded(lights, time))
+    }
+
     /// False if this computer can't trace rays.
     pub fn can_bounce_light(&self) -> bool {
         World::is_possible(&self.device)
@@ -1035,7 +1055,11 @@ impl Renderer {
     /// Moves the scene to where it is in `frame`, and describes the frame to the shaders.
     pub fn prepare(&mut self, frame: &Frame) -> FrameUniform {
         // Only `draw` makes a lit picture that the next frame can use.
-        let has_history = std::mem::take(&mut self.targets.has_history) && self.previous.is_some();
+        let is_crowded = self.is_crowded(frame.settings, frame.time);
+        // What Many Lights remembers means something else then.
+        let same_way = std::mem::replace(&mut self.was_crowded, is_crowded) == is_crowded;
+        let has_history =
+            std::mem::take(&mut self.targets.has_history) && self.previous.is_some() && same_way;
         let size = self.targets.size.as_vec2();
         let clean = frame.camera.view_projection(size.x / size.y);
         let jitter = self.jitter() * vec2(2.0, -2.0) / size;
@@ -1153,7 +1177,13 @@ impl Renderer {
                     || !self.scene.waters.is_empty()
                     || self.targets.glass.is_some()
                     || !self.scene.emitters.is_empty();
-                Vec4::new(blur, frame.camera.focus, f32::from(u8::from(has_maps)), 0.0)
+                let has_maps = f32::from(u8::from(has_maps));
+                Vec4::new(
+                    blur,
+                    frame.camera.focus,
+                    has_maps,
+                    f32::from(u8::from(is_crowded)),
+                )
             },
         };
         self.glows = uniform.look[0].x > 0.0;
@@ -1387,7 +1417,9 @@ impl Renderer {
             (shared.shadows).draw(encoder, data, visibility, drawn, &mut profiler);
             self.known_shadows = self.planned_shadows;
         }
-        let shadow_maps = frame.settings.has("lampshadows") && !many_lights;
+        // Fog doesn't know what rays found.
+        let wants_maps = !many_lights || self.targets.air.is_some();
+        let shadow_maps = frame.settings.has("lampshadows") && wants_maps;
         if shadow_maps && frame.settings.has("lights") {
             let count = self.scene.lights.len().min(lamp_shadows::LAMPS);
             let (data, visibility) = (&shared.data, &shared.visibility);
@@ -1439,7 +1471,7 @@ impl Renderer {
         if let Some((lights, pipelines)) =
             (self.targets.many_lights.as_mut()).zip(shared.many_lights.as_ref())
         {
-            lights.draw(encoder, pipelines, &mut profiler);
+            lights.draw(encoder, pipelines, uniform.lens.w > 0.0, &mut profiler);
         }
         if frame.settings.has("gtao") {
             let targets = &self.targets;
@@ -1712,15 +1744,20 @@ impl Renderer {
         let shared = &mut self.shared;
         let virtualized = shared.virtualized.get_or_insert_with(|| {
             let tiles = shared.data.virtual_textures.is_some();
-            VirtualizedGeometry::new(device, create_cluster_pipelines(device, graphs, tiles))
+            let (draw, resolve) = create_cluster_pipelines(device, graphs, tiles);
+            VirtualizedGeometry::new(device, draw, resolve)
         });
-        virtualized.is_ready(
+        let is_ready = virtualized.is_ready(
             device,
             &self.scene,
             &shared.data,
             &shared.frame_buffer,
             !self.builds_in_background,
-        )
+        );
+        if is_ready {
+            virtualized.fit(device, &shared.data, self.targets.size);
+        }
+        is_ready
     }
 
     /// Chooses the probes to light in this frame. The first time, lights all of them.
@@ -1999,7 +2036,7 @@ impl Targets {
                 };
                 ManyLights::new(device, pipelines, size, inputs)
             });
-        let part = (many_lights.as_ref()).map_or(&nothing_known, |known| &known.part);
+        let part = (many_lights.as_ref()).map_or(&nothing_known, |known| &known.light);
         let sun = (shared.virtual_shadows.as_ref())
             .filter(|_| {
                 let wanted = ["sun", "shadows", "virtualshadows"];
@@ -2098,7 +2135,7 @@ impl Targets {
             &self.depth,
             &self.occlusion,
             (self.reflections.as_ref()).map_or(&self.nothing_known, |known| &known.mirrored),
-            (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.part),
+            (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.light),
             (self.sun.as_ref()).map_or(&self.nothing_known, |sun| &sun.part),
             (self.air.as_ref()).map_or(&self.hdr, |air| &air.lit),
             &self.matte,
@@ -2286,7 +2323,8 @@ fn replace_pipelines(
     let tiles = shared.data.virtual_textures.is_some();
     shared.shadows.graphs_replaced(device, graphs, tiles);
     if let Some(virtualized) = &mut shared.virtualized {
-        virtualized.replace_pipelines(create_cluster_pipelines(device, graphs, tiles));
+        let (draw, resolve) = create_cluster_pipelines(device, graphs, tiles);
+        virtualized.replace_pipelines(draw, resolve);
     }
     if let Some(impostors) = &mut shared.impostors {
         impostors.shaders_changed();
@@ -2310,15 +2348,24 @@ pub fn create_gbuffer_pipelines(
     gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_main", &buffers)
 }
 
-/// The same for the clusters of virtualized geometry, which read their own vertices.
+/// The same for the clusters of virtualized geometry, which read their own vertices. And the one for
+/// clusters of tiny triangles, if the graphics card can draw those with a shader.
 fn create_cluster_pipelines(
     device: &wgpu::Device,
     graphs: &Graphs,
     tiles: bool,
-) -> [wgpu::RenderPipeline; 3] {
+) -> ([wgpu::RenderPipeline; 3], Option<wgpu::RenderPipeline>) {
     let source = virtualized_geometry::draw_source(&gbuffer_source(graphs));
     let module = gfx::material_shader(device, "clusters", graphs, &source, tiles);
-    gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_cluster", &[])
+    let draw = gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_cluster", &[]);
+    let resolve = SmallTriangles::is_possible(device).then(|| {
+        let source = virtualized_geometry::resolve_source(&source);
+        let module = gfx::material_shader(device, "small clusters", graphs, &source, tiles);
+        let entries = ("vs_picture", "fs_small");
+        let formats = gbuffer_formats(graphs, tiles);
+        create_gbuffer_pipeline(device, &module, None, entries, &[], &formats)
+    });
+    (draw, resolve)
 }
 
 fn gbuffer_source(graphs: &Graphs) -> String {
@@ -2635,6 +2682,165 @@ mod tests {
         // Most of what is left are edges, which are smooth when path traced.
         assert!(far[2] < far[1] && far[1] < far[0]);
         assert!(far[3] < far[1]);
+    }
+
+    /// How far Many Lights is from the path tracer while the camera and some lamps move. They can show
+    /// different scenes.
+    fn many_lights_from_path_tracer(
+        name: &str,
+        [drawn, traced]: [&dyn Fn(&mut Scene); 2],
+        samples: u32,
+    ) -> f32 {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return 0.0;
+        }
+        let size = SIZE * 2;
+        let new = |change: &dyn Fn(&mut Scene)| {
+            let mut scene = crate::scenes::by_name("night").unwrap();
+            change(&mut scene);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let mut renderer = new(drawn);
+        let canvas = Canvas::new(&gpu, size);
+        let moment = |renderer: &Renderer, number: i32, settings: &str| {
+            let time = 2.0 + number as f32 / 60.0;
+            Frame {
+                camera: (renderer.scene.path)(time),
+                time,
+                settings: Settings::parse(settings).unwrap(),
+                grid: false,
+            }
+        };
+        for number in -40..=0 {
+            let frame = moment(&renderer, number, "none+lights+clusters+manylights");
+            renderer.draw(&canvas.view, &frame, None);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+        }
+        let drawn = canvas.read(&gpu).unwrap();
+        let mut renderer = new(traced);
+        renderer.draw(&canvas.view, &moment(&renderer, 0, "none+lights"), None);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let paths = PathSettings {
+            samples,
+            bounces: 0,
+            denoise: false,
+            ..PathSettings::default()
+        };
+        for _ in 0..10_000 {
+            let frame = moment(&renderer, 0, "none+lights");
+            live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            if live.samples().0 == paths.samples {
+                break;
+            }
+        }
+        let expected = canvas.read(&gpu).unwrap();
+        let far = drawn.difference(&expected);
+        println!("{name}: {far}, sum {} of {}", drawn.sum(), expected.sum());
+        save_for_a_look(&drawn, &format!("many-lights-{name}"));
+        save_for_a_look(&expected, &format!("many-lights-{name}-traced"));
+        far
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn many_lights_needs_lamps() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let canvas = Canvas::new(&gpu, SIZE);
+        for has_lamps in [true, false] {
+            let mut scene = crate::scenes::by_name("night").unwrap();
+            if !has_lamps {
+                scene.lights.clear();
+            }
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let frame = Frame {
+                settings: Settings::parse("none+sun+lights+manylights").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            for _ in 0..2 {
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            assert_eq!(renderer.targets.many_lights.is_some(), has_lamps);
+            assert_eq!(renderer.shared.world.is_some(), has_lamps);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn another_way_for_many_lamps_starts_again() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let canvas = Canvas::new(&gpu, SIZE);
+        let mut scene = crate::scenes::by_name("night").unwrap();
+        let lamps = scene.lights.clone();
+        scene.lights = lamps.iter().cycle().take(600).cloned().collect();
+        for lamp in &mut scene.lights {
+            (lamp.range, lamp.motion) = (100.0, None);
+            lamp.color *= 0.1;
+        }
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut pictures = Vec::new();
+        // Without clusters, pixels look at all lamps.
+        for settings in ["none+lights+manylights", "none+lights+clusters+manylights"] {
+            for _ in 0..24 {
+                let frame = Frame {
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            pictures.push(canvas.read(&gpu).unwrap());
+        }
+        let far = pictures[0].difference(&pictures[1]);
+        println!("all lamps and chosen ones: {far}");
+        assert!(renderer.was_crowded && far < 6.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn large_lamps_have_soft_shadows() {
+        let change = |scene: &mut Scene| {
+            for light in &mut scene.lights {
+                light.size = 0.5;
+            }
+        };
+        let soft = many_lights_from_path_tracer("large", [&change, &change], 64);
+        let sharp = many_lights_from_path_tracer("small", [&|_| {}, &change], 64);
+        assert!(
+            soft < 10.0 && (soft == 0.0 || soft < 0.9 * sharp),
+            "{soft} {sharp}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn many_lamps_can_overlap() {
+        let change = |scene: &mut Scene| {
+            let lamps = scene.lights.clone();
+            let mut random = crate::random::Random::new(5);
+            scene.lights = (0..1000)
+                .map(|index| {
+                    let mut lamp = lamps[index % lamps.len()].clone();
+                    lamp.position = Vec3::new(
+                        random.between(-25.0, 25.0),
+                        random.between(0.5, 9.0),
+                        random.between(-25.0, 27.0),
+                    );
+                    lamp.color *= 0.15;
+                    lamp
+                })
+                .collect();
+            assert!(many_lights::is_crowded(&scene.lights, 0.0));
+        };
+        // Half of it is noise of the path tracer, and edges.
+        assert!(many_lights_from_path_tracer("crowd", [&change, &change], 48) < 10.5);
     }
 
     #[test]
@@ -3985,6 +4191,45 @@ mod tests {
             let difference = whole.sum().abs_diff(clustered.sum()) as f64 / whole.sum() as f64;
             println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
             assert!(difference < 0.02, "{name}: {difference}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn tiny_triangles_look_the_same_from_the_shader() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        if !SmallTriangles::is_possible(&gpu.device) {
+            println!("skipped: no 64-bit atomics");
+            return;
+        }
+        for name in ["demo", "outdoor", "stress"] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let canvas = Canvas::new(&gpu, SIZE);
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings =
+                Settings::parse("none+sun+sky+culling+lod+virtualizedgeometry").unwrap();
+            let mut draw = |size: f32| {
+                renderer.prepare_clusters();
+                let virtualized = renderer.shared.virtualized.as_mut().unwrap();
+                assert!(virtualized.draw_small(size));
+                renderer.number = 0;
+                renderer.previous = None;
+                renderer.draw(&canvas.view, &frame, None);
+                let virtualized = renderer.shared.virtualized.as_ref().unwrap();
+                (
+                    canvas.read(&gpu).unwrap(),
+                    virtualized.counts(&gpu),
+                    virtualized.small(&gpu),
+                )
+            };
+            let (usual, counts, none) = draw(0.0);
+            let (shader, same_counts, some) = draw(64.0);
+            assert_eq!((none, counts), (0, same_counts), "{name}");
+            let difference = usual.difference(&shader);
+            println!("{name}: {some} of {} clusters, {difference}", counts.0);
+            assert!(some > 0, "{name}");
+            assert!(difference < 1.0, "{name}: {difference}");
         }
     }
 

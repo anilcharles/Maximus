@@ -395,7 +395,7 @@ fn lamp_on(surface: Surface, index: u32, opacity: f32) -> vec3f {
     if distance >= light.range {
         return vec3f(0.0);
     }
-    return sends(surface, to_light / distance, opacity) * light.color
+    return sends(facing_lamp(surface, light, distance), to_light / distance, opacity) * light.color
         * falloff(distance, light.range);
 }
 

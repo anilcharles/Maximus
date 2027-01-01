@@ -17,7 +17,7 @@ use crate::{
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
-    technique_ui::{EVERY_LAMP, GROUPS as TECHNIQUE_GROUPS, LAMPS, NOT_TRACED},
+    technique_ui::{GROUPS as TECHNIQUE_GROUPS, NOT_TRACED},
     widgets::*,
 };
 
@@ -602,12 +602,7 @@ impl Editor {
                         ui.add_space(12.0);
                         group_heading(ui, title);
                         for (index, technique) in EXPLAINED.iter().enumerate() {
-                            // Both kinds of lamp shadows have a row here.
-                            let name = match technique.name {
-                                EVERY_LAMP => LAMPS,
-                                name => name,
-                            };
-                            if !names.contains(&name) {
+                            if !names.contains(&technique.name) {
                                 continue;
                             }
                             let used = self.is_used(technique.name);
