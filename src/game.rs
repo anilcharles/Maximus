@@ -2551,7 +2551,7 @@ impl Script for Test {{
             "LeftFoot",
             "RightFoot",
         ];
-        let mut before = None;
+        let mut before: Option<[Vec3; 9]> = None;
         for step in 1..=230 {
             test.play(step as f32 / 60.0);
             let now = bones.map(|bone| bone_at(&mut test, 1, bone));
