@@ -1,16 +1,16 @@
 //! What a scene is made of. The same time always gives the same scene.
 
-use crate::environment::Environment;
-use std::sync::Arc;
+use std::{ops::Deref, sync::Arc};
 
 use glam::{Mat4, Vec3};
 
 use crate::{
     camera::Camera,
+    environment::Environment,
     materials::Graphs,
     mesh::Mesh,
     model::Image,
-    skeleton::{Pose, Rig, SharedPlaying},
+    skeleton::{Playing, Pose, Rig, SharedPlaying},
     sky::{Look, Weather},
     volumes::{Mood, Volume},
 };
@@ -123,10 +123,7 @@ pub type MaterialKeys = Arc<dyn Fn(f32) -> Material + Send + Sync>;
 #[derive(Clone)]
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
-    Spin {
-        vertical: f32,
-        horizontal: f32,
-    },
+    Spin { vertical: f32, horizontal: f32 },
     /// Everything an object in the editor can do at once. Angles are in radians, speeds per second.
     /// It turns around an upright line, tumbles around its own x axis, and goes around a level
     /// ellipse that starts where it was put. Unlike `Spin`, this keeps the shape of an object that
@@ -148,6 +145,7 @@ pub enum Motion {
     },
     /// Is where the function says at each time, wherever it was put.
     Keys(Arc<dyn Fn(f32) -> Mat4 + Send + Sync>),
+    /// Is where physics last put it.
     Placed(Box<Placed>),
 }
 
@@ -156,6 +154,7 @@ pub enum Motion {
 pub struct Placed {
     /// Its place in the document.
     pub object: usize,
+    /// Where it is before physics moves it. A light keeps this place, and only adds the way from it.
     pub start: Vec3,
     /// Times and places, the newest last. Path tracing can skip some frames, and then compares with
     /// one from before them.
@@ -174,6 +173,7 @@ impl Placed {
         }
     }
 
+    /// Where it is from now on. Times have to come in order.
     pub fn add(&mut self, time: f32, place: Mat4) {
         let last = self.frames[7];
         if last == (time, place) {
@@ -194,12 +194,15 @@ impl Placed {
             .1
     }
 
+    /// False if it was somewhere at that time, but nobody remembers where.
     fn knows(&self, time: f32) -> bool {
         time >= self.since || self.frames.iter().any(|frame| frame.0 == time)
     }
 }
 
 impl Motion {
+    /// What it does to a thing at a time. `Object::transform_at` tells how that goes together with
+    /// the thing's own place.
     fn at(&self, time: f32) -> Mat4 {
         match *self {
             Self::Spin {
@@ -250,6 +253,7 @@ pub struct Object {
 }
 
 impl Object {
+    /// From its own space to the world.
     pub fn transform_at(&self, time: f32) -> Mat4 {
         match &self.motion {
             None => self.transform,
@@ -391,12 +395,13 @@ pub struct Character {
 }
 
 impl Character {
+    /// Also after a thread panicked while it changed this: a wrong pose is better than no picture.
+    fn playing(&self) -> impl Deref<Target = Playing> {
+        (self.playing.read()).unwrap_or_else(|broken| broken.into_inner())
+    }
+
     fn pose_at(&self, time: f32) -> Pose {
-        let playing = self
-            .playing
-            .read()
-            .unwrap_or_else(|broken| broken.into_inner());
-        playing.pose(time, &self.rig)
+        self.playing().pose(time, &self.rig)
     }
 
     /// What moves the vertices that follow each of its joints.
@@ -405,10 +410,7 @@ impl Character {
     }
 
     fn is_same_at(&self, a: f32, b: f32) -> bool {
-        let playing = self
-            .playing
-            .read()
-            .unwrap_or_else(|broken| broken.into_inner());
+        let playing = self.playing();
         let is_still = !playing.moves() && !playing.changed_after(a.min(b));
         // Something else can have started since, in the same pose at both times.
         a == b
@@ -442,6 +444,7 @@ pub struct Scene {
     pub lights: Vec<Light>,
     /// In order of their priority.
     pub volumes: Vec<Volume>,
+    /// The sky at each time.
     pub sky: Arc<dyn Fn(f32) -> Sky + Send + Sync>,
     /// The HDRI of `Sky::map`.
     pub environment: Option<Arc<Environment>>,
@@ -464,6 +467,7 @@ impl Scene {
         self.placed().map(|motion| motion.clone()).collect()
     }
 
+    /// Puts everything where `places` of a copy says.
     pub fn place_like(&mut self, places: Vec<Motion>) {
         for (motion, place) in self.placed().zip(places) {
             *motion = place;

@@ -3,6 +3,7 @@
 use std::{
     error::Error,
     sync::mpsc::{self, TryRecvError},
+    task::Poll,
 };
 
 use crate::gpu::Gpu;
@@ -155,11 +156,46 @@ impl Profiler {
     }
 }
 
+/// The times in a buffer that are on their way from the graphics card, without waiting for them.
+pub struct Reading {
+    buffer: wgpu::Buffer,
+    /// Tells whether it worked.
+    arrived: mpsc::Receiver<bool>,
+}
+
+impl Reading {
+    /// Call after submitting what writes to `buffer`, which nothing may use until `ticks` is ready.
+    pub fn start(buffer: &wgpu::Buffer) -> Self {
+        let (sender, arrived) = mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            let _ = sender.send(result.is_ok());
+        });
+        Self {
+            buffer: buffer.clone(),
+            arrived,
+        }
+    }
+
+    /// Drop this once it is ready. `None` stands for a failure.
+    pub fn ticks(&self, gpu: &Gpu) -> Poll<Option<Vec<u64>>> {
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        match self.arrived.try_recv() {
+            Err(TryRecvError::Empty) => return Poll::Pending,
+            Ok(true) => {}
+            _ => return Poll::Ready(None),
+        }
+        let range = self.buffer.get_mapped_range(..).ok();
+        let ticks = range.map(|range| bytemuck::pod_collect_to_vec(&range));
+        self.buffer.unmap();
+        Poll::Ready(ticks)
+    }
+}
+
 /// Times whole frames while the editor goes on, one after another, without waiting for them.
 pub struct FrameTimer {
     profiler: Profiler,
-    /// Tells that the times of the last frame have arrived.
-    running: Option<mpsc::Receiver<bool>>,
+    /// The times of the last frame.
+    running: Option<Reading>,
 }
 
 impl FrameTimer {
@@ -187,31 +223,18 @@ impl FrameTimer {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(resolved, 0, readback, 0, resolved.size());
         gpu.queue.submit([encoder.finish()]);
-        let (sender, receiver) = mpsc::channel();
-        readback.map_async(wgpu::MapMode::Read, .., move |result| {
-            let _ = sender.send(result.is_ok());
-        });
-        self.running = Some(receiver);
+        self.running = Some(Reading::start(readback));
     }
 
     /// How long the graphics card worked on the last frame that was timed, in seconds, once that
     /// is known.
     pub fn read(&mut self, gpu: &Gpu) -> Option<f32> {
-        let receiver = self.running.as_ref()?;
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        let arrived = match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            result => result == Ok(true),
+        let Poll::Ready(ticks) = self.running.as_ref()?.ticks(gpu) else {
+            return None;
         };
         self.running = None;
         let passes = self.profiler.frames.drain(..).next()?.len();
-        if !arrived {
-            return None;
-        }
-        let readback = &self.profiler.readback;
-        let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&readback.get_mapped_range(..).ok()?);
-        readback.unmap();
-        let ticks = whole_time(&ticks[..passes * 2])?;
+        let ticks = whole_time(&ticks?[..passes * 2])?;
         Some((ticks as f64 * f64::from(gpu.queue.get_timestamp_period()) / 1e9) as f32)
     }
 }
