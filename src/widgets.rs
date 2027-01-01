@@ -255,13 +255,24 @@ pub fn drop_button_width(ui: &Ui, text: &str) -> f32 {
 
 /// A button that opens a menu.
 pub fn drop_button(ui: &mut Ui, text: &str) -> Response {
+    drop_button_with(ui, None, text, drop_button_width(ui, text))
+}
+
+/// The same with an icon in front of its text, and as wide as `width`.
+pub fn drop_button_with(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32) -> Response {
     let galley = ui.painter().layout_no_wrap(text.into(), font(NORMAL), TEXT);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 32.0, 24.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
     let edge = if response.hovered() { EDGE } else { LINE };
     ui.painter()
         .rect(rect, 3.0, BAR, Stroke::new(1.0, edge), StrokeKind::Inside);
-    let place = pos2(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0);
+    let mut left = rect.left() + 9.0;
+    if let Some(icon) = icon {
+        let center = pos2(left + 7.0, rect.center().y);
+        let square = Rect::from_center_size(center, Vec2::splat(14.0));
+        icon.paint(ui.painter(), square, TEXT);
+        left += 20.0;
+    }
+    let place = pos2(left, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(place, galley, TEXT);
     let arrow = Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), Vec2::splat(12.0));
     icons::DOWN.paint(ui.painter(), arrow, TEXT);

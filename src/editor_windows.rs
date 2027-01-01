@@ -115,6 +115,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Drag, or two fingers", "Turn around the scene"),
             ("Middle mouse, or Shift + two fingers", "Move the view"),
             ("Mouse wheel, or pinch", "Closer or further away"),
+            (
+                "The speed above the viewport",
+                "How fast W A S D and scrolling move the view",
+            ),
             ("F", "Look at what is selected, or at everything"),
         ],
     ),
