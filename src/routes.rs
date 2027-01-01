@@ -2,7 +2,7 @@
 //!
 //! The ground is looked at in small columns, only where someone wants to walk, and a search goes from
 //! the goal to whoever asks. Everyone with the same goal shares one search, so a crowd costs little more
-//! than one. Each step of the game does a limited amount of this, counted and not timed, so that the
+//! than one. Each step of the game looks at and searches only so much, counted and not timed, so that the
 //! result is the same on every computer.
 
 use std::{
@@ -13,7 +13,7 @@ use std::{
 use glam::{IVec2, Vec2, Vec3, ivec2, vec2, vec3};
 use rapier3d::{
     parry::{
-        bounding_volume::Aabb,
+        bounding_volume::{Aabb, BoundingVolume},
         query::{Ray, intersection_test},
         shape::Capsule,
     },
@@ -42,8 +42,11 @@ const MOST_SEARCHES: usize = 32;
 const MOST_TILES: usize = 4000;
 /// Steps between two looks at what was moved.
 const LOOKS: u32 = 10;
-/// How many columns someone looks ahead to cut corners.
+/// How many columns someone looks ahead to cut corners, and how many of them can be hidden in a row.
 const AHEAD: usize = 64;
+const HIDDEN: usize = 8;
+/// How long someone who can't get to a place is told so without another search, in steps.
+const LOST: u32 = 300;
 
 /// How large someone is who walks, in centimeters: the radius and the height.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -157,12 +160,16 @@ struct Moved {
     known: Known,
     /// As it was at the last look.
     seen: Known,
+    /// Around everywhere it was since it left `known`. A tile can have it there.
+    passed: Option<Aabb>,
 }
 
 #[derive(Default)]
 pub struct Routes {
     tiles: BTreeMap<(Size, i32, i32), Tile>,
     searches: Vec<Search>,
+    /// Who couldn't get where, and when that was found out.
+    lost: Vec<(Size, Spot, Spot, u32)>,
     /// Who walked. Nobody has to go around them, because they will be somewhere else.
     walkers: HashSet<RigidBodyHandle>,
     /// What never rests.
@@ -193,10 +200,9 @@ impl Routes {
         &mut self,
         world: &PhysicsWorld,
         bodies: &[Option<RigidBodyHandle>],
-        moving: impl ExactSizeIterator<Item = RigidBodyHandle>,
+        moving: impl Iterator<Item = RigidBodyHandle>,
     ) {
-        // They only get fewer, when a script takes one over.
-        if self.steps == 0 || moving.len() != self.moving.len() {
+        if self.steps.is_multiple_of(LOOKS) {
             self.moving = moving.collect();
         }
         self.steps += 1;
@@ -215,17 +221,23 @@ impl Routes {
         for (moved, body) in self.moved.iter_mut().zip(bodies) {
             let now = body.and_then(|body| solid(world, body, &self.walkers, &self.moving));
             let same = |a: &Known, b: &Known| match (a, b) {
-                (Some((a, _)), Some((b, _))) => a == b,
+                (Some((a, around)), Some((b, other))) => {
+                    a == b && around.mins == other.mins && around.maxs == other.maxs
+                }
                 (a, b) => a.is_none() && b.is_none(),
             };
             if is_first {
                 // The tiles until now are from a moment ago.
-                changed.extend(now.filter(|_| body.is_some_and(|b| !world.bodies[b].is_fixed())));
+                let can_move = body.is_some_and(|body| !world.bodies[body].is_fixed());
+                changed.extend(now.filter(|_| can_move).map(|(_, around)| around));
                 (moved.known, moved.seen) = (now, now);
             } else if !same(&moved.seen, &now) {
+                let around = [moved.seen, now, moved.known].into_iter().flatten();
+                let around = around.map(|(_, around)| around).chain(moved.passed);
+                moved.passed = around.reduce(|a, b| a.merged(&b));
                 moved.seen = now;
-            } else if !same(&moved.known, &now) {
-                changed.extend([moved.known, now].into_iter().flatten());
+            } else if let Some(passed) = moved.passed.take() {
+                changed.push(passed);
                 moved.known = now;
             }
         }
@@ -235,7 +247,7 @@ impl Routes {
         self.tiles.retain(|&(size, x, z), _| {
             let side = size.column() * SIDE as f32;
             let (low, high) = (vec2(x as f32, z as f32) * side, side);
-            !changed.iter().any(|(_, around)| {
+            !changed.iter().any(|around| {
                 let room = size.radius() + size.column();
                 around.mins.x - room <= low.x + high
                     && around.maxs.x + room >= low.x
@@ -244,6 +256,7 @@ impl Routes {
             })
         });
         self.searches.clear();
+        self.lost.clear();
     }
 
     /// Where someone has to go next to get from one place to another. Both can be above the floor.
@@ -292,6 +305,13 @@ impl Routes {
                     }))
         };
         let steps = self.steps;
+        (self.lost).retain(|(.., since)| steps.saturating_sub(*since) < LOST);
+        let is_lost = |&(other, from, to, _): &(Size, Spot, Spot, u32)| {
+            other == size && from == start && between(to, goal) <= near
+        };
+        if self.lost.iter().any(is_lost) {
+            return Route::None;
+        }
         let place = match self.searches.iter().position(fits) {
             Some(place) => place,
             None => {
@@ -307,22 +327,30 @@ impl Routes {
         search.used = steps;
         match search.reach(start, &mut ground, &mut self.searched_left) {
             Err(Unknown) => return Route::Looking,
-            Ok(false) => return Route::None,
+            Ok(false) => {
+                // One that became too large says nothing about others, who may be close to the goal.
+                if search.reached.len() > MOST_SEARCHED {
+                    self.searches.swap_remove(place);
+                    self.lost.push((size, start, goal, steps));
+                }
+                return Route::None;
+            }
             Ok(true) => {}
         }
         // The last place on the way that can be seen from here.
         let mut best = search.reached[&start].next;
         let mut next = best;
+        let mut hidden = 0;
         for _ in 0..AHEAD {
             if next == search.goal {
                 break;
             }
             next = search.reached[&next].next;
             match ground.is_straight(start, next) {
-                Ok(true) => best = next,
+                Ok(true) => (best, hidden) = (next, 0),
                 // A corner hides the rest, but a step can hide a place for a moment only.
-                Ok(false) => {}
-                Err(Unknown) => break,
+                Ok(false) if hidden < HIDDEN => hidden += 1,
+                Ok(false) | Err(Unknown) => break,
             }
         }
         match ground.place(best) {
@@ -356,10 +384,7 @@ fn solid(
     let boxes = colliders
         .filter(|collider| !collider.is_sensor())
         .map(Collider::compute_aabb);
-    let around = boxes.reduce(|a, b| {
-        use rapier3d::parry::bounding_volume::BoundingVolume;
-        a.merged(&b)
-    })?;
+    let around = boxes.reduce(|a, b| a.merged(&b))?;
     Some((*own.position(), around))
 }
 
@@ -853,5 +878,65 @@ mod tests {
         let mut boxes = vec![FLOOR, (vec3(0.0, 0.5, 8.0), vec3(6.0, 1.0, 6.0))];
         boxes.extend(rails);
         assert_eq!(way(&world(&boxes), size, on, off), None);
+    }
+
+    #[test]
+    fn someone_locked_up_hides_no_way_from_others() {
+        let floor = (vec3(0.0, -0.5, 0.0), vec3(300.0, 1.0, 300.0));
+        let pen = [(0.0, 2.0), (0.0, -2.0), (2.0, 0.0), (-2.0, 0.0)].map(|(x, z): (f32, f32)| {
+            let long = vec3(z.abs() * 2.0, 3.0, x.abs() * 2.0).max(Vec3::splat(0.3));
+            (vec3(40.0 + x, 1.5, z), long)
+        });
+        let mut boxes = vec![floor, (vec3(-15.0, 1.5, 0.0), vec3(0.5, 3.0, 12.0))];
+        boxes.extend(pen);
+        let world = world(&boxes);
+        let (size, goal) = (Size::new(0.3, 1.8), vec3(0.0, 0.9, 0.0));
+        let mut routes = Routes::default();
+        let mut ask = |from: Vec3, most: usize| {
+            for _ in 0..most {
+                routes.step(&world, &[], std::iter::empty());
+                match routes.find(&world, size, from, goal) {
+                    Route::Looking => {}
+                    known => return known,
+                }
+            }
+            Route::Looking
+        };
+        assert_eq!(ask(vec3(40.0, 0.9, 0.0), 2000), Route::None);
+        let other = ask(vec3(-30.0, 0.9, 0.0), 100);
+        assert!(matches!(other, Route::Next(_)), "{other:?}");
+        assert_eq!(ask(vec3(40.0, 0.9, 0.0), 1), Route::None);
+    }
+
+    #[test]
+    fn gates_that_shut_again_or_shrink_are_noticed() {
+        let size = Size::new(0.3, 1.8);
+        let (from, to) = (vec3(0.0, 0.9, -8.0), vec3(0.0, 0.9, 8.0));
+        let mut world = world(&[FLOOR, (vec3(0.0, 2.0, 0.0), vec3(40.0, 4.0, 0.5))]);
+        let gate = world.bodies.iter().nth(1).unwrap().0;
+        let bodies = [Some(gate)];
+        let mut routes = Routes::default();
+        let mut ask = |world: &PhysicsWorld, steps: usize| {
+            let mut last = Route::Looking;
+            for _ in 0..steps {
+                routes.step(world, &bodies, std::iter::empty());
+                last = routes.find(world, size, from, to);
+            }
+            last
+        };
+        assert_eq!(ask(&world, 100), Route::None);
+        // Up for a moment that is too short to rest, while someone looks at the ground.
+        let body = &mut world.bodies[gate];
+        body.set_translation(vector(vec3(0.0, 9.0, 0.0)), true);
+        world.step();
+        ask(&world, 12);
+        let body = &mut world.bodies[gate];
+        body.set_translation(vector(vec3(0.0, 2.0, 0.0)), true);
+        world.step();
+        assert_eq!(ask(&world, 200), Route::None);
+        let collider = world.bodies[gate].colliders()[0];
+        world.colliders[collider].set_shape(rapier3d::prelude::SharedShape::cuboid(0.1, 0.1, 0.1));
+        world.step();
+        assert!(matches!(ask(&world, 200), Route::Next(_)));
     }
 }

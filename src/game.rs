@@ -33,6 +33,8 @@ use crate::{
 const FUEL: u64 = if cfg!(test) { 20_000_000 } else { 400_000_000 };
 /// The first step may prepare a lot.
 const FUEL_AT_START: u64 = 5 * FUEL;
+/// What asking for a way counts for: about as much as it takes.
+const WAY_FUEL: u64 = 20_000;
 const MOST_MEMORY: usize = 256 << 20;
 /// How many copies there are at once. A script that makes them without end has to stop at some point.
 const MOST_OBJECTS: usize = if cfg!(test) { 500 } else { 20_000 };
@@ -1630,6 +1632,9 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         M,
         "way",
         |mut caller: Of, object: u32, x: f32, y: f32, z: f32, out: u32| {
+            // So that a loop without an end stops as soon as any other.
+            let left = caller.get_fuel()?;
+            caller.set_fuel(left.saturating_sub(WAY_FUEL))?;
             let host = caller.data_mut();
             let own = host.object(object);
             let physics = host.physics.as_mut().zip(own);

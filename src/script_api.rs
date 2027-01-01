@@ -292,7 +292,8 @@ pub struct Body {
     is_character: bool,
 }
 
-/// How long an enemy still follows someone that it no longer sees.
+/// How long an enemy still follows someone that it no longer sees, in seconds. Up to four times as long
+/// while it goes around something.
 const MEMORY: f32 = 3.0;
 /// What is known about the way to a place.
 enum Way {
@@ -317,6 +318,11 @@ impl Route {
             ask: 0.0,
             is_missing: false,
         }
+    }
+
+    /// If it can't go straight to this place.
+    fn is_around(&self, to: Vec3) -> bool {
+        self.next.is_some_and(|next| next != to)
     }
 
     /// The direction to go in, which is straight ahead while no way is known.
@@ -433,9 +439,9 @@ impl Body {
         self.wait -= dt;
         self.look -= dt;
         // A way around a house is longer than one straight ahead.
-        self.knows -= match self.route.next {
-            Some(_) => dt * 0.25,
-            None => dt,
+        self.knows -= match self.route.is_around(self.last) {
+            true => dt * 0.25,
+            false => dt,
         };
         if self.found.is_none_or(|target| !target.exists()) {
             self.found = match self.look <= 0.0 {
@@ -755,6 +761,9 @@ impl Walk {
                 false => self.body.route.follow(me, at, self.goal, dt),
             };
             if self.is_safe(at, way) {
+                if self.body.route.is_around(self.goal) {
+                    self.left += dt * 0.75;
+                }
                 self.body.go(me, way * self.speed, dt);
                 self.body.look_to(me, at + way);
                 return None;
