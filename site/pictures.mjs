@@ -23,12 +23,9 @@ if (process.argv[2] === '--parts') {
 // the ground of docs/mountains on the branch feature/mountain-ground, drawn with
 //   maximus --reference --open website-view.json --size 3840x2160 --samples 200
 // That scene isn't in the repository yet. This only makes its files: node pictures.mjs --mountains summit.png
-// The valley is docs/valley.py, drawn the same way with `--samples 16` and then
-// cleaned with Open Image Denoise: node pictures.mjs --valley valley.png
-if (['--mountains', '--valley'].includes(process.argv[2])) {
-  const scene = process.argv[2].slice(2);
+if (process.argv[2] === '--mountains') {
   for (const width of [960, 1920, 2880, 3840]) {
-    await sharp(process.argv[3]).resize(width).webp({ quality: 88 }).toFile(path.join(out, 'scenes', `${scene}-high-${width}.webp`));
+    await sharp(process.argv[3]).resize(width).webp({ quality: 88 }).toFile(path.join(out, 'scenes', `mountains-high-${width}.webp`));
   }
   process.exit();
 }
@@ -36,6 +33,10 @@ for (const scene of ['outdoor', 'night', 'stress']) {
   for (const width of [960, 1920, 3840]) {
     await sharp(path.join(bench, `${scene}-270-high.png`)).resize(width).webp({ quality: 80 }).toFile(path.join(out, 'scenes', `${scene}-high-${width}.webp`));
   }
+}
+// Not in 4K yet.
+for (const width of [960, 1600]) {
+  await sharp(path.join(root, 'docs/images/valley.jpg')).resize(width).webp({ quality: 90 }).toFile(path.join(out, 'scenes', `valley-high-${width}.webp`));
 }
 await sharp(path.join(out, 'scenes/mountains-high-3840.webp')).resize(1200, 630).jpeg({ quality: 85 }).toFile(path.join(out, 'social.jpg'));
 fs.copyFileSync(path.join(root, 'assets/logo.svg'), path.join(out, 'logo.svg'));
