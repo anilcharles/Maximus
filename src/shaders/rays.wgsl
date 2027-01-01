@@ -246,12 +246,11 @@ fn passes_glass(hit: Hit) -> vec3f {
 
 // Only what follows light to the end asks for what see-through things take from it. Everything else
 // takes them for air.
-var<private> sees_glass: bool = false;
 const MOST_PANES = 16u;
 
 fn glass_between(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
     var kept = vec3f(1.0);
-    if !HAS_GLASS || !sees_glass {
+    if !HAS_GLASS {
         return kept;
     }
     var start = origin;
@@ -320,8 +319,11 @@ fn matte_share(hit: Hit, light: vec3f) -> vec3f {
     return saturate(sent.matte / max(sent.matte + sent.glossy, vec3f(1e-9)));
 }
 
-// Where the light came from that `sunlight` or `lamplight` found last.
+// Where the light came from that `sunlight`, `lamplight` or `skylight` found last, and from where to where
+// nothing solid is in its way. What is see-through may still take something from it: see `glass_between`.
 var<private> found_direction: vec3f;
+var<private> found_origin: vec3f;
+var<private> found_distance: f32;
 
 fn sunlight(hit: Hit) -> vec3f {
     // Anywhere on the sun's disc.
@@ -336,7 +338,9 @@ fn sunlight(hit: Hit) -> vec3f {
         || blocked(leave_round(hit, direction, rise), direction, 1.0e5) {
         return vec3f(0.0);
     }
-    return light * glass_between(leave_round(hit, direction, rise), direction, 1.0e5);
+    found_origin = leave_round(hit, direction, rise);
+    found_distance = 1.0e5;
+    return light;
 }
 
 // Picks one lamp, more often if it would add more light.
@@ -372,5 +376,7 @@ fn lamplight(hit: Hit) -> vec3f {
     if !can_see(hit, found_direction, rise) || blocked(origin, to_light / away, away) {
         return vec3f(0.0);
     }
-    return chosen * sum / chosen_weight * glass_between(origin, to_light / away, away);
+    found_origin = origin;
+    found_distance = away;
+    return chosen * sum / chosen_weight;
 }

@@ -435,8 +435,9 @@ fn skylight(hit: Hit) -> vec3f {
         || blocked(leave(hit, direction), direction, 1.0e5) {
         return vec3f(0.0);
     }
-    return light * glass_between(leave(hit, direction), direction, 1.0e5)
-        / (sky_density(direction) + bounce_density(hit, direction));
+    found_origin = leave(hit, direction);
+    found_distance = 1.0e5;
+    return light / (sky_density(direction) + bounce_density(hit, direction));
 }
 
 fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
@@ -562,24 +563,21 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             steps[i].light = light;
         }
         count++;
-        if uses(USE_SUN) {
-            let found = limited(carried * sunlight(hit), i);
-            light += found;
-            if i == 0u && any(found > vec3f(0.0)) {
-                share = matte_share(hit, found_direction);
+        // In a loop, because all of what one of them needs is in the shader only once then.
+        for (var source = 0u; source < 3u; source++) {
+            var found = vec3f(0.0);
+            if source == 0u && uses(USE_SUN) {
+                found = sunlight(hit);
+            } else if source == 1u && uses(USE_LIGHTS) {
+                found = lamplight(hit);
+            } else if source == 2u && sky_is_picked() {
+                found = skylight(hit) * open;
             }
-            matte += found * share;
-        }
-        if uses(USE_LIGHTS) {
-            let found = limited(carried * lamplight(hit), i);
-            light += found;
-            if i == 0u && any(found > vec3f(0.0)) {
-                share = matte_share(hit, found_direction);
+            if all(found == vec3f(0.0)) {
+                continue;
             }
-            matte += found * share;
-        }
-        if sky_is_picked() {
-            let found = limited(carried * skylight(hit) * open, i);
+            found *= glass_between(found_origin, found_direction, found_distance);
+            found = limited(carried * found, i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
                 share = matte_share(hit, found_direction);
@@ -681,7 +679,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let uv = (vec2f(pixel) + random2() * f32(part.block)) * frame.size.zw;
     let direction = normalize(camera_direction(uv));
     grid_place = pixel / part.block;
-    sees_glass = true;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
     if seen_pane > 0.0 {
         // The denoiser adds the fog in front of it once more.
