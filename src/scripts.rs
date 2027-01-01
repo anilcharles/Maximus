@@ -256,17 +256,17 @@ impl Outcome {
                 lines.collect::<Vec<_>>().join("\n")
             }
             Self::NoRust => {
-                "Code files need Rust, which is not on this computer. It is free: install it from \
+                "Scripts need Rust, which is not on this computer. It is free: install it from \
                  rustup.rs, then try again."
                     .into()
             }
             Self::NoTarget(Some(_)) => {
-                "Rust needs one more part for code files (its WebAssembly target). \
+                "Rust needs one more part for scripts (its WebAssembly target). \
                  Game > Set Up Rust for Code downloads it."
                     .into()
             }
             Self::NoTarget(None) => {
-                "The Rust on this computer can't build code files. Install Rust from rustup.rs, \
+                "The Rust on this computer can't build scripts. Install Rust from rustup.rs, \
                  then try again."
                     .into()
             }
@@ -590,7 +590,7 @@ fn not_allowed(script: &ScriptAsset) -> Option<Problem> {
         let reads = words.contains(token);
         let text = match () {
             () if is_file => {
-                "There is no mod here. Make another code file, and write: use crate::its_name::*"
+                "There is no mod here. Make another script, and write: use crate::its_name::*"
             }
             () if reads => "Code can't read files or settings of the computer",
             () => return None,
@@ -950,7 +950,7 @@ impl Start {
     /// What the menus call it.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Script => "New Code File",
+            Self::Script => "New Script",
             Self::Enemy => "Enemy",
             Self::Character => "Character",
             Self::Pickup => "Pickup",
@@ -1309,7 +1309,7 @@ impl Document {
 
     pub fn script_mut(&mut self, id: u32) -> Result<&mut ScriptAsset, String> {
         let known = self.scripts.iter_mut().find(|known| known.id == id);
-        let known = known.ok_or_else(|| format!("There is no code file {id}."))?;
+        let known = known.ok_or_else(|| format!("There is no script {id}."))?;
         Ok(Arc::make_mut(known))
     }
 
@@ -1370,11 +1370,11 @@ impl Document {
         for (index, script) in self.scripts.iter().enumerate() {
             // Names become names of files, which must not lead anywhere else.
             if script.name != module_name(&script.name) {
-                return Err(format!("{:?} is no name for a code file", script.name));
+                return Err(format!("{:?} is no name for a script", script.name));
             }
             let mut before = self.scripts[..index].iter();
             if before.any(|known| known.id == script.id || known.name == script.name) {
-                return Err(format!("two code files are called {}", script.name));
+                return Err(format!("two scripts are called {}", script.name));
             }
         }
         let ids: Vec<_> = self.scripts.iter().map(|script| script.id).collect();

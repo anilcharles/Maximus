@@ -68,7 +68,7 @@ impl Facts {
         let no_wind = if self.sways {
             "There is no wind in this scene. Raise Wind in the World tab."
         } else {
-            "Nothing in this scene sways. Raise Sway of a plant."
+            "Nothing in this scene sways. Raise In Wind of a plant."
         };
         let all = [
             ("sun", shines, no_sun),
@@ -81,12 +81,12 @@ impl Facts {
             (
                 "contactshadows",
                 has_maps,
-                "It adds to Shadows and Lamp shadows, and neither has anything to do here.",
+                "It adds to Sun Shadows and Lamp Shadows, and neither has anything to do here.",
             ),
             (
                 "gtao",
                 on("sky") || on("gi"),
-                "It darkens the light of Sky and Bounced light, and both are off.",
+                "It darkens the light of Sky and Bounced Light, and both are off.",
             ),
             (
                 "reflections",
@@ -96,7 +96,7 @@ impl Facts {
             (
                 "subsurface",
                 self.scatters,
-                "Nothing in this scene is like skin or wax. Raise Subsurface of an object, or choose \
+                "Nothing in this scene is like skin or wax. Raise Scatter Radius of an object, or choose \
              the Shading Model Subsurface for a material.",
             ),
             (

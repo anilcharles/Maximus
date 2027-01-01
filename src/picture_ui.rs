@@ -243,7 +243,7 @@ impl Editor {
                 ui.label(soft(text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if main_button(ui, "Render (Local)", 130.0, !ticked.is_empty()) {
+                    if main_button(ui, "Render", 90.0, !ticked.is_empty()) {
                         self.commands.push(Command::Render(ticked));
                     }
                     ui.button("Close").clicked()
@@ -440,7 +440,6 @@ impl Editor {
                     });
                 });
             });
-            wide_property(ui, "Movie", NAMES, false, later);
         });
         section(ui, "Rendering", |ui| {
             wide_property(ui, "Mode", NAMES, false, |ui| {
