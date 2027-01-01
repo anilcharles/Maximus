@@ -17,7 +17,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
-    character_tools::{ChangeCharacters, change_characters, shown_character},
+    character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
@@ -77,15 +77,16 @@ that a person does with the mouse, and add_mesh makes one from points. Places ar
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
+Things move in six ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
 at a time. A property with keys follows them instead of its own value. Keys for sound play a sound at their time. Characters and scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
-for location, rotation and scale say. get_scene and get_objects always give the places from before \
+for location, rotation and scale say. Attached: what a character holds moves with one of its bones, and \
+nothing else moves it, also not physics. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
 
 Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
-it plays, or add more from other files that were imported, with change_characters. Scripts can play, blend and mix them.
+it plays, or add more from other files that were imported, with change_characters. The same tool attaches things to its bones, such as a sword to its hand. Scripts can play, blend and mix them.
 
 Code: Rust files in the project hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
@@ -346,12 +347,13 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "change_characters",
-        "Change what characters play",
+        "Change what characters play and hold",
         Changes,
         ChangeCharacters,
         change_characters,
-        "Changes which animation models with a skeleton play, adds animations from other files, and \
-         previews them in the viewport. get_objects says which animations an object has. What isn't named \
+        "Changes which animation models with a skeleton play, adds animations from other files, \
+         previews them in the viewport, and attaches objects to a character's bones, such as a sword to \
+         its hand. get_objects says which animations and bones an object has. What isn't named \
          stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -925,7 +927,7 @@ const OBJECT: &[Field] = &[
         "body",
         Kind::Body,
         "While playing, moving lets it fall and collide instead of its other motions, fixed holds \
-         others up, and none lets them through. Others only hit the trunk of a tree, and go through \
+         others up, and none lets them through. What is attached to a character does neither. Others only hit the trunk of a tree, and go through \
          grass. A model or an edited mesh that falls has no dents or \
          holes.",
     ),
@@ -970,6 +972,12 @@ const OBJECT: &[Field] = &[
          meters.",
     ),
     field(
+        "light_size",
+        Kind::Number(0.0, 5.0),
+        "The radius of what shines in a lamp, in meters. Shadows get softer with it, with the technique \
+         manylights and in path-traced pictures. 0 gives sharp ones.",
+    ),
+    field(
         "filmback",
         Kind::Filmback,
         "The sensor of a camera. It decides the shape of the picture.",
@@ -994,7 +1002,7 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 9] = [
+const NOT_FOR_MODELS: [&str; 10] = [
     "translucent",
     "subsurface",
     "shape",
@@ -1004,6 +1012,7 @@ const NOT_FOR_MODELS: [&str; 9] = [
     "glow",
     "power",
     "reach",
+    "light_size",
 ];
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
@@ -1015,7 +1024,7 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 10] = [
+const NOT_FOR_SUNS: [&str; 11] = [
     "translucent",
     "subsurface",
     "sway",
@@ -1025,10 +1034,12 @@ const NOT_FOR_SUNS: [&str; 10] = [
     "metallic",
     "glow",
     "reach",
+    "light_size",
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 13] = [
+const NOT_FOR_SKIES: [&str; 14] = [
+    "light_size",
     "translucent",
     "subsurface",
     "sway",
@@ -1068,7 +1079,8 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 9] = [
+const NOT_FOR_DECALS: [&str; 10] = [
+    "light_size",
     "translucent",
     "subsurface",
     "metallic",
@@ -1081,7 +1093,8 @@ const NOT_FOR_DECALS: [&str; 9] = [
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 9] = [
+const NOT_FOR_WATER: [&str; 10] = [
+    "light_size",
     "translucent",
     "subsurface",
     "material",
@@ -1094,7 +1107,8 @@ const NOT_FOR_WATER: [&str; 9] = [
 ];
 
 /// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 10] = [
+const NOT_FOR_PARTICLES: [&str; 11] = [
+    "light_size",
     "translucent",
     "subsurface",
     "material",
@@ -1108,7 +1122,7 @@ const NOT_FOR_PARTICLES: [&str; 10] = [
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 13] = [
+const NOT_FOR_TERRAIN: [&str; 14] = [
     "turning",
     "tumbling",
     "sway",
@@ -1121,6 +1135,7 @@ const NOT_FOR_TERRAIN: [&str; 13] = [
     "sounds_like",
     "power",
     "reach",
+    "light_size",
     "subsurface",
 ];
 
@@ -1143,7 +1158,8 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 21] = [
+const NOT_FOR_CAMERAS: [&str; 22] = [
+    "light_size",
     "translucent",
     "subsurface",
     "shape",
@@ -2435,6 +2451,10 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             value.remove("sky");
             value.remove("animator");
             value.remove("sound");
+            value.remove("attached");
+            if let Some(attached) = shown_attached(object) {
+                value.insert("attached".into(), attached);
+            }
             if let Some(sound) = shown_object_sound(&editor.document, object) {
                 value.insert("sound".into(), sound);
             }
@@ -2987,6 +3007,9 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             }
             if !change.set.contains_key("reach") {
                 object.reach = usual.reach;
+            }
+            if !change.set.contains_key("light_size") {
+                object.light_size = usual.light_size;
             }
         }
         // An edited mesh stays the same one, until another shape takes its place.
@@ -3953,6 +3976,7 @@ pub mod tests {
             sounds_like: _,
             power: _,
             reach: _,
+            light_size: _,
             filmback: _,
             focal_length: _,
             f_stop: _,
@@ -3968,6 +3992,7 @@ pub mod tests {
             scripts: _,
             // For change_characters.
             animator: _,
+            attached: _,
             // For change_sounds.
             sound: _,
         } = Object::default();

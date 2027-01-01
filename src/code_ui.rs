@@ -50,7 +50,7 @@ fn is_about_me(code: &str) -> bool {
 
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
-const PIECES: [(&str, &[(&str, &str)]); 8] = [
+const PIECES: [(&str, &[(&str, &str)]); 9] = [
     (
         "Keys and mouse",
         &[
@@ -199,6 +199,21 @@ const PIECES: [(&str, &[(&str, &str)]); 8] = [
             ("Write to the Console", "log(\"Hello\");\n"),
             ("A number by chance", "let number = random(0.0, 1.0);\n"),
             ("Start again", "restart();\n"),
+        ],
+    ),
+    (
+        "Characters",
+        &[
+            ("Play an animation", "me.play(\"Idle\", 0.2);\n"),
+            ("Play one once", "me.play_once(\"Wave\", 0.2);\n"),
+            (
+                "Put something in its hand",
+                "if let Some(sword) = Object::find(\"Sword\") {\n    sword.attach(me, \"RightHand\");\n}\n",
+            ),
+            (
+                "Let go of it",
+                "if let Some(sword) = Object::find(\"Sword\") {\n    sword.detach();\n}\n",
+            ),
         ],
     ),
 ];

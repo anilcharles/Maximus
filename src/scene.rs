@@ -5,6 +5,7 @@ use std::{ops::Deref, sync::Arc};
 use glam::{Mat4, Vec3};
 
 use crate::{
+    attached,
     camera::Camera,
     environment::Environment,
     materials::Graphs,
@@ -123,7 +124,10 @@ pub type MaterialKeys = Arc<dyn Fn(f32) -> Material + Send + Sync>;
 #[derive(Clone)]
 pub enum Motion {
     /// Turns around the vertical axis and a horizontal one, in radians per second.
-    Spin { vertical: f32, horizontal: f32 },
+    Spin {
+        vertical: f32,
+        horizontal: f32,
+    },
     /// Everything an object in the editor can do at once. Angles are in radians, speeds per second.
     /// It turns around an upright line, tumbles around its own x axis, and goes around a level
     /// ellipse that starts where it was put. Unlike `Spin`, this keeps the shape of an object that
@@ -147,6 +151,42 @@ pub enum Motion {
     Keys(Arc<dyn Fn(f32) -> Mat4 + Send + Sync>),
     /// Is where physics last put it.
     Placed(Box<Placed>),
+    Held(Box<Held>),
+}
+
+/// Something that stays with a bone of a character, at every moment exactly.
+#[derive(Clone)]
+pub struct Held {
+    /// Where the character is. It has no mesh here.
+    pub owner: Object,
+    pub rig: Arc<Rig>,
+    pub playing: SharedPlaying,
+    /// Its place among the bones.
+    pub bone: usize,
+    /// Where it is as seen from the bone.
+    pub place: attached::Place,
+    pub scale: Vec3,
+    /// Where it was put, for lamps.
+    pub start: Vec3,
+}
+
+impl Held {
+    fn at(&self, time: f32) -> Mat4 {
+        let pose = pose_of(&self.playing, &self.rig, time);
+        let bone = self.rig.places(&pose)[self.bone];
+        let from = attached::bone_in_scene(self.owner.transform_at(time), bone);
+        let (position, turn) = attached::outward(from, self.place);
+        Mat4::from_scale_rotation_translation(self.scale, turn, position)
+    }
+}
+
+/// Also after a thread panicked while it changed this: a wrong pose is better than no picture.
+fn read(playing: &SharedPlaying) -> impl Deref<Target = Playing> {
+    playing.read().unwrap_or_else(|broken| broken.into_inner())
+}
+
+fn pose_of(playing: &SharedPlaying, rig: &Rig, time: f32) -> Pose {
+    read(playing).pose(time, rig)
 }
 
 /// Where something was in the last frames, which physics decides.
@@ -201,6 +241,24 @@ impl Placed {
 }
 
 impl Motion {
+    /// What physics decides about it.
+    pub fn placed_mut(&mut self) -> Option<&mut Placed> {
+        match self {
+            Self::Placed(placed) => Some(placed),
+            Self::Held(held) => held.owner.motion.as_mut()?.placed_mut(),
+            _ => None,
+        }
+    }
+
+    /// Physics only knows the last frames, so before them, only what rests is known.
+    fn knows(&self, time: f32) -> bool {
+        match self {
+            Self::Placed(placed) => placed.knows(time),
+            Self::Held(held) => (held.owner.motion.as_ref()).is_none_or(|own| own.knows(time)),
+            _ => true,
+        }
+    }
+
     /// What it does to a thing at a time. `Object::transform_at` tells how that goes together with
     /// the thing's own place.
     fn at(&self, time: f32) -> Mat4 {
@@ -228,6 +286,9 @@ impl Motion {
                 Mat4::from_translation(Vec3::new(cos * x, 0.0, sin * z))
             }
             Self::Keys(ref place) => place(time),
+            Self::Held(ref held) => {
+                Mat4::from_translation(held.at(time).w_axis.truncate() - held.start)
+            }
         }
     }
 }
@@ -258,6 +319,7 @@ impl Object {
         match &self.motion {
             None => self.transform,
             Some(Motion::Placed(placed)) => placed.at(time),
+            Some(Motion::Held(held)) => held.at(time),
             // A spin turns the object where it stands. A circle moves it through the world.
             Some(motion @ Motion::Spin { .. }) => self.transform * motion.at(time),
             Some(
@@ -299,6 +361,8 @@ pub struct Light {
     pub color: Vec3,
     /// Beyond this distance it lights nothing.
     pub range: f32,
+    /// The radius of what shines, in meters. A large one gives soft shadows, 0 sharp ones.
+    pub size: f32,
     pub motion: Option<Motion>,
     /// Also its color and range can change. Then nothing else of it counts.
     pub keys: Option<LightKeys>,
@@ -396,13 +460,8 @@ pub struct Character {
 }
 
 impl Character {
-    /// Also after a thread panicked while it changed this: a wrong pose is better than no picture.
-    fn playing(&self) -> impl Deref<Target = Playing> {
-        (self.playing.read()).unwrap_or_else(|broken| broken.into_inner())
-    }
-
     fn pose_at(&self, time: f32) -> Pose {
-        self.playing().pose(time, &self.rig)
+        pose_of(&self.playing, &self.rig, time)
     }
 
     /// What moves the vertices that follow each of its joints.
@@ -411,7 +470,7 @@ impl Character {
     }
 
     fn is_same_at(&self, a: f32, b: f32) -> bool {
-        let playing = self.playing();
+        let playing = read(&self.playing);
         let is_still = !playing.moves() && !playing.changed_after(a.min(b));
         // Something else can have started since, in the same pose at both times.
         a == b
@@ -460,7 +519,7 @@ impl Scene {
         let lights = self.lights.iter_mut().map(|light| &mut light.motion);
         (objects.chain(lights))
             .filter_map(Option::as_mut)
-            .filter(|motion| matches!(motion, Motion::Placed(_)))
+            .filter(|motion| matches!(motion, Motion::Placed(_) | Motion::Held(_)))
     }
 
     /// Where physics put everything, for a copy of this scene.
@@ -477,10 +536,8 @@ impl Scene {
 
     /// True if nothing in the scene, or its sky, is different at the two times.
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
-        // Physics only knows the last frames, so before them, only what rests is known.
-        let known = |motion: &Option<Motion>| match motion {
-            Some(Motion::Placed(placed)) => placed.knows(a) && placed.knows(b),
-            _ => true,
+        let known = |motion: &Option<Motion>| {
+            (motion.as_ref()).is_none_or(|motion| motion.knows(a) && motion.knows(b))
         };
         let same_object = |object: &Object| {
             object.motion.is_none()
@@ -488,7 +545,8 @@ impl Scene {
         };
         let same_light = |light: &Light| {
             let [a, b] = [a, b].map(|time| light.at(time));
-            known(&light.motion) && (a.position, a.color, a.range) == (b.position, b.color, b.range)
+            known(&light.motion)
+                && (a.position, a.color, a.range, a.size) == (b.position, b.color, b.range, b.size)
         };
         a == b
             || self.objects.iter().all(same_object)

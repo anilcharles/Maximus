@@ -1753,7 +1753,8 @@ impl Object {
         self.get(0)
     }
 
-    /// Puts it somewhere else, whatever is in the way.
+    /// Puts it somewhere else, whatever is in the way. What is attached goes back to its bone: use
+    /// `attach_at` to move it there.
     pub fn set_position(self, position: Vec3) {
         self.put(0, position);
     }
@@ -1917,10 +1918,44 @@ impl Object {
 
     /// Where one of its bones is now, such as `"RightHand"`.
     pub fn bone(self, name: &str) -> Option<Vec3> {
-        let mut out = [0.0; 3];
+        self.place_of_bone(name).map(|(place, _)| place)
+    }
+
+    /// How one of its bones is turned now, around x, y and z, in degrees.
+    pub fn bone_rotation(self, name: &str) -> Option<Vec3> {
+        self.place_of_bone(name).map(|(_, rotation)| rotation)
+    }
+
+    fn place_of_bone(self, name: &str) -> Option<(Vec3, Vec3)> {
+        let mut out = [0.0; 6];
         let found =
             unsafe { host::bone(self.0, name.as_ptr(), name.len() as u32, out.as_mut_ptr()) };
-        (found != 0).then(|| vec3(out[0], out[1], out[2]))
+        (found != 0).then(|| (vec3(out[0], out[1], out[2]), vec3(out[3], out[4], out[5])))
+    }
+
+    /// Lets it stay with a bone of a character from now on, such as `"RightHand"`. It stays as it is now
+    /// as seen from the bone. It goes through others then, but `touched` says whom it touches. Returns
+    /// false if that can't be.
+    ///
+    /// The Inspector can do this too, under Attached. For something that is on the back first and in the
+    /// hand later, attach two of them there, and use `hide` and `show`.
+    pub fn attach(self, to: Object, bone: &str) -> bool {
+        let length = bone.len() as u32;
+        unsafe { host::attach(self.0, to.0, bone.as_ptr(), length, std::ptr::null()) != 0 }
+    }
+
+    /// The same at a place as seen from the bone, in meters, and turned around x, y and z, in degrees.
+    pub fn attach_at(self, to: Object, bone: &str, place: Vec3, rotation: Vec3) -> bool {
+        let given = [
+            place.x, place.y, place.z, rotation.x, rotation.y, rotation.z,
+        ];
+        let length = bone.len() as u32;
+        unsafe { host::attach(self.0, to.0, bone.as_ptr(), length, given.as_ptr()) != 0 }
+    }
+
+    /// Lets go of it. It stays where it is, or falls if its body is moving.
+    pub fn detach(self) {
+        unsafe { host::detach(self.0) }
     }
 
     fn animate(self, what: u32, text: &str, fade: f32, value: f32) -> bool {
@@ -1941,7 +1976,7 @@ impl Object {
         }
     }
 
-    /// Nobody sees or touches it then. Its scripts go on.
+    /// Nobody sees or touches it then, nor what is attached to it. Its scripts go on.
     pub fn hide(self) {
         unsafe { host::hide(self.0, 1) }
     }
@@ -1994,7 +2029,8 @@ impl Object {
     }
 
     /// Another one like it, in the same place, with the same scripts. Hidden objects are good to
-    /// copy from: the copy is not hidden.
+    /// copy from: the copy is not hidden. The copy of a character holds nothing, and the copy of something
+    /// that is held is free.
     pub fn copy(self) -> Self {
         let copy = Self(unsafe { host::copy(self.0) });
         if copy.0 == NOTHING {
@@ -2427,6 +2463,10 @@ mod host {
         ) -> u32;
         pub fn animations(object: u32, what: u32, out: *mut u8, most: u32) -> u32;
         pub fn bone(object: u32, name: *const u8, length: u32, out: *mut f32) -> u32;
+        /// `given` is a place and how it is turned, or null to leave it where it is.
+        pub fn attach(object: u32, to: u32, bone: *const u8, length: u32, given: *const f32)
+        -> u32;
+        pub fn detach(object: u32);
         pub fn hide(object: u32, hidden: u32);
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;

@@ -241,6 +241,7 @@ fn indoor() -> Scene {
         position,
         color: color * 5.0,
         range: 14.0,
+        size: 0.0,
         motion: circle,
         keys: None,
     });
@@ -442,6 +443,7 @@ fn night() -> Scene {
             position,
             color: colors[kind] * 7.0,
             range: 16.0,
+            size: 0.0,
             motion,
             keys: None,
         });

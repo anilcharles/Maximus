@@ -3,6 +3,7 @@
 mod air;
 mod animation;
 mod app_icon;
+mod attached;
 mod bench;
 mod bus;
 mod camera;
