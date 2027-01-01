@@ -2891,6 +2891,8 @@ mod tests {
             let canvas = Canvas::new(&gpu, size);
             let mut frame = frame(renderer, 0.0);
             frame.settings.switch("demandprobes", by_demand);
+            // At edges it keeps a little of what was there before, for longer than this.
+            frame.settings.switch("upscaling", false);
             for _ in 0..frames {
                 renderer.draw(&canvas.view, &frame, None);
                 (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
@@ -4251,8 +4253,9 @@ mod tests {
                 settings: Settings::parse(settings).unwrap(),
                 ..frame(renderer, time)
             };
-            // It also shows what was there before.
+            // They also show what was there before.
             frame.settings.switch("gi", false);
+            frame.settings.switch("upscaling", false);
             renderer.draw_settled(&canvas.view, &frame);
             canvas.read(&gpu).unwrap()
         };

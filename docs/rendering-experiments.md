@@ -203,6 +203,21 @@ Verdict: keep, at 67%. FLIP hardly changes because wrong lighting outweighs ever
 up, edges are smooth instead of jagged. The memory of each drawing size
 is under "Presets".
 
+Where there is no MetalFX, a shader of our own does the same, in the spirit of Unreal Engine's temporal
+upscaling (Karis, "High Quality Temporal Supersampling", 2014).
+Each frame is drawn a fraction of a pixel to the side and added to the earlier ones, which move along with
+what they show. It takes 0.14 ms on an RTX 5070 Ti at 2560×1440. A test compares it with a picture of 16 times as many pixels. These are its
+differences at 480×270 on that card, from 0 to 255, without upscaling and with it:
+
+| Drawn at | `outdoor`, still | `outdoor`, moving | `night`, still | `night`, moving |
+|---|---|---|---|---|
+| 50% | 15.3, **7.1** | 15.3, **11.8** | 6.7, **2.6** | 6.7, **6.1** |
+| 67% | 14.4, **9.4** | 14.4, **11.6** | 5.5, **2.8** | 5.5, **5.1** |
+| 100% | 14.0, **5.2** | 14.0, **9.6** | 3.5, **1.7** | **3.5**, 4.7 |
+
+So it is closer to the truth, except at 100% in a moving scene with few edges: there the picture is a
+little softer than without it. It was not compared with MetalFX.
+
 Ghosting, flicker and light leaking have not been measured yet.
 
 ### Presets
@@ -253,6 +268,10 @@ the other, the graphics memory was 434 to 459 MiB.
 
 Every preset takes less than 16.6 ms on average in every scene. In `outdoor`, the slowest 1% of
 frames of Ultra are just over it.
+
+### On an RTX 5070 Ti
+
+@@TABLE@@
 
 ### Bounced light and lamp shadows
 
