@@ -1,6 +1,17 @@
 ---
 import Site from '../layouts/Site.astro';
 import { CONTROLS, PRESETS, REPO, TECHNIQUES, url } from '../engine';
+// The parts of this page.
+const CONTENTS = [
+  ['build', 'Build and start it'],
+  ['materials', 'Make a material'],
+  ['code', 'Make a game'],
+  ['controls', 'Controls'],
+  ['scenes', 'Scenes and presets'],
+  ['methods', 'Path tracing methods'],
+  ['device', 'Graphics card or processor'],
+  ['measure', 'Measure your computer'],
+];
 const COIN = `use maximus::*;
 
 script! {
@@ -59,21 +70,28 @@ impl Game for Waves {
 }`;
 ---
 <Site title="Docs: Maximus" description="Build and run Maximus, make a scene in its editor, write a game in Rust, choose a preset and measure your graphics card.">
-  <section class="hero wrap"><h1>Run Maximus</h1>
-    <div><p>Downloads for macOS, Windows and Linux are on the <a href={`${REPO}/releases`}>releases page</a>, starting with version 0.1.0. macOS blocks the app the first time, because Apple hasn't checked it: try to open it, then choose <b>Open Anyway</b> in <b>System Settings > Privacy & Security</b>. Once a day, Maximus asks GitHub for a newer version and sends nothing about you or your scenes. Downloaded copies can update themselves, and the check can be turned off in <b>Settings > Updates</b>. You can also build Maximus from the source code, and the first build takes a few minutes.</p></div></section>
+  <section class="wrap docs-head"><h1>Run Maximus</h1>
+    <p>Downloads for macOS, Windows and Linux are on the <a href={`${REPO}/releases`}>releases page</a>, starting with version 0.1.0. macOS blocks the app the first time, because Apple hasn't checked it: try to open it, then choose <b>Open Anyway</b> in <b>System Settings > Privacy & Security</b>. Once a day, Maximus asks GitHub for a newer version and sends nothing about you or your scenes. Downloaded copies can update themselves, and the check can be turned off in <b>Settings > Updates</b>. You can also build Maximus from the source code, and the first build takes a few minutes.</p>
+    <nav class="contents" aria-label="On this page">
+      {CONTENTS.map(([id, name]) => <a href={'#' + id}>{name}</a>)}
+    </nav></section>
 
-  <section class="wrap block split"><div><h2 id="build">Build and start it</h2></div>
+  <section class="wrap block split" id="build"><div><h2>Build and start it</h2></div>
     <div class="prose">
       <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The compiler comes with Xcode's command line tools on macOS, and with Visual Studio on Windows. On Linux, opening and saving scenes, and choosing a folder for pictures, also needs <code>zenity</code> or <code>xdg-desktop-portal</code>, which most desktops come with.</p>
       <pre tabindex="0"><code>git clone {REPO}.git
 cd Maximus
 cargo run --release</code></pre>
       <p>This opens a start screen, where you start a new project, open a recent one or look at an example. If Maximus stopped before you saved, the start screen also offers your unsaved work. <code>New project…</code> asks for its name and the folder to store it in, and saves it there. A project starts with one scene, and its tab is above the picture. Double click the tab to rename it, press <code>+</code> beside it to add another scene, and right click it to duplicate or delete it. All scenes are saved in one file. The models and images of scenes you had open stay in memory, up to an eighth of what your computer has, so going back to one is quick. In the editor, drag shapes from <code>Assets</code> into the scene and change them in the <code>Inspector</code>. Drag a value's bar to change it, or click it to type a number. <kbd>⌘ K</kbd>, or <kbd>Ctrl K</kbd>, finds objects, commands and render techniques by name. To sort objects, materials, images and code files into folders, right click in the <code>Hierarchy</code> or <code>Assets</code>, choose <code>New Folder</code> and drag things onto it. Press <kbd>Tab</kbd> to model the selected object: select its points, edges and faces, and extrude, inset, bevel and cut them. Trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, imported models, <code>Terrain</code>, <code>Post Process Volume</code> and <code>Procedural Generation</code> can't be edited this way. To put dirt, cracks or a sign on something, drag a <code>Decal</code> onto it, and then an image onto the decal. For a pond or a sea, drag <code>Water</code> into the scene and scale it. The wind in the World tab makes its waves. <code>Smoke</code> and <code>Sparks</code> come out of their box, and <code>Dust</code> fills it. Path tracing shows none of these. Y is up.</p>
+      <h3>Landscapes</h3>
       <p><code>Procedural Generation</code> in <code>Assets</code> fills a place by rules instead of by hand. It is a box: the ground that goes through it gets trees, rocks and grass, or shapes and models of the scene that you add to a layer. Each layer has its own density, spacing, size and slope, and its <code>Clearance</code> keeps it away from the layers above it. Another <code>Seed</code> gives another arrangement. <code>Turn into Objects</code> lets you change what was placed one by one.</p>
       <p><code>Terrain</code> in <code>Assets</code> is a landscape: mountains carved by water, a valley and the bed of a river. Another <code>Seed</code> gives another one, and its size, height and erosion can be changed. Its material <code>Landscape</code> puts grass, soil, rock and gravel where they belong, by slope and height. To use scanned images instead, connect a <code>World Aligned Texture</code> for each and mix them with <code>Height Blend</code>. Put <code>Water</code> just below 0 to fill the river, and <code>Procedural Generation</code> over it for a wood. A <code>Post Process Volume</code> is a box in which the fog, the exposure or the look is different. It changes softly as the camera comes near: <code>Blend</code> says how far outside it begins. With <code>Everywhere</code>, it counts in the whole scene.</p>
+      <h3>Import models</h3>
       <p><code>File > Import 3D Model</code> adds a <code>.gltf</code>, <code>.glb</code> or <code>.fbx</code> file with its textures. The <a href={url('assets/')}>Assets page</a> has models to download. If a file holds several levels of detail of an object, such as <code>Rock_LOD0</code> and <code>Rock_LOD1</code>, only the most detailed one is added. Hidden objects in FBX files are left out. In glTF files, light shines through its leaves if their material has the extension <code>KHR_materials_diffuse_transmission</code>, as long as the file doesn't list it as required, and <code>KHR_materials_specular</code> makes them less shiny. The file's own glow is left out for now, and glass is drawn solid or not at all. Keep the file near the saved scene, which only remembers where it is.</p>
       <p>A model with a skeleton keeps its animations. Choose one under <code>Animation</code> in the <code>Inspector</code>, with its speed and where it starts, and press <code>Preview</code> to see it move without playing. <code>Add File</code> adds the animations of another file with the same bones, such as the separate files that Mixamo makes, and so does dropping such a file on the window while the character is selected. <code>In place</code> leaves out the way over the ground that an animation has itself. Shape keys, also called morph targets, are left out for now.</p>
+      <h3>Light</h3>
       <p>The <code>Sun</code> and the <code>Sky</code> are objects in the <code>Hierarchy</code>, one of each. Without a Sun there is no sunlight. The Sky's <code>Source</code> is <code>Color</code>, <code>Physical</code> for the light of a clear day, or <code>HDRI</code>: a <code>.hdr</code> or <code>.exr</code> picture that lights the scene and shows in reflections.</p>
+      <h3 id="materials">Make a material</h3>
       <p>To make a material, select an object and choose <code>Material</code> &gt; <code>New Material</code>, or right click in <code>Assets</code> and drag the material onto an object later. Double click it in <code>Assets</code> to open it in a tab. It is made of nodes, as in Unreal Engine. Drop a <code>.png</code> or <code>.jpg</code> file on the window, which adds a node that reads it. Then drag from the circle in its heading to <code>Base Color</code>, and press <kbd>Enter</kbd> to see it in the scene. Values can be changed right in the nodes: drag a number to the left or right, or click it to type. A <code>Color</code> node has bars for red, green and blue. Right click to search for other nodes, and double click the heading of one to give it your own name. A click on a node shows where to write a note for it, and a double click on a wire adds a point to lead it around other nodes.</p>
       <p>Most nodes have the names that they have in Unreal Engine. <code>Blend</code> lays one color over another in 14 ways, such as <code>Overlay</code> and <code>Soft Light</code>. <code>Normal From Height</code> makes bumps from any pattern, and <code>Bump Offset</code> makes an image look deep. <code>Per Instance Random</code> gives every object another number, so that copies differ. <code>World Aligned Blend</code> finds what faces up, for snow and moss. <code>Depth Fade</code> softens a see-through surface where it touches something, but not when path traced.</p>
       <p>To use the same nodes in several materials, select them, right click one and choose <code>Collapse to Function</code>. They become one node, and a function in <code>Assets</code> that you can drag into other materials. Double click the function to change it: <code>Function Input</code> and <code>Function Output</code> are its circles on the left and right. Once you press <kbd>Enter</kbd>, every material that uses it changes too. <code>Expand Function</code> turns the node back into the nodes in it. To start with an empty one, choose <code>New Material Function</code> in the <code>Material</code> menu. In a large graph, <code>Named Reroute</code> gives a value a name that you can use elsewhere without a wire. Select several nodes to <code>Align</code> them with a right click. Under <code>View</code> above the nodes, <code>Hide Unrelated Nodes</code> dims what has nothing to do with the selected node, and <code>Shader Code and Cost</code> shows how much work a material is.</p>
@@ -81,14 +99,18 @@ cargo run --release</code></pre>
       <p>For glass, set <code>Blend Mode</code> to <code>Translucent</code>. <code>Opacity</code> says how much of its own color is there, <code>Transmittance</code> is the color that what is behind it gets, and <code>Refraction</code> how much it bends the view: 1 is not at all, 1.33 is water and 1.5 is glass. A higher <code>Roughness</code> makes it frosted. <code>Additive</code> adds light to what is behind it, for beams and holograms, and <code>Masked</code> cuts holes. <code>Two Sided</code> shows the back of a thing too, as in a bubble or a leaf. See-through things cast shadows only when path traced.</p>
       <p>To give a surface real bumps, connect an image of heights, or a pattern such as <code>Noise</code>, to <code>Displacement</code>. It moves the surface itself, so its outline and its shadows change too. Objects that play animations from their file stay smooth. Click an empty place to see how far it goes: <code>Magnitude</code> is the distance between black and white, and more <code>Triangles</code> show smaller bumps. <code>Noise</code> starts below black, so set its <code>Output Min</code> to 0. Things still collide with the smooth shape, and the line around a selected object follows the smooth shape too.</p>
       <p>A Material Instance is a copy with other values for the parameters, which can be numbers, colors, images and switches. Keep the images near the saved scene, too.</p>
+      <h3>Animate</h3>
       <p>To animate an object, open the <code>Animation</code> tab, select the object and press the red button. Choose a time on the ruler and move, turn or recolor the object. That makes keys. Clips with <code>In game</code> checked start when you play. An imported model can move, turn and change its size, but keeps its colors.</p>
+      <h3>Let things fall</h3>
       <p>To let an object fall and collide, set <code>Body</code> to <code>Moving</code> in the <code>Inspector</code> and play. All other objects stay in place, or follow their own motion, their keys and their <a href="#code">scripts</a>. An imported model or an object that you modelled has no dents or holes when it falls. <code>Stop</code> puts everything back.</p>
+      <h3>Take pictures</h3>
       <p>To take pictures, drag a <code>Camera</code> from <code>Assets</code> into the scene and press <code>Pilot</code> to look through it and steer it. <code>Render Queue</code> in the toolbar saves a picture from each checked camera, in realtime or path traced. <code>F9</code> saves what the viewport shows, without the grid and the handles. The pictures are PNG files in <code>Pictures/Maximus</code>.</p>
+      <h3>Connect AI tools</h3>
       <p>An AI tool such as Claude Code can use the editor too, through the Model Context Protocol (MCP). Choose <code>File</code> &gt; <code>Connect AI Tools</code>, turn it on, and paste the copied command in a terminal. You see what it changes, and can undo changes to the scene. Only programs on your computer that have the key can connect. They can also import models and images from any folder, and write and try the code of a game.</p>
       <p>The graphics card needs Vulkan, Metal or DirectX 12. If it lacks something Maximus uses, the engine says what.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="code">Make a game</h2></div>
+  <section class="wrap block split" id="code"><div><h2>Make a game</h2></div>
     <div class="prose">
       <p>Code decides what happens while a scene plays. It is written in Rust, in files that lie in <code>Assets</code> next to the materials. They need <a href="https://rustup.rs">Rust</a> on your computer, also if you downloaded Maximus. If the part for WebAssembly is missing, <code>Game</code> &gt; <code>Set Up Rust for Code</code> downloads it.</p>
       <h3>Start with a player</h3>
@@ -132,7 +154,7 @@ cargo run --release</code></pre>
       <p>Code belongs to its scene, like materials do. <code>Duplicate Scene</code> takes it along, and <code>Game</code> &gt; <code>Import Code File</code> brings in one from another place. The code can't be changed while the game plays. Scripts can't go to another scene, play sounds or build menus yet, and a game can only be played in Maximus. They can't change what <code>Procedural Generation</code> placed either, unless you turn it into objects first.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="controls">Controls</h2></div>
+  <section class="wrap block split" id="controls"><div><h2>Controls</h2></div>
     <div class="prose">
       {CONTROLS.map(({ title, keys }) => <>
         <h3>{title}</h3>
@@ -140,7 +162,7 @@ cargo run --release</code></pre>
       </>)}
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="scenes">Scenes and presets</h2></div>
+  <section class="wrap block split" id="scenes"><div><h2>Scenes and presets</h2></div>
     <div class="prose">
       <p>The scenes are <code>demo</code>, <code>indoor</code>, <code>outdoor</code>, <code>night</code> and <code>stress</code>. They are examples written in code: open them from the start screen or <code>Assets</code>, or by name. To change one, choose <code>File</code> &gt; <code>Edit a Copy</code>. A project you saved opens with <code>--open</code>. With <code>--reference</code> or <code>--bench</code>, that is the scene that was open when you saved it.</p>
       <p>The example <code>v8</code> is an engine in a photo studio. It is too large to come with Maximus: click it on the start screen or in <code>Assets</code> to download it once, and again to open a copy that you can change.</p>
@@ -161,7 +183,7 @@ cargo run --release -- --with high-gtao</code></pre>
         <tbody>{TECHNIQUES.map(([name, what], i) => <tr><td>{i < 10 ? <kbd>{(i + 1) % 10}</kbd> : null}</td><th><code>{name}</code></th><td>{what[0].toUpperCase() + what.slice(1)}</td></tr>)}</tbody></table>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="methods">Path tracing methods</h2></div>
+  <section class="wrap block split" id="methods"><div><h2>Path tracing methods</h2></div>
     <div class="prose">
       <p><code>Path Traced</code> is the way the viewport draws. <code>Method</code> in the <code>Render</code> tab chooses how it finds the light. All three aim for the same light, and differ in speed, noise and how exact they are. If you are not sure, stay with <code>Brute Force</code>.</p>
       <p>A path starts at the camera and bounces from surface to surface, as light does the other way round. Each one finds a bit of the light, by chance. That is why a new picture is noisy, and gets clear as more samples come in.</p>
@@ -183,7 +205,7 @@ cargo run --release -- --with high-gtao</code></pre>
       <p>The numbers come from a small picture on a computer without a graphics card, so yours will differ. <a href={`${REPO}/blob/main/docs/rendering-experiments.md#methods-for-path-tracing`}>All measurements, and the methods we left out</a>.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="device">Graphics card or processor</h2></div>
+  <section class="wrap block split" id="device"><div><h2>Graphics card or processor</h2></div>
     <div class="prose">
       <p><code>Device</code> in the <code>Render</code> tab chooses what follows the light in <code>Path Traced</code>, as in Cycles. The list has the names of what your computer has, such as <code>Apple M1 Max (GPU Compute)</code> and <code>Apple M1 Max (CPU)</code>. It also counts for the Render Queue. The other modes always use the graphics card.</p>
       <p><b>GPU Compute</b> is the graphics card. It is much faster on most computers. It has to have ray queries and timers.</p>
@@ -191,7 +213,7 @@ cargo run --release -- --with high-gtao</code></pre>
       <p>What the processor needs depends on the system. On a Mac, it needs macOS 15 or later, and on Windows a newer version of the system: Windows Server 2025 works, and older ones may not. Releases come with everything else. If you build Maximus yourself, run <code>./get-cpu-renderer.sh</code> once. On Linux, install lavapipe, which is often in the package <code>mesa-vulkan-drivers</code>.</p>
     </div></section>
 
-  <section class="wrap block split"><div><h2 id="measure">Measure your computer</h2></div>
+  <section class="wrap block split" id="measure"><div><h2>Measure your computer</h2></div>
     <div class="prose">
       <pre tabindex="0"><code>cargo run --release -- --gpu-info
 cargo run --release -- --bench --quick</code></pre>
