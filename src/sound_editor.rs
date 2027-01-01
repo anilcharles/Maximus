@@ -24,6 +24,9 @@ use crate::{
 /// Longer sounds are not kept in memory, in seconds.
 const LONG: f32 = 20.0;
 
+/// How many files are read at the same time for their pictures.
+const AT_ONCE: usize = 2;
+
 /// What a menu, a button or a key can do with sounds.
 #[derive(Clone, PartialEq, Debug)]
 pub enum SoundAct {
@@ -67,7 +70,11 @@ impl SoundFacts {
     pub fn get(&mut self, path: &Path) -> Option<&Result<Arc<Facts>, String>> {
         let changed = path.metadata().and_then(|data| data.modified()).ok();
         let known = self.known.remove(path).filter(|(time, _)| *time == changed);
+        let reading = self.known.values();
+        let reading = reading.filter(|(_, known)| matches!(known, Known::Reading(_)));
         let known = match known {
+            // Not all at once.
+            None if reading.count() >= AT_ONCE => return None,
             None => {
                 let path = path.to_path_buf();
                 Known::Reading(std::thread::spawn(move || Facts::read(&path)))
@@ -174,7 +181,12 @@ impl Editor {
                 let first = objects.first();
                 let first = first.and_then(|index| self.document.objects.get(*index));
                 let own = first.and_then(|object| object.sound.as_ref());
-                let settings = own.map_or(Attenuation::default(), |own| own.attenuation.clone());
+                // Also if what it has is a shared one.
+                let settings = own.map(|own| {
+                    let shared = own.shared.and_then(|id| self.document.attenuation(id));
+                    shared.map_or(&own.attenuation, |shared| &shared.settings)
+                });
+                let settings = settings.cloned().unwrap_or_default();
                 let id = self.add_attenuation("Attenuation", settings);
                 if objects.is_empty() {
                     self.show_sound(Asset::Attenuation(id));
@@ -279,13 +291,16 @@ impl Editor {
     fn give_sound(&mut self, objects: &[usize], sound: Option<u32>) -> Result<(), String> {
         let known = sound.map(|id| self.document.sound(id).ok_or("There is no such sound."));
         let usual = known.transpose()?.and_then(|sound| sound.attenuation);
-        for &index in objects {
-            let Some(object) = self.document.objects.get_mut(index) else {
-                continue;
-            };
-            if object.shape.is_far() || object.shape == Shape::Generator {
-                return Err("The sun, the sky and generators can't play a sound.".into());
-            }
+        let can = |index: &&usize| {
+            let object = self.document.objects.get(**index);
+            object.is_some_and(|object| object.shape.can_sound())
+        };
+        let able: Vec<_> = objects.iter().filter(can).copied().collect();
+        if able.is_empty() {
+            return Err("The sun, the sky, generators and volumes can't play a sound.".into());
+        }
+        for index in able {
+            let object = &mut self.document.objects[index];
             let own = object.sound.get_or_insert_with(|| ObjectSound {
                 shared: usual,
                 ..ObjectSound::default()
@@ -299,12 +314,17 @@ impl Editor {
         if id.is_some_and(|id| self.document.attenuation(id).is_none()) {
             return Err("There is no such attenuation.".into());
         }
+        let mut found = false;
         for &index in objects {
             let object = self.document.objects.get_mut(index);
-            let own = object.and_then(|object| object.sound.as_mut());
-            own.ok_or("This object has no sound yet.")?.shared = id;
+            if let Some(own) = object.and_then(|object| object.sound.as_mut()) {
+                own.shared = id;
+                found = true;
+            }
         }
-        Ok(())
+        found
+            .then_some(())
+            .ok_or("This object has no sound yet.".into())
     }
 
     /// The places of the icons of sounds in the window, the closest ones last.
@@ -377,6 +397,41 @@ mod tests {
         editor.commands.push(Command::Undo);
         editor.run_commands();
         assert_eq!(editor.document.sounds.len(), 1);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn several_selected_objects_keep_what_only_one_has() {
+        let sound = |volume| {
+            let own = ObjectSound {
+                volume,
+                ..ObjectSound::default()
+            };
+            Object {
+                sound: Some(own),
+                ..Object::default()
+            }
+        };
+        let (before, after) = (sound(1.0), sound(0.5));
+        let mut without = Object::default();
+        without.take_changes(&before, &after);
+        assert!(without.sound.is_none());
+        // Giving one to all of them leaves out what can't have one.
+        without.take_changes(&Object::default(), &after);
+        assert_eq!(without.sound, after.sound);
+        let mut sun = Object::new(Shape::Sun);
+        sun.take_changes(&Object::default(), &after);
+        assert!(sun.sound.is_none());
+        let mut editor = Editor::new(None, None);
+        let file = write_tone("several.wav", 0.1);
+        run(&mut editor, SoundAct::ImportFile(file.clone(), vec![1]));
+        run(&mut editor, SoundAct::NewAttenuation(vec![0, 1]));
+        assert!(editor.alert.is_none());
+        // Another one starts with what the shared one has.
+        let shared = editor.document.attenuation_mut(1).unwrap();
+        shared.settings.falloff = 9.0;
+        run(&mut editor, SoundAct::NewAttenuation(vec![1]));
+        assert_eq!(editor.document.attenuations[1].settings.falloff, 9.0);
         std::fs::remove_file(file).unwrap();
     }
 

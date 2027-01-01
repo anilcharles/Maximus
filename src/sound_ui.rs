@@ -348,7 +348,7 @@ impl Editor {
     pub fn object_sound(&mut self, ui: &mut Ui, object: &mut Object) {
         let objects = self.selected.clone();
         let is_only_sound = object.shape == Shape::Sound;
-        if object.shape.is_far() || matches!(object.shape, Shape::Generator | Shape::Volume) {
+        if !object.shape.can_sound() {
             return;
         }
         let Some(own) = &mut object.sound else {
@@ -432,9 +432,7 @@ impl Editor {
 
     /// The button that gives an object a sound.
     pub fn add_sound_button(&mut self, ui: &mut Ui, object: &Object) {
-        let cant =
-            object.shape.is_far() || matches!(object.shape, Shape::Generator | Shape::Volume);
-        if object.sound.is_some() || cant || is_searching(ui) {
+        if object.sound.is_some() || !object.shape.can_sound() || is_searching(ui) {
             return;
         }
         let objects = self.selected.clone();
@@ -701,10 +699,8 @@ impl Editor {
         let target = self.pick(point).filter(|&index| {
             let object = &self.document.objects[index];
             // A sound that falls on the floor lies there, instead of becoming a part of it.
-            let is_ground = matches!(
-                object.shape,
-                Shape::Plane | Shape::Terrain | Shape::Generator
-            );
+            let is_ground =
+                matches!(object.shape, Shape::Plane | Shape::Terrain) || !object.shape.can_sound();
             match *asset {
                 Asset::Sound(_) => !is_ground,
                 _ => object.sound.is_some(),

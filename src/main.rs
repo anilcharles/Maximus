@@ -98,6 +98,7 @@ mod sky;
 mod sky_ui;
 mod solid;
 mod sound_editor;
+mod sound_files;
 mod sound_tools;
 mod sound_ui;
 mod sounds;

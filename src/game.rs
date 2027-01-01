@@ -827,7 +827,13 @@ impl Host {
             3 => SoundOrder::Repeat(sound, value != 0.0),
             _ => SoundOrder::Stop(sound, seconds.max(0.0)),
         };
-        if what == 0 && self.object(sound.wrapping_sub(OWN)).is_some() {
+        let object = self.object(sound.wrapping_sub(OWN));
+        let object = object.map(|index| &self.document.objects[index]);
+        let can_start = object.is_some_and(|object| {
+            let own = object.sound.as_ref();
+            !object.hidden && own.is_some_and(|own| own.sound.is_some())
+        });
+        if what == 0 && can_start {
             self.sounding.insert(sound);
         }
         self.order(order);
@@ -2026,7 +2032,8 @@ impl Script for Horn {
         let mut document = Document::default();
         document.objects.truncate(1);
         let mut horn = Object::new(Shape::Sound);
-        horn.sound.as_mut().unwrap().starts = false;
+        let own = horn.sound.as_mut().unwrap();
+        (own.starts, own.sound) = (false, Some(7));
         document.objects.push(horn);
         document.sounds.push(Arc::new(SoundAsset {
             id: 7,

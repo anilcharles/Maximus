@@ -41,6 +41,7 @@ use crate::{
     settings::Settings,
     sky::Lighting,
     sound_tools::{ChangeSounds, change_sounds, shown_object_sound, shown_sounds, sound_asset},
+    sounds::SOUND_FILES,
     subsurface::FURTHEST,
     timeline::{Action, set_key, take_key},
 };
@@ -260,7 +261,7 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. Imported models, terrain, volumes and generators keep their shape. If anything \
+         What isn't named stays as it is. Imported models, terrain, volumes, sounds and generators keep their shape. If anything \
          is wrong, nothing is changed."
     ),
     tool!(
@@ -348,7 +349,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeFolders,
         change_folders,
-        "Sorts the hierarchy, or the materials, images and code files, into folders: adds, renames and deletes \
+        "Sorts the hierarchy, or the materials, images, code files and sounds, into folders: adds, renames and deletes \
          folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
          is in it."
     ),
@@ -615,7 +616,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         list_scenes,
-        "Gives the folder that scenes are saved in, the scenes, 3D models and images there, the last scenes \
+        "Gives the folder that scenes are saved in, the scenes, 3D models, images and sounds there, the last scenes \
          that were used, the examples, and work that was not saved before Maximus stopped."
     ),
     tool!(
@@ -1624,7 +1625,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials, images and code files.
+    /// Materials, images, code files, sounds and attenuations.
     Assets,
 }
 
@@ -1647,7 +1648,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials, images and code files such as door.rs.
+    /// For move: names of objects, or of materials, images, sounds, attenuations and code files such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }
@@ -3372,6 +3373,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         "files": named(&["json"]),
         "models": named(&MODELS),
         "images": named(&["png", "jpg", "jpeg"]),
+        "sounds": named(SOUND_FILES.1),
         "recent": recent.collect::<Vec<_>>(),
         "unsaved_work": unsaved.collect::<Vec<_>>(),
         "examples": examples,

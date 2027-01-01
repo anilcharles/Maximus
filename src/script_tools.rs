@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use crate::{
     animation::Moves,
     code_editor::CodeAct,
-    document::{Document, Shape},
+    document::{Body, Document, Object, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS},
-    hearing::Order,
+    hearing::{Order, Unheard},
     material_editor::Asset,
     physics::{self, Physics, STEP},
     scripts::{Outcome as Build, Start, Value as Setting, module_name},
@@ -142,12 +142,18 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         )?);
     }
     let mut physics = Physics::new(&editor.document, &editor.library);
+    let falls = |object: &Object| object.body == Body::Moving;
+    if game.is_none() && !editor.document.objects.iter().any(falls) {
+        // It is only there for sounds, which a picture doesn't show.
+        physics = None;
+    }
     if (physics.is_some() || game.is_some()) && time > LONGEST_FALL {
         return Err(format!(
             "With scripts or objects that fall, the time should be up to {LONGEST_FALL} seconds."
         ));
     }
     let mut sounds = Vec::new();
+    let mut unheard = Unheard::new(&editor.document);
     if game.is_none() {
         physics::advance(&mut physics, &mut game, time);
     } else {
@@ -162,13 +168,13 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
                 }
             }
             physics::advance(&mut physics, &mut game, now + STEP * 0.5);
-            let orders = game.as_mut().map(Game::take_sound_orders);
-            sounds.extend(
-                orders
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|order| (now, order)),
-            );
+            if let Some(game) = &mut game {
+                for order in game.take_sound_orders() {
+                    unheard.follow(game.document(), order, now);
+                    sounds.push((now, order));
+                }
+                game.hear(&unheard.over(now));
+            }
             if game.as_ref().is_some_and(Game::has_ended) {
                 break;
             }

@@ -9,7 +9,7 @@ use std::{
     fmt::Display,
     path::{Path, PathBuf},
     thread::JoinHandle,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use kira::{
@@ -23,12 +23,15 @@ use kira::{
     sound::{
         FromFileError, PlaybackState, Region,
         static_sound::{StaticSoundData, StaticSoundHandle},
-        streaming::{StreamingSoundData, StreamingSoundHandle},
+        streaming::{Decoder, StreamingSoundData, StreamingSoundHandle},
     },
     track::{MainTrackBuilder, SendTrackBuilder, SendTrackHandle, TrackBuilder, TrackHandle},
 };
 
-use crate::sounds::{CLEAR, Echo, SOUND_FILES, is_sound};
+use crate::{
+    sound_files::SoundFile,
+    sounds::{CLEAR, Echo, SOUND_FILES, is_sound},
+};
 
 /// How many sounds can play at once.
 pub const MOST: usize = 256;
@@ -45,6 +48,8 @@ const SLOW: Tween = Tween {
 };
 /// How many parts of a sound its picture shows.
 const PEAKS: usize = 512;
+/// How long a file stays in memory after it was needed last.
+const KEPT: Duration = Duration::from_secs(120);
 
 /// Something that should be heard now.
 #[derive(Clone, Copy, Debug)]
@@ -83,7 +88,8 @@ pub fn open(path: &Path) -> Result<StreamingSoundData<FromFileError>, String> {
         let known = endings.join(", .");
         return Err(failed(&format!("only .{known} files can be played")));
     }
-    let sound = StreamingSoundData::from_file(path).map_err(|error| failed(&error))?;
+    let sound =
+        StreamingSoundData::from_decoder(SoundFile::open(path).map_err(|error| failed(&error))?);
     if sound.num_frames() == 0 {
         return Err(failed(&"it is empty"));
     }
@@ -108,20 +114,23 @@ pub struct Facts {
 
 impl Facts {
     pub fn read(path: &Path) -> Result<Self, String> {
-        let sound = read(path)?;
-        let frames = &sound.frames;
-        let peaks = (0..PEAKS).map(|part| {
-            let place = |part: usize| part * frames.len() / PEAKS;
-            let part = &frames[place(part)..place(part + 1).max(place(part) + 1).min(frames.len())];
-            let loud = part
-                .iter()
-                .map(|frame| frame.left.abs().max(frame.right.abs()));
-            loud.fold(0.0, f32::max).min(1.0)
-        });
-        Ok(Self {
-            length: sound.duration().as_secs_f32(),
-            peaks: peaks.collect(),
-        })
+        // Piece by piece, because a long one would fill the memory.
+        let length = open(path)?.duration().as_secs_f32();
+        let failed = |error| format!("Could not read {}: {error}", path.display());
+        let mut file = SoundFile::open(path).map_err(failed)?;
+        let all = file.num_frames();
+        // Very short ones have fewer frames than the picture has parts.
+        let mut peaks = vec![0f32; PEAKS.min(all)];
+        let mut at = 0;
+        while let Some(frames) = file.next().map_err(failed)? {
+            for frame in frames {
+                let part = (at * peaks.len() / all).min(peaks.len() - 1);
+                let loud = frame.left.abs().max(frame.right.abs()).min(1.0);
+                peaks[part] = peaks[part].max(loud);
+                at += 1;
+            }
+        }
+        Ok(Self { length, peaks })
     }
 }
 
@@ -219,6 +228,8 @@ pub struct Speakers<B: Backend = DefaultBackend> {
     device: Device<B>,
     /// With when each was changed, to notice when it is exported again.
     files: HashMap<PathBuf, (Option<SystemTime>, File)>,
+    /// When each was needed last.
+    used: HashMap<PathBuf, Instant>,
     voices: HashMap<u64, Voice>,
     echo: Echo,
     said: HashSet<String>,
@@ -230,6 +241,7 @@ impl<B: Backend> Default for Speakers<B> {
         Self {
             device: Device::Closed,
             files: HashMap::new(),
+            used: HashMap::new(),
             voices: HashMap::new(),
             echo: Echo::NONE,
             said: HashSet::new(),
@@ -265,9 +277,19 @@ where
     /// Makes what is heard match `sounds`, in a place with this echo. Returns what went wrong, and
     /// each problem only once.
     pub fn update(&mut self, sounds: &[Heard], echo: Echo) -> Vec<String> {
-        if sounds.is_empty() && self.voices.is_empty() {
+        if sounds.is_empty() && self.voices.is_empty() && self.files.is_empty() {
             return Vec::new();
         }
+        let now = Instant::now();
+        for sound in sounds.iter().filter(|sound| !sound.streams) {
+            match self.used.get_mut(sound.file) {
+                Some(used) => *used = now,
+                None => drop(self.used.insert(sound.file.into(), now)),
+            }
+        }
+        (self.used).retain(|_, used| now.duration_since(*used) < KEPT);
+        let used = &self.used;
+        self.files.retain(|path, _| used.contains_key(path));
         let wanted: HashSet<u64> = sounds.iter().map(|sound| sound.number).collect();
         self.voices.retain(|number, voice| {
             let stays = wanted.contains(number);
@@ -331,6 +353,13 @@ where
     /// Starts a sound, if the device is open and the file is read. Otherwise the next frame tries
     /// it again.
     fn start(&mut self, sound: &Heard) {
+        // Before its file is opened, which would be for nothing.
+        let playing = self.voices.values();
+        let playing = playing.filter(|voice| matches!(voice, Voice::Playing(_)));
+        if playing.count() >= MOST {
+            self.have_no_room(sound);
+            return;
+        }
         self.open();
         // Also while the device is opening, so that both take their time together.
         if matches!(self.device, Device::Missing) {
@@ -417,15 +446,27 @@ where
         let voice = match handle {
             Some(handle) => Voice::Playing(Playing { handle, way, now }.into()),
             None => {
-                self.say(format!("Only {MOST} sounds can play at once."));
-                // One that repeats gets its turn when another ends.
-                if sound.repeats {
-                    return;
-                }
-                Voice::Over
+                self.have_no_room(sound);
+                return;
             }
         };
         self.voices.insert(sound.number, voice);
+    }
+
+    fn have_no_room(&mut self, sound: &Heard) {
+        self.say(format!("Only {MOST} sounds can play at once."));
+        // One that repeats gets its turn when another ends.
+        if !sound.repeats {
+            self.voices.insert(sound.number, Voice::Over);
+        }
+    }
+
+    /// Looks for a sound device again, if there was none.
+    pub fn try_again(&mut self) {
+        if matches!(self.device, Device::Missing) {
+            self.device = Device::Closed;
+            self.said.clear();
+        }
     }
 
     fn open(&mut self) {
@@ -438,7 +479,7 @@ where
                         let error = error.trim_end_matches('.');
                         self.say(format!(
                             "There is no sound, because no sound device could be opened: {error}. \
-                             After connecting one, start again."
+                             After connecting one, press Play again."
                         ));
                         Device::Missing
                     }
@@ -686,17 +727,19 @@ pub mod tests {
                 ..at(&file, 0.0)
             };
             speakers.settle(&[sound], Echo::NONE);
-            // A streamed one needs a moment to read ahead.
-            for _ in 0..200 {
-                if speakers.listen()[0] > 0.4 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            // This asks for a streamed one much faster than real speakers, and it has gaps until it
+            // is read, so it gets some time.
+            let wait_for = |speakers: &mut Speakers<Recorder>, loud: f32| {
+                let is_right = (0..100).any(|_| {
+                    std::thread::sleep(Duration::from_millis(if streams { 20 } else { 0 }));
+                    (speakers.listen()[0] - loud).abs() < 0.01
+                });
+                assert!(is_right, "never {loud}, streams: {streams}");
+            };
+            wait_for(&mut speakers, 0.5);
             sound.volume = 0.5;
             speakers.update(&[sound], Echo::NONE);
-            let [left, _] = speakers.listen();
-            assert!((left - 0.25).abs() < 0.01, "{left}");
+            wait_for(&mut speakers, 0.25);
             sound.pitch = 2.0;
             speakers.update(&[sound], Echo::NONE);
             if !streams {
@@ -775,6 +818,47 @@ pub mod tests {
         speakers.settle(&[sound], Echo::NONE);
         assert!(speakers.listen()[0] > 0.4);
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// An MP3 that says it is twice as long as it is: silent, as large as they come, with a header.
+    fn write_half_an_mp3() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("maximus-{}-half.mp3", std::process::id()));
+        // 128 kbit/s in mono at 48 kHz, without padding: 384 bytes a frame.
+        let mut empty = vec![0xFF, 0xFB, 0x94, 0xC0];
+        empty.resize(384, 0);
+        let mut first = empty.clone();
+        // After the side information of a mono frame.
+        first[21..33].copy_from_slice(b"Xing\0\0\0\x01\0\0\0\x14");
+        let mut bytes = first;
+        for _ in 0..10 {
+            bytes.extend(&empty);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_file_that_was_cut_off_comes_to_its_end() {
+        let file = write_half_an_mp3();
+        let length = open(&file).unwrap().duration().as_secs_f32();
+        assert!((length - 20.0 * 0.024).abs() < 0.05, "{length}");
+        let mut speakers = Speakers::<Recorder>::default();
+        let sound = Heard {
+            streams: true,
+            repeats: false,
+            ..at(&file, 0.0)
+        };
+        speakers.settle(&[sound], Echo::NONE);
+        for _ in 0..500 {
+            speakers.hear();
+            speakers.update(&[sound], Echo::NONE);
+            if speakers.is_over(1) {
+                std::fs::remove_file(file).unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("it never ended");
     }
 
     /// Everything that is said within a while.

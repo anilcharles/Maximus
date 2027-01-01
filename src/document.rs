@@ -149,6 +149,11 @@ impl Shape {
         matches!(self, Self::Sun | Self::Sky)
     }
 
+    /// If it can play a sound. The others are no place in the scene.
+    pub fn can_sound(self) -> bool {
+        !self.is_far() && !matches!(self, Self::Generator | Self::Volume)
+    }
+
     pub fn name(self) -> &'static str {
         if self == Self::Model {
             return "Model";
@@ -597,7 +602,9 @@ impl Object {
             (Some(own), Some(before), Some(after)) => own.take_changes(before, after),
             // It is nothing but its sound.
             (_, Some(_), None) if self.shape == Shape::Sound => {}
-            (own, before, after) if before != after => own.clone_from(after),
+            // Changing the sound of one doesn't give it to those without one.
+            (own, None, Some(_)) if self.shape.can_sound() => own.clone_from(&after.sound),
+            (own, Some(_), None) => *own = None,
             _ => {}
         }
         if matches!(

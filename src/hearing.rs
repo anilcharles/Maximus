@@ -13,7 +13,7 @@ use crate::{
     game::Game,
     physics::Physics,
     sounds::{Attenuation, CLEAR, Echo, dulled},
-    speakers::{Heard, Placed, Speakers},
+    speakers::{self, Heard, Placed, Speakers},
     volumes::Volume,
 };
 
@@ -87,7 +87,14 @@ impl Said {
 
     fn fade(&mut self, goal: f32, seconds: f32) {
         self.goal = goal;
-        self.speed = (goal - self.volume).abs() / seconds.max(1e-3);
+        let speed = (goal - self.volume).abs() / seconds.max(1e-3);
+        // A script can say the same in every step, and from a lower volume each time.
+        let is_same = goal == self.goal && self.volume != goal;
+        self.speed = if is_same {
+            speed.max(self.speed)
+        } else {
+            speed
+        };
         if seconds <= 0.0 {
             self.volume = goal;
         }
@@ -158,7 +165,13 @@ impl Around<'_> {
         if far <= 0.0 {
             return false;
         }
-        let hit = physics.ray(from, way.normalize(), far, self.following);
+        let way = way.normalize();
+        let hit = physics.ray(from, way, far, self.following);
+        // A camera in the head of the player is inside of them, and hears fine.
+        let hit = match hit {
+            Some((Some(around), _, 0.0)) => physics.ray(from, way, far, Some(around)),
+            hit => hit,
+        };
         let own = match sound.at {
             At::Object(index) => Some(index),
             _ => None,
@@ -202,6 +215,7 @@ impl Hearing {
         self.own.clear();
         self.news.clear();
         self.time = 0.0;
+        self.speakers.try_again();
     }
 
     fn new_number(&mut self) -> u64 {
@@ -224,6 +238,7 @@ impl Hearing {
 
     /// Plays a sound as it is in its file, or stops it.
     pub fn preview(&mut self, sound: Option<u32>) {
+        self.speakers.try_again();
         let number = self.new_number();
         self.preview = sound.map(|sound| (sound, number));
     }
@@ -259,7 +274,13 @@ impl Hearing {
                         self.live.retain(|live| live.script != script);
                     }
                 }
-                Order::Stop(..) => *plays = Some(false),
+                Order::Stop(..) => {
+                    *plays = Some(false);
+                    // One that started in the same moment is never heard.
+                    if !self.live.iter().any(|live| live.script == script) {
+                        self.news.push((script, false));
+                    }
+                }
                 _ => change(said),
             }
         }
@@ -361,6 +382,7 @@ impl Hearing {
             {
                 live.place = place;
             }
+            let mut is_far = false;
             let mut volume = asset.volume * live.said.volume * own.map_or(1.0, |own| own.volume);
             let placed = attenuation.map(|attenuation| {
                 live.look_for_walls(around, attenuation.walls, passed);
@@ -368,6 +390,7 @@ impl Hearing {
                 let muffled = 1.0 - (1.0 - live.blocked * attenuation.walls) * (1.0 - outside);
                 let reaching = attenuation.at(live.place, ear);
                 volume *= reaching.volume * (1.0 - MUFFLED * muffled);
+                is_far = reaching.volume <= 0.0;
                 let way = (live.place.0 - ear).normalize_or_zero();
                 Placed {
                     // One ear never hears nothing.
@@ -376,10 +399,15 @@ impl Hearing {
                     echo: attenuation.echo,
                 }
             });
+            let repeats = live.said.repeats.unwrap_or(asset.repeats);
+            // It starts again when the camera comes near. Until then, others have its place.
+            if is_far && repeats {
+                return None;
+            }
             Some(Told {
                 number: live.number,
                 sound: live.sound,
-                repeats: live.said.repeats.unwrap_or(asset.repeats),
+                repeats,
                 volume,
                 pitch: asset.pitch * live.said.pitch * own.map_or(1.0, |own| own.pitch),
                 paused: paused && !asset.plays_in_pause,
@@ -431,7 +459,10 @@ impl Hearing {
                 place: told.place,
             })
         });
-        let problems = self.speakers.update(&heard.collect::<Vec<_>>(), echo);
+        // If there are too many, the loudest are heard.
+        let mut heard: Vec<_> = heard.collect();
+        heard.sort_by(|a, b| b.volume.total_cmp(&a.volume));
+        let problems = self.speakers.update(&heard, echo);
         for live in &mut self.live {
             if !live.is_over && self.speakers.is_over(live.number) {
                 live.is_over = true;
@@ -476,6 +507,62 @@ impl Live {
             passed / AROUND_A_CORNER
         };
         self.blocked += (goal - self.blocked).clamp(-step, step);
+    }
+}
+
+/// Knows when sounds would be over, for a game that is played without anyone hearing it.
+#[derive(Default)]
+pub struct Unheard {
+    /// When each ends, if nothing changes, and how long it is.
+    ends: HashMap<u32, f32>,
+    lengths: HashMap<u32, f32>,
+}
+
+impl Unheard {
+    /// What the sounds of objects do that start with the scene.
+    pub fn new(document: &Document) -> Self {
+        let mut new = Self::default();
+        for (index, object) in document.objects.iter().enumerate() {
+            if object.sound.as_ref().is_some_and(|own| own.starts) {
+                new.follow(document, Order::Start(OWN + index as u32), 0.0);
+            }
+        }
+        new
+    }
+
+    pub fn follow(&mut self, document: &Document, order: Order, now: f32) {
+        let number = order.number();
+        let object = document.objects.get(number.wrapping_sub(OWN) as usize);
+        let sound = match order {
+            Order::Play(_, sound, _) => Some(sound),
+            Order::Start(_) => object
+                .and_then(|object| object.sound.as_ref())
+                .and_then(|own| own.sound),
+            Order::Stop(_, seconds) => {
+                self.ends.insert(number, now + seconds);
+                None
+            }
+            Order::Repeat(_, true) => {
+                self.ends.remove(&number);
+                None
+            }
+            _ => None,
+        };
+        if let Some(asset) = sound.and_then(|id| document.sound(id))
+            && !asset.repeats
+        {
+            let length = *self.lengths.entry(asset.id).or_insert_with(|| {
+                let file = speakers::open(&asset.file);
+                file.map_or(0.0, |file| file.duration().as_secs_f32())
+            });
+            self.ends.insert(number, now + length / asset.pitch);
+        }
+    }
+
+    /// Those that are over, for `Game::hear`.
+    pub fn over(&mut self, now: f32) -> Vec<(u32, bool)> {
+        let over = self.ends.extract_if(|_, end| *end <= now);
+        over.map(|(number, _)| (number, false)).collect()
     }
 }
 
@@ -722,6 +809,56 @@ mod tests {
         test.document.objects[0].hidden = true;
         let after = test.one(0.1);
         assert_eq!((after.volume, after.number), (far.volume, near.number));
+    }
+
+    #[test]
+    fn a_fade_that_is_asked_for_in_every_step_ends() {
+        let mut test = Test::new(Vec::new());
+        test.orders = vec![Order::Play(1, 7, At::Everywhere)];
+        test.one(0.1);
+        for _ in 0..30 {
+            test.orders = vec![Order::Stop(1, 1.0)];
+            test.after(0.05);
+        }
+        assert!(test.after(0.05).0.is_empty());
+    }
+
+    #[test]
+    fn a_camera_inside_of_something_hears_what_is_outside() {
+        let mut head = wall(0.0);
+        head.scale = Vec3::ONE;
+        let mut test = Test::new(vec![sound(AHEAD), head]);
+        assert!((test.one(0.1).volume - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn what_repeats_out_of_reach_takes_no_place() {
+        let mut test = Test::new(vec![sound(Vec3::new(0.0, 1.0, -50.0))]);
+        assert_eq!(test.one(0.1).volume, 0.0);
+        Arc::make_mut(&mut test.document.sounds[0]).repeats = true;
+        assert!(test.after(0.1).0.is_empty());
+        test.camera = Camera::new(Vec3::new(0.0, 1.0, -40.0), AHEAD);
+        assert!(test.one(0.1).volume > 0.0);
+    }
+
+    #[test]
+    fn a_game_that_nobody_hears_knows_when_sounds_end() {
+        let file = crate::speakers::tests::write_tone("unheard.wav", 0.5);
+        let mut test = Test::new(Vec::new());
+        Arc::make_mut(&mut test.document.sounds[0]).file = file.clone();
+        let mut unheard = Unheard::new(&test.document);
+        for order in [
+            Order::Play(1, 7, At::Everywhere),
+            Order::Play(2, 7, At::Everywhere),
+            Order::Repeat(2, true),
+        ] {
+            unheard.follow(&test.document, order, 1.0);
+        }
+        assert!(unheard.over(1.4).is_empty());
+        assert_eq!(unheard.over(1.6), [(1, false)]);
+        unheard.follow(&test.document, Order::Stop(2, 1.0), 2.0);
+        assert_eq!(unheard.over(3.0), [(2, false)]);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

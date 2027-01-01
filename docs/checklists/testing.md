@@ -175,5 +175,6 @@ Do these by hand:
    Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.
    Try each Shape and Curve, draw a Custom one, and share an Attenuation between two objects. Put a Post Process Volume with the
    echo of a Cave around the camera. In a script, play one with `sound`, `me.sound` and `sound_at`, and fade it out. Take the
-   headphones off the computer while it plays, and start Maximus without a sound device: it goes on, and the Console says why it is silent.
+   headphones off the computer while it plays: the game goes on, and the sound comes from the speakers. Start Maximus without a
+   sound device: it goes on, the Console says why it is silent, and Play tries again.
    Save, move the folder with the sounds, and open it again.

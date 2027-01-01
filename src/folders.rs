@@ -1,8 +1,8 @@
-//! Folders that sort the objects in the hierarchy, and the materials, images and code files in
-//! the assets.
+//! Folders that sort the objects in the hierarchy, and the materials, images, code files,
+//! sounds and attenuations in the assets.
 //!
 //! They only sort: a folder has no place in the scene, and deleting one keeps what is in it. Each
-//! object, material, image and code file says which folder it is in, by name.
+//! of these says which folder it is in, by name.
 
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ pub enum FolderAct {
     Delete(Kind, String),
     /// Objects by their place in the list. Without a folder, they leave theirs.
     MoveObjects(Vec<usize>, Option<String>),
-    /// A material, an image or a code file.
+    /// A file in the assets.
     MoveAsset(Asset, Option<String>),
 }
 
