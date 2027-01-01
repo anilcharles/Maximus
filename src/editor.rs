@@ -94,7 +94,7 @@ pub enum Command {
     /// Puts a 3D model or an HDRI into the assets.
     ImportFile(PathBuf),
     File(FileAct),
-    /// Asks for a file with animations for the selected characters, and adds them.
+    /// Asks for files with animations for the selected characters, and adds them.
     ChooseAnimations,
     AddAnimations(PathBuf),
     /// Lets characters move in the viewport while nothing plays, or no longer.
