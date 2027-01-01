@@ -54,13 +54,14 @@ impl ScriptAsset {
         format!("{}.rs", self.name)
     }
 
-    pub fn is_enemy(&self) -> bool {
-        calls(&self.code, &["enemy"])
+    /// If its script is of this kind, such as an enemy.
+    pub fn is_kind(&self, kind: Start) -> bool {
+        calls(&self.code, &[kind.name()])
     }
 
     /// It has the rules of the game, so it needs no object.
     pub fn is_game(&self) -> bool {
-        calls(&self.code, &["game"])
+        self.is_kind(Start::Game)
     }
 
     /// What its script is called, for people.
@@ -77,6 +78,16 @@ pub struct AttachedScript {
     /// Only what is not as the code says.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, Value>,
+}
+
+impl AttachedScript {
+    /// With everything as the code says.
+    pub fn new(script: u32) -> Self {
+        Self {
+            script,
+            values: BTreeMap::new(),
+        }
+    }
 }
 
 /// What a setting of a script is.
@@ -484,7 +495,7 @@ fn compile(rustc: &Path, folder: &Path, options: &[&str]) -> Result<(bool, Strin
 
 /// The words and signs of code with where they start, without comments. A text or a letter is only
 /// its first quotation mark.
-fn tokens(code: &str) -> Vec<(usize, &str)> {
+pub fn tokens(code: &str) -> Vec<(usize, &str)> {
     let is_name = |letter: char| letter.is_alphanumeric() || letter == '_';
     let until = |text: &str, end: &str| text.find(end).map_or(text.len(), |at| at + end.len());
     // The end of a text in which a backslash can be before its last sign.
@@ -698,7 +709,7 @@ fn build_in(
     for script in scripts {
         let name = &script.name;
         // After the person's code, so that its lines keep their numbers.
-        let end = match calls(&script.code, &["script", "enemy", "game"]) {
+        let end = match calls(&script.code, &Start::ALL.map(Start::name)) {
             true => "",
             false => "pub use maximus::no_script::__script;",
         };
@@ -828,9 +839,12 @@ pub fn module_name(name: &str) -> String {
 
 /// What the script of a file is called: `my_player` becomes `MyPlayer`.
 fn type_name(module: &str) -> String {
-    const KNOWN: [&str; 17] = [
+    #[rustfmt::skip]
+    const KNOWN: [&str; 32] = [
         "Script", "Vec3", "Object", "Key", "Hit", "Kind", "Setting", "Settings", "Value", "String",
-        "Vec", "Option", "Box", "Enemy", "Game", "Body", "Timer",
+        "Vec", "Option", "Box", "Enemy", "Game", "Body", "Timer", "Character", "Walk", "Pickup",
+        "Item", "Projectile", "Flight", "Flying", "Door", "Leaf", "Swinging", "Trigger", "Zone",
+        "Looking", "Spawner", "Supply",
     ];
     let words = module.split('_').map(crate::editor_ui::capitalized);
     let name: String = words.collect();
@@ -894,25 +908,86 @@ pub enum Start {
     Script,
     /// An enemy that sees, chases and attacks the player.
     Enemy,
+    /// Someone who wanders around, and says something when the player comes.
+    Character,
+    /// Something that the player picks up, which is counted.
+    Pickup,
+    /// Something that is shot, and hurts what it hits.
+    Projectile,
+    /// A door that opens for the player, if it isn't locked.
+    Door,
+    /// A place where something happens when the player goes in, such as the way to the next scene.
+    Trigger,
+    /// A place where new objects come from.
+    Spawner,
     /// The rules of the game, which belong to no object.
     Game,
 }
 
 impl Start {
+    pub const ALL: [Self; 9] = [
+        Self::Script,
+        Self::Enemy,
+        Self::Character,
+        Self::Pickup,
+        Self::Projectile,
+        Self::Door,
+        Self::Trigger,
+        Self::Spawner,
+        Self::Game,
+    ];
+    /// Those that are an object that is ready to play.
+    pub const KINDS: [Self; 7] = [
+        Self::Enemy,
+        Self::Character,
+        Self::Pickup,
+        Self::Projectile,
+        Self::Door,
+        Self::Trigger,
+        Self::Spawner,
+    ];
+
     /// What the menus call it.
     pub fn label(self) -> &'static str {
         match self {
             Self::Script => "New Code File",
-            Self::Enemy => "New Enemy Code",
+            Self::Enemy => "Enemy",
+            Self::Character => "Character",
+            Self::Pickup => "Pickup",
+            Self::Projectile => "Projectile",
+            Self::Door => "Door",
+            Self::Trigger => "Trigger",
+            Self::Spawner => "Spawner",
             Self::Game => "New Game Rules",
         }
     }
 
-    /// The name of its file.
+    /// What it is for, in one line.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Script => "Code for any object",
+            Self::Enemy => "Sees the player, comes closer and attacks",
+            Self::Character => "Wanders around, and says something when the player comes",
+            Self::Pickup => "The player picks it up, and it is counted: coins, keys, medicine",
+            Self::Projectile => "Flies until it hits something, and hurts that",
+            Self::Door => "Opens for the player. It can need a key",
+            Self::Trigger => "A place where something happens, such as the way to the next scene",
+            Self::Spawner => "A place where enemies or other objects come from",
+            Self::Game => "Points, waves and everything else that belongs to no object",
+        }
+    }
+
+    /// The name of its file, and of the macro in it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Script => "script",
             Self::Enemy => "enemy",
+            Self::Character => "character",
+            Self::Pickup => "pickup",
+            Self::Projectile => "projectile",
+            Self::Door => "door",
+            Self::Trigger => "trigger",
+            Self::Spawner => "spawner",
             Self::Game => "game",
         }
     }
@@ -924,7 +999,7 @@ impl Start {
             Self::Script => new_code(module),
             Self::Enemy => format!(
                 "// How to play it:
-// 1. Choose the object that is this enemy, above. Game > Add Enemy makes one.
+// 1. Choose the object that is this enemy, above. Game > Add > Enemy makes one.
 // 2. The scene needs someone to hunt: Game > Add Player.
 // 3. Press Play, above, or F5. Esc stops the game and puts everything back.
 
@@ -952,6 +1027,199 @@ impl Enemy for {name} {{
     /// When it has no health left, just before it is gone.
     fn died(&mut self, me: Object) {{
         log(format!(\"{{}} is gone\", me.name()));
+    }}
+}}
+"
+            ),
+            Self::Character => format!(
+                "// How to play it:
+// 1. Choose the object that is this character, above. Game > Add > Character makes one.
+// 2. Press Play, above, or F5. Esc stops the game and puts everything back.
+
+use maximus::*;
+
+// It already wanders around its place, and looks at the player. Write only what is different.
+character! {{
+    /// Wanders around, and says something when the player comes.
+    pub struct {name} {{
+        /// What it says when the player comes close.
+        pub says: String = \"Hello!\".to_string(),
+    }}
+}}
+
+impl Character for {name} {{
+    /// How this kind is. Each object can be different in the Inspector.
+    fn walk() -> Walk {{
+        Walk::new().speed(1.4).roams(6.0)
+    }}
+
+    /// When the player comes close.
+    fn met(&mut self, me: Object, who: Object) {{
+        show(&self.says);
+
+        {OWN_CODE}
+    }}
+}}
+"
+            ),
+            Self::Pickup => format!(
+                "// How to play it:
+// 1. Choose the object to pick up, above. Game > Add > Pickup makes one.
+// 2. The scene needs someone to take it: Game > Add Player.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+
+use maximus::*;
+
+// It already turns, and is gone when the player touches it. Write only what is different.
+pickup! {{
+    /// The player picks it up.
+    pub struct {name} {{
+        /// How much health it gives back.
+        pub heals: f32 = 0.0,
+    }}
+}}
+
+impl Pickup for {name} {{
+    /// How this kind is. Each object can be different in the Inspector.
+    fn item() -> Item {{
+        Item::new().counts(\"coins\")
+    }}
+
+    /// When the player takes it, just before it is gone.
+    fn taken(&mut self, me: Object, by: Object) {{
+        if self.heals > 0.0 {{
+            by.heal(self.heals);
+        }} else {{
+            // What is counted is still there in the next scene.
+            let now: i32 = recall(&self.item.counts);
+            show(format!(\"{{}}: {{now}}\", self.item.counts));
+        }}
+
+        {OWN_CODE}
+    }}
+}}
+"
+            ),
+            Self::Projectile => format!(
+                "// Something that is shot. Save an object with this script as a reusable object, and another script
+// can shoot it:
+// shoot(\"Projectile\", me, me.position(), me.forward());
+
+use maximus::*;
+
+// It already flies, and hurts what it hits. Write only what is different.
+projectile! {{
+    /// Flies until it hits something, and hurts that.
+    pub struct {name} {{}}
+}}
+
+impl Projectile for {name} {{
+    /// How this kind flies. Each object can be different in the Inspector.
+    fn flight() -> Flight {{
+        Flight::new().speed(30.0).damage(20.0)
+    }}
+
+    /// When it hits something, just before it is gone.
+    fn hit(&mut self, me: Object, hit: Hit) {{
+        let by = self.flight.shot_by().unwrap_or(me);
+        hit.object.hurt(self.flight.damage, by);
+
+        {OWN_CODE}
+    }}
+}}
+"
+            ),
+            Self::Door => format!(
+                "// How to play it:
+// 1. Choose the object that is the door, above. Game > Add > Door makes one.
+// 2. The scene needs someone to open it for: Game > Add Player.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+
+use maximus::*;
+
+// It already opens when the player comes, and shuts again. Write only what is different.
+door! {{
+    /// Opens when the player comes. It can need a key.
+    pub struct {name} {{}}
+}}
+
+impl Door for {name} {{
+    /// Where it goes when it opens. Each object can be different in the Inspector.
+    fn leaf() -> Leaf {{
+        // .needs(\"keys\") locks it until something that counts as keys was picked up.
+        Leaf::new().opens(vec3(0.0, 2.4, 0.0)).speed(3.0)
+    }}
+
+    /// When it starts to open.
+    fn opened(&mut self, me: Object) {{
+        {OWN_CODE}
+    }}
+}}
+"
+            ),
+            Self::Trigger => format!(
+                "// How to play it:
+// 1. Choose the box that is this place, above. Game > Add > Trigger makes one.
+// 2. The scene needs someone to go in: Game > Add Player.
+// 3. Press Play, above, or F5. Esc stops the game and puts everything back.
+
+use maximus::*;
+
+// It already looks who is inside. Write only what is different.
+trigger! {{
+    /// Something happens when the player goes in.
+    pub struct {name} {{
+        /// The text that is shown.
+        pub says: String = \"You are here.\".to_string(),
+        /// It leads to the next scene.
+        pub next_scene: bool = false,
+        /// The name of the scene that it leads to instead.
+        pub scene: String = String::new(),
+    }}
+}}
+
+impl Trigger for {name} {{
+    /// When the player goes in.
+    fn entered(&mut self, me: Object, who: Object) {{
+        show(&self.says);
+        if !self.scene.is_empty() {{
+            load_scene(&self.scene);
+        }} else if self.next_scene {{
+            next_scene();
+        }}
+
+        {OWN_CODE}
+    }}
+
+    /// When the player goes out again.
+    fn left(&mut self, me: Object, who: Object) {{
+        show(\"\");
+    }}
+}}
+"
+            ),
+            Self::Spawner => format!(
+                "// How to play it:
+// 1. Choose the object that shows the place, above. Game > Add > Spawner makes one.
+// 2. Press Play, above, or F5. Esc stops the game and puts everything back.
+
+use maximus::*;
+
+// It already brings new objects. Write only what is different.
+spawner! {{
+    /// New objects come from here.
+    pub struct {name} {{}}
+}}
+
+impl Spawner for {name} {{
+    /// What it brings, and how often. Each object can be different in the Inspector.
+    fn supply() -> Supply {{
+        Supply::new().brings(\"Enemy\").every(5.0).most(3)
+    }}
+
+    /// When it made a new one.
+    fn brought(&mut self, me: Object, new: Object) {{
+        {OWN_CODE}
     }}
 }}
 "
@@ -1088,7 +1356,13 @@ impl Document {
     /// The scene can play something that code does.
     pub fn has_running_scripts(&self) -> bool {
         self.objects.iter().any(|object| !object.scripts.is_empty())
-            || self.scripts.iter().any(|script| script.is_game())
+            || (self.scripts.iter()).any(|script| script.is_game() && self.runs_rules(script.id))
+    }
+
+    /// If these rules of the game run in this scene. They run in every one, unless someone switched
+    /// them off.
+    pub fn runs_rules(&self, script: u32) -> bool {
+        !self.rules_off.contains(&script)
     }
 
     /// Finds what a file can have wrong.
@@ -1104,7 +1378,10 @@ impl Document {
             }
         }
         let ids: Vec<_> = self.scripts.iter().map(|script| script.id).collect();
-        for object in &mut self.objects {
+        self.rules_off.retain(|id| ids.contains(id));
+        let reusables = self.reusables.iter_mut();
+        let reusables = reusables.map(|known| &mut Arc::make_mut(known).object);
+        for object in self.objects.iter_mut().chain(reusables) {
             object.scripts.retain(|given| ids.contains(&given.script));
             let mut values = object
                 .scripts
@@ -1148,14 +1425,20 @@ pub mod tests {
         for name in ["script", "object", "key", "value", "vec"] {
             document.add_script(name, None);
         }
-        for start in [Start::Enemy, Start::Game] {
-            document.add_script_from(start.name(), Err(start));
+        for start in Start::ALL {
+            let id = document.add_script_from(start.name(), Err(start));
+            assert!(document.script(id).unwrap().is_kind(start));
         }
         let built = built(&document.scripts);
-        let [.., enemy, game] = &built.described[..] else {
-            panic!("there are more");
+        let last = built.described.len() - Start::ALL.len();
+        let of = |start: Start| {
+            let place = Start::ALL.iter().position(|known| *known == start).unwrap();
+            built.described[last + place].as_ref().unwrap()
         };
-        let (enemy, game) = (enemy.as_ref().unwrap(), game.as_ref().unwrap());
+        for start in Start::KINDS {
+            assert!(of(start).settings.len() > 2, "{start:?}");
+        }
+        let (enemy, game) = (of(Start::Enemy), of(Start::Game));
         assert!(!enemy.is_game && game.is_game);
         // What its code says, and not what every body has.
         let health = enemy.settings.iter().find(|known| known.name == "health");

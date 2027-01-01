@@ -25,6 +25,8 @@ pub enum SceneAct {
     /// Asks first, because it can't be undone.
     AskDelete(usize),
     Delete(usize),
+    /// Gives a scene another place in the row, which is also the order of the levels of a game.
+    Move(usize, usize),
 }
 
 /// A scene that isn't open, and what it needs to go on where it was left.
@@ -63,13 +65,33 @@ impl Parked {
         }
     }
 
-    fn for_file(&self) -> Document {
+    /// Takes over what the scene that was open until now shares with this one. What was undone there
+    /// stays undone, so that is in the steps to undo here too.
+    fn take_shared(&mut self, from: &Document) {
+        let mut any = self.document.take_shared(from);
+        any |= self.saved.take_shared(from);
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            any |= step.take_shared(from);
+        }
+        if any {
+            // A step that only changed what is shared changes nothing now.
+            self.undo.dedup();
+            self.redo.dedup();
+            self.undo.pop_if(|step| *step == self.document);
+            self.redo.pop_if(|step| *step == self.document);
+            self.is_unsaved = self.document != self.saved;
+        }
+    }
+
+    /// As it goes into the file of the project, whose open scene is `from`.
+    fn for_file(&self, from: &Document) -> Document {
         let view = self.seen.map(|(camera, distance, _)| {
             let from = camera.position;
             let to = from + camera.forward() * distance;
             crate::document::View { from, to }
         });
         let mut file = self.document.clone();
+        file.take_shared(from);
         file.view = view;
         file
     }
@@ -122,19 +144,29 @@ impl SceneTabs {
         self.is_changed = true;
     }
 
-    /// Everything is in the file now.
-    pub fn was_saved(&mut self) {
+    /// Everything is in the file now, with what this open scene shares.
+    pub fn was_saved(&mut self, open: &Document) {
         self.is_changed = false;
         for other in &mut self.others {
+            other.take_shared(open);
             other.saved = other.document.clone();
             other.is_unsaved = false;
         }
     }
 
+    /// A scene that isn't open, with what it shares with the open one, and from where it is seen.
+    pub fn copy(&self, place: usize, open: &Document) -> Option<(Document, Option<Camera>)> {
+        let other = &self.others[self.other(place)?];
+        let mut document = other.document.clone();
+        document.take_shared(open);
+        Some((document, other.seen.map(|(camera, ..)| camera)))
+    }
+
     /// Puts the scenes that aren't open into the file of the one that is.
     pub fn write(&self, file: &mut Document) {
         file.place = self.place;
-        file.others = self.others.iter().map(Parked::for_file).collect();
+        let others = self.others.iter().map(|other| other.for_file(file));
+        file.others = others.collect();
     }
 }
 
@@ -206,11 +238,18 @@ impl Editor {
             SceneAct::Open(place) | SceneAct::AskName(place) | SceneAct::Delete(place) => {
                 place != self.scenes.place || matches!(act, SceneAct::Delete(_))
             }
-            SceneAct::Rename(..) | SceneAct::AskDelete(_) => false,
+            SceneAct::Rename(..) | SceneAct::AskDelete(_) | SceneAct::Move(..) => false,
         };
         if leaves && self.pictures.is_drawing() {
             self.fail("Pictures are being rendered. Wait for them, or cancel them first.".into());
             return;
+        }
+        if matches!(
+            act,
+            SceneAct::Add | SceneAct::Duplicate(_) | SceneAct::Delete(_) | SceneAct::Move(..)
+        ) {
+            // The places may not be the same after that.
+            self.stop();
         }
         match act {
             SceneAct::Add => {
@@ -248,7 +287,41 @@ impl Editor {
                 }
             }
             SceneAct::Delete(place) => self.delete_scene(place),
+            SceneAct::Move(from, to) => self.move_scene(from, to),
         }
+    }
+
+    fn move_scene(&mut self, from: usize, to: usize) {
+        let count = self.scenes.count();
+        if from >= count || to >= count || from == to {
+            return;
+        }
+        // Where the open one is then, and the others without it.
+        let open = self.scenes.place;
+        let mut order: Vec<usize> = (0..count).collect();
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        let mut others: Vec<_> = (self.scenes.others.drain(..)).map(Some).collect();
+        let index = |place: usize| place - usize::from(place > open);
+        let without = order.iter().filter(|place| **place != open);
+        let sorted = without.filter_map(|place| others[index(*place)].take());
+        self.scenes.others = sorted.collect();
+        let place = order.iter().position(|place| *place == open);
+        self.scenes.place = place.unwrap_or(open);
+        self.scenes.renaming = None;
+        self.scenes.is_changed = true;
+        self.scenes.reveal = true;
+    }
+
+    /// Plays the whole game, from the scene that is first in the row. Stop comes back to this one.
+    pub fn play_from_first(&mut self) {
+        self.stop();
+        let from = self.scenes.place;
+        if from != 0 {
+            self.open_scene(0);
+            self.played_from = Some(from);
+        }
+        self.start(false);
     }
 
     fn rename_scene(&mut self, place: usize, name: &str) {
@@ -281,7 +354,7 @@ impl Editor {
     }
 
     /// Returns false if there is no such scene.
-    fn open_scene(&mut self, place: usize) -> bool {
+    pub fn open_scene(&mut self, place: usize) -> bool {
         if place == self.scenes.place {
             self.show_viewport();
             return true;
@@ -290,13 +363,15 @@ impl Editor {
             return false;
         };
         // The camera goes back to where it was before, and what is half done becomes a step.
-        self.stop();
+        self.end_play();
+        self.played_from = None;
         self.stop_piloting();
         if self.drag.is_some() {
             self.end_drag(false);
         }
         self.keep_step();
-        let next = self.scenes.others.remove(index);
+        let mut next = self.scenes.others.remove(index);
+        next.take_shared(&self.document);
         let left = Parked {
             document: self.document.clone(),
             is_unsaved: self.document != self.saved,
@@ -367,6 +442,13 @@ impl Editor {
         self.scene_item(ui, "Rename Scene", "", editable, SceneAct::AskName(place));
         let duplicate = SceneAct::Duplicate(place);
         self.scene_item(ui, "Duplicate Scene", "", editable, duplicate);
+        let (left, right) = (place.saturating_sub(1), place + 1);
+        let can_go = editable && place > 0;
+        let back = SceneAct::Move(place, left);
+        self.scene_item(ui, "Move Scene Left", "", can_go, back);
+        let can_go = editable && right < self.scenes.count();
+        let on = SceneAct::Move(place, right);
+        self.scene_item(ui, "Move Scene Right", "", can_go, on);
         self.scene_item(ui, "Delete Scene…", "", several, SceneAct::AskDelete(place));
     }
 

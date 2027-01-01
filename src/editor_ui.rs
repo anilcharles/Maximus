@@ -333,6 +333,8 @@ impl Editor {
             self.new_folder_item(ui, "New Folder", folder, editable);
             self.object_folder_menu(ui, editable);
             menu_line(ui);
+            self.reuse_menu(ui, editable);
+            menu_line(ui);
             self.movement(ui);
         });
         menu(ui, "Material", |ui| self.material_menu(ui));
@@ -370,14 +372,17 @@ impl Editor {
                 true,
                 Command::PlayFullWindow,
             );
+            let several = self.example.is_none() && self.scenes.count() > 1;
+            let command = Command::PlayFromFirst;
+            self.item(ui, "Play From First Scene", "", several, command);
             self.item(ui, pause, "", playing, Command::Pause);
             self.item(ui, "Step One Frame", "", playing, Command::Step);
             self.item(ui, "Stop", "Esc", playing, Command::Stop);
             menu_line(ui);
             let command = Command::Code(CodeAct::AddPlayer);
             self.item(ui, "Add Player", "", editable, command);
-            let command = Command::Code(CodeAct::AddEnemy);
-            self.item(ui, "Add Enemy", "", editable, command);
+            self.kind_menu(ui, editable);
+            menu_line(ui);
             self.new_code_items(ui, editable);
             let command = Command::Code(CodeAct::Import);
             self.item(ui, "Import Code File…", "", editable, command);
@@ -1332,6 +1337,7 @@ impl Editor {
                 }
             });
         }
+        self.reuse_section(ui, index);
         self.character_section(ui, index, object);
         self.script_sections(ui, object);
         if object.shape == Shape::Terrain {
@@ -1906,7 +1912,7 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 7] = ASSET_FOLDERS;
+        const FOLDERS: [&str; 8] = ASSET_FOLDERS;
         // Its folder may be gone after undo.
         let own = match self.example {
             Some(_) => 0,
@@ -1952,12 +1958,13 @@ impl Editor {
             ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let document = &self.document;
-                let (materials, images, codes) = match self.example {
-                    Some(_) => (0, 0, 0),
+                let (materials, images, codes, reusables) = match self.example {
+                    Some(_) => (0, 0, 0, 0),
                     None => (
                         document.materials.len(),
                         document.images.len(),
                         document.scripts.len(),
+                        document.reusables.len(),
                     ),
                 };
                 let sky = self.far_object(Shape::Sky);
@@ -1965,8 +1972,10 @@ impl Editor {
                     sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
                 let skies = usize::from(file.is_some() && self.example.is_none());
                 let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
-                let all = shapes + materials + images + scenes + skies + codes;
-                let sizes = [all, shapes, materials, images, scenes, skies, codes];
+                let all = shapes + materials + images + scenes + skies + codes + reusables;
+                let sizes = [
+                    all, shapes, materials, images, scenes, skies, codes, reusables,
+                ];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
                     let row = Row {
                         icon: Some(icons::FOLDER),
@@ -1981,7 +1990,7 @@ impl Editor {
                         self.folder = index;
                     }
                     // Dropped here, it leaves its folder.
-                    if matches!(index, 0 | 2 | 3 | CODE_FOLDER) {
+                    if matches!(index, 0 | 2 | 3 | CODE_FOLDER | REUSABLE_FOLDER) {
                         self.drop_asset(&response, None, editable);
                     }
                     // The person's own folders come first, where a new one is seen at once.
@@ -2052,6 +2061,7 @@ impl Editor {
                             _ => "Click to add, or drag into the scene",
                         });
                     }
+                    self.reusable_tiles(ui, &found);
                     self.material_tiles(ui, &found);
                     self.code_tiles(ui, &found);
                     if matches!(self.folder, 0 | 5) {
@@ -2085,10 +2095,27 @@ impl Editor {
     }
 
     fn new_code_items(&mut self, ui: &mut Ui, editable: bool) {
-        for start in [Start::Script, Start::Enemy, Start::Game] {
+        for start in [Start::Script, Start::Game] {
             let command = Command::Code(CodeAct::New(Vec::new(), start));
             self.item(ui, start.label(), "", editable, command);
         }
+        if is_listing(ui) {
+            return self.new_kind_items(ui, editable);
+        }
+        sub_menu(ui, "New Code for a Kind", |ui| {
+            self.new_kind_items(ui, editable);
+        });
+    }
+
+    /// Objects that are ready to play, such as enemies and doors.
+    fn kind_menu(&mut self, ui: &mut Ui, editable: bool) {
+        // They are found by their name too.
+        if is_listing(ui) {
+            return self.kind_items(ui, editable);
+        }
+        sub_menu(ui, "Add Ready-Made Object", |ui| {
+            self.kind_items(ui, editable)
+        });
     }
 
     /// What a right click in the assets offers, where nothing has a menu of its own.
@@ -2261,7 +2288,7 @@ impl Editor {
 }
 
 /// The folders of the assets that are always there.
-pub const ASSET_FOLDERS: [&str; 7] = [
+pub const ASSET_FOLDERS: [&str; 8] = [
     "All",
     "Shapes",
     "Materials",
@@ -2269,9 +2296,11 @@ pub const ASSET_FOLDERS: [&str; 7] = [
     "Examples",
     "Skies",
     "Code",
+    "Reusable",
 ];
 /// Which of them has the code files.
 pub const CODE_FOLDER: usize = 6;
+pub const REUSABLE_FOLDER: usize = 7;
 
 pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()
@@ -2352,7 +2381,7 @@ fn known_picture(
     })
 }
 
-fn shape_picture(ui: &Ui, shape: Shape) -> Option<egui::TextureHandle> {
+pub fn shape_picture(ui: &Ui, shape: Shape) -> Option<egui::TextureHandle> {
     let name = format!("shape {}", shape.name());
     known_picture(ui, &name, || scenes::shape_picture(shape))
 }

@@ -77,6 +77,9 @@ pub struct ChangeMaterial {
     subsurface: Option<f32>,
     /// How the Displacement of its Material node moves the surface.
     displacement: Option<ChangeDisplacement>,
+    /// Every scene of the project has it, and not only this one. Those that reusable objects need are in
+    /// every scene anyway.
+    in_all_scenes: Option<bool>,
     /// For an instance: the material that it follows.
     parent: Option<String>,
     /// For an instance: values of parameters by their names: a number, a list of three, true or
@@ -491,6 +494,9 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
     if let Some(name) = &given.name {
         is_free(&editor.document, id, name)?;
         acts.push(Act::Rename(id, name.clone()));
+    }
+    if let Some(shared) = given.in_all_scenes {
+        acts.push(Act::Share(id, shared));
     }
     if acts.is_empty()
         && !blend

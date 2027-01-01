@@ -25,8 +25,10 @@ use crate::{
     procedural::{self, Generation},
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
+    reusable::Reusable,
     scene::{Character, Light, LightKeys, Material, Motion, Scene, around_ellipse},
     scripts::{AttachedScript, ScriptAsset},
+    shared::WITH_SHARED,
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
     terrain::{SharedTerrain, Terrain},
@@ -47,7 +49,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -299,6 +301,13 @@ pub struct Object {
     /// Which of `Document::object_folders` the hierarchy shows it in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The reusable object that it follows in everything that wasn't changed for it alone. See
+    /// reusable.rs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reusable: Option<u32>,
+    /// Only in files: what was changed for it alone. The rest is left out there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<String>,
 }
 
 /// For files from before there was wind. `Document::parse` puts what is usual in its place.
@@ -352,6 +361,8 @@ impl Default for Object {
             animator: None,
             scripts: Vec::new(),
             folder: None,
+            reusable: None,
+            own: Vec::new(),
         }
     }
 }
@@ -764,6 +775,12 @@ pub struct Document {
     /// The code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Arc<ScriptAsset>>,
+    /// The rules of the game that don't run in this scene.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules_off: Vec<u32>,
+    /// Objects that every scene of the project can have, as often as needed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reusables: Vec<Arc<Reusable>>,
     /// The folders that sort the hierarchy, and those of the materials, images and code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_folders: Vec<String>,
@@ -804,6 +821,8 @@ impl Default for Document {
             materials: Vec::new(),
             images: Vec::new(),
             scripts: Vec::new(),
+            rules_off: Vec::new(),
+            reusables: Vec::new(),
             object_folders: Vec::new(),
             asset_folders: Vec::new(),
         }
@@ -896,6 +915,8 @@ impl Document {
             materials: Vec::new(),
             images: Vec::new(),
             scripts: Vec::new(),
+            rules_off: Vec::new(),
+            reusables: Vec::new(),
             object_folders: Vec::new(),
             asset_folders: Vec::new(),
         }
@@ -925,7 +946,9 @@ impl Document {
 
     /// Goes through every file that the scene and the others with it name.
     fn change_files(&mut self, change: &impl Fn(&mut PathBuf)) {
-        for object in &mut self.objects {
+        let reusables = self.reusables.iter_mut();
+        let reusables = reusables.map(|known| &mut Arc::make_mut(known).object);
+        for object in self.objects.iter_mut().chain(reusables) {
             object.models_mut().into_iter().for_each(change);
             if let Some(file) = object.sky.as_mut().and_then(|sky| sky.file.as_mut()) {
                 change(file);
@@ -954,9 +977,15 @@ impl Document {
             let old: Old = serde_json::from_str(text).map_err(|error| error.to_string())?;
             document.add(old.world.objects().into());
         }
+        if document.version < WITH_SHARED {
+            document.join_code();
+        }
+        document.spread_shared();
+        document.lengthen();
         document.check()?;
         for other in &mut document.others {
             other.others.clear();
+            other.lengthen();
             let checked = other.check();
             checked.map_err(|error| format!("the scene {:?}: {error}", other.name))?;
         }
@@ -994,6 +1023,7 @@ impl Document {
         }
         self.check_clips()?;
         self.check_scripts()?;
+        self.check_reusables()?;
         self.check_materials()?;
         if had_small_nodes {
             for material in &mut self.materials {
@@ -1176,6 +1206,7 @@ impl Document {
         let folder = folder_of(path);
         let mut document = self.clone();
         document.engine = Some(env!("CARGO_PKG_VERSION").into());
+        document.gather_shared();
         document.change_files(&|file| {
             if let Ok(near) = file.strip_prefix(&folder) {
                 *file = near.to_string_lossy().replace('\\', "/").into();
@@ -1201,6 +1232,7 @@ impl Document {
                 let mut a = a.clone();
                 a.folder.clone_from(&b.folder);
                 a.scripts.clone_from(&b.scripts);
+                a.reusable = b.reusable;
                 a == *b
             }
         };
@@ -2193,11 +2225,12 @@ fn files_of<'a>(documents: &[&'a Document]) -> Files<'a> {
         let paths = paths.into_iter().map(PathBuf::as_path);
         paths.filter(|path| seen.insert(*path)).collect()
     };
-    let objects = documents().flat_map(|document| &document.objects);
+    // Scripts can bring every reusable object into the scene.
+    let objects = documents().flat_map(Document::all_objects);
     let mut models: Vec<_> = objects.flat_map(Object::models).collect();
     models.sort();
     let images = documents().flat_map(|document| &document.images);
-    let objects = documents().flat_map(|document| &document.objects);
+    let objects = documents().flat_map(Document::all_objects);
     let animations = objects.flat_map(Object::animation_files);
     Files {
         animations: once(animations.collect()),
@@ -2629,6 +2662,7 @@ mod tests {
                 name,
                 source,
                 folder: None,
+                shared: false,
             }));
         }
         document.objects[1].material = Some(4);
@@ -2668,6 +2702,10 @@ mod tests {
             object_folders: _,
             asset_folders: _,
             scripts: _,
+            // For change_code.
+            rules_off: _,
+            // For change_reusables.
+            reusables: _,
         } = Document::default();
     }
 }

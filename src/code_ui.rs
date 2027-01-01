@@ -815,11 +815,19 @@ impl Editor {
                     if !self.document.scripts.is_empty() {
                         menu_line(ui);
                     }
-                    for start in [Start::Script, Start::Enemy] {
-                        if menu_item(ui, start.label(), "", false, true) {
+                    let mut new = |ui: &mut Ui, name: &str, start: Start| {
+                        let before = ui.cursor();
+                        if menu_item(ui, name, "", false, true) {
                             self.code_act(CodeAct::New(self.selected.clone(), start));
                         }
-                    }
+                        crate::reusable_ui::explain(ui, before, start.about());
+                    };
+                    new(ui, Start::Script.label(), Start::Script);
+                    sub_menu(ui, "New Code for a Kind", |ui| {
+                        for kind in Start::KINDS {
+                            new(ui, &format!("New {} Code", kind.label()), kind);
+                        }
+                    });
                 });
             });
     }
@@ -857,11 +865,19 @@ impl Editor {
                 ui.label(soft(
                     "The whole game. It runs by itself, without an object.",
                 ));
+                property(ui, "This scene", false, |ui| {
+                    let mut runs = self.document.runs_rules(id);
+                    let hint = "These rules run in this scene. Each scene can have its own";
+                    check(ui, &mut runs, "").on_hover_text(hint);
+                    if runs != self.document.runs_rules(id) {
+                        self.document.set_rules(id, runs);
+                    }
+                });
             });
             return;
         }
         section(ui, "Used By", |ui| {
-            let objects = self.document.objects.iter();
+            let objects = self.document.all_objects();
             let uses = |object: &&Object| object.scripts.iter().any(|given| given.script == id);
             let users = objects.filter(uses).count();
             ui.label(soft(count(users, "object")));
@@ -997,7 +1013,7 @@ impl Editor {
     }
 
     /// What every tile with a file of the person does: it can be chosen and dragged.
-    fn tile_of(&mut self, ui: &Ui, response: &Response, asset: Asset) {
+    pub fn tile_of(&mut self, ui: &Ui, response: &Response, asset: Asset) {
         if self.materials.reveal == Some(asset) {
             self.materials.reveal = None;
             response.scroll_to_me(None);

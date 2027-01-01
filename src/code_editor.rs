@@ -2,19 +2,22 @@
 //!
 //! code_ui.rs draws all this, scripts.rs compiles the files and game.rs runs them.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use glam::{Quat, Vec3, vec3};
+use glam::{Vec3, vec3};
 
 use crate::{
     document::{Body, Document, Object, Shape},
     editor::{Below, Command, Editor, Level, Play, View},
+    figures::{HALF_FIGURE, figure, person},
     file_window::Purpose,
-    game::Game,
+    game::{Game, Memories, Stage},
     material_editor::Asset,
     physics::{self, Physics},
     scripts::{AttachedScript, Outcome, PLAYER, Problem, Start},
-    solid::{SMOOTH, SharedSolid, Solid},
 };
 
 pub const CODE_FILES: (&str, &[&str]) = ("Rust code", &["rs"]);
@@ -42,8 +45,8 @@ pub enum CodeAct {
     Attach(Vec<usize>, u32),
     /// Adds a figure that walks, with a camera that follows.
     AddPlayer,
-    /// Adds a figure that hunts the player.
-    AddEnemy,
+    /// Adds an object of this kind, such as an enemy or a door.
+    Add(Start),
     /// Makes this object what the keys move, with the same code.
     MakePlayer(usize),
     /// Downloads what Rust needs for code files.
@@ -87,41 +90,71 @@ impl Document {
         for &index in objects {
             let object = self.objects.get_mut(index).ok_or("No such object.")?;
             if !object.scripts.iter().any(|given| given.script == script) {
-                object.scripts.push(AttachedScript {
-                    script,
-                    values: Default::default(),
-                });
+                object.scripts.push(AttachedScript::new(script));
             }
         }
         Ok(())
     }
 
-    /// Deletes a code file, and takes its script from all objects.
+    /// Deletes a code file, and takes its script from all objects, also from the reusable ones.
     pub fn delete_script(&mut self, id: u32) {
         self.scripts.retain(|script| script.id != id);
+        self.rules_off.retain(|known| *known != id);
         for object in &mut self.objects {
             object.scripts.retain(|given| given.script != id);
+        }
+        for known in &mut self.reusables {
+            if known.object.scripts.iter().any(|given| given.script == id) {
+                let object = &mut Arc::make_mut(known).object;
+                object.scripts.retain(|given| given.script != id);
+            }
+        }
+    }
+
+    /// Lets rules of the game run in this scene, or not.
+    pub fn set_rules(&mut self, id: u32, run: bool) {
+        self.rules_off.retain(|known| *known != id);
+        if !run {
+            self.rules_off.push(id);
+            self.rules_off.sort_unstable();
         }
     }
 
     /// The ready-made player and its code, which is added only once. Its feet are at `floor`.
     /// Returns its place in the list.
     pub fn add_player(&mut self, floor: Vec3) -> Result<usize, String> {
-        let index = self.add_figure("Player", [0.12, 0.3, 0.52], floor);
+        self.add(vec![person("Player", [0.12, 0.3, 0.52], floor)]);
+        let index = self.objects.len() - 1;
         self.make_player(index)?;
         Ok(index)
     }
 
-    /// An enemy that hunts the player. It gets the first code file with an enemy, or a new one.
-    pub fn add_enemy(&mut self, floor: Vec3) -> Result<usize, String> {
+    /// An object of a kind, which is ready to play. It gets the first code file with that kind, or a new
+    /// one. Returns its place in the list, or nothing for what is no object of the scene: something to
+    /// shoot is only brought in by scripts, so it becomes a reusable object.
+    pub fn add_kind(&mut self, kind: Start, floor: Vec3) -> Result<Option<usize>, String> {
         self.renew_player();
-        let known = self.scripts.iter().find(|script| script.is_enemy());
+        let known = self.scripts.iter().find(|script| script.is_kind(kind));
         let known = known.map(|script| script.id);
-        let start = Start::Enemy;
-        let script = known.unwrap_or_else(|| self.add_script_from(start.name(), Err(start)));
-        let index = self.add_figure("Enemy", [0.5, 0.1, 0.07], floor);
-        self.attach(&[index], script)?;
-        Ok(index)
+        let script = known.unwrap_or_else(|| self.add_script_from(kind.name(), Err(kind)));
+        let mut object = figure(kind, floor);
+        object.scripts.push(AttachedScript::new(script));
+        if kind == Start::Projectile {
+            self.add_reusable(&object.name.clone(), &object, None);
+            return Ok(None);
+        }
+        // It would bring nothing.
+        let brings = figure(Start::Enemy, Vec3::ZERO).name;
+        if kind == Start::Spawner
+            && self.reusable_called(&brings).is_none()
+            && !self.objects.iter().any(|object| object.name == brings)
+        {
+            let enemy = self.add_kind(Start::Enemy, Vec3::ZERO)?;
+            self.save_reusable(enemy.expect("an enemy is an object"))?;
+            self.objects.pop();
+        }
+        self.add(vec![object]);
+        Ok(Some(self.objects.len() - 1))
     }
 
     /// The ready-made player of older scenes can't be hurt. If nobody changed it, it gets today's
@@ -129,22 +162,9 @@ impl Document {
     fn renew_player(&mut self) {
         for script in &mut self.scripts {
             if script.code == OLD_PLAYER {
-                std::sync::Arc::make_mut(script).code = PLAYER.into();
+                Arc::make_mut(script).code = PLAYER.into();
             }
         }
-    }
-
-    fn add_figure(&mut self, name: &str, color: [f32; 3], floor: Vec3) -> usize {
-        let mut figure = Object::new(Shape::Cube);
-        figure.name = name.into();
-        figure.mesh = Some(SharedSolid::new(walker()));
-        figure.body = Body::Moving;
-        figure.mass = 70.0;
-        figure.color = color;
-        figure.roughness = 0.5;
-        figure.position = floor + Vec3::Y * HALF_FIGURE;
-        self.add(vec![figure]);
-        self.objects.len() - 1
     }
 
     /// Lets the keys move an object, such as a character from a file.
@@ -177,60 +197,6 @@ impl Document {
 
 /// The ready-made player before it had health.
 const OLD_PLAYER: &str = include_str!("player_script_old.rs");
-
-const HALF_FIGURE: f32 = 0.9;
-
-/// A simple figure, as high as a person. Its visor shows which way it looks.
-fn walker() -> Solid {
-    const SIDES: u32 = 24;
-    const RINGS: u32 = 6;
-    const RADIUS: f32 = 0.32;
-    let mut points = Vec::new();
-    let mut faces = Vec::new();
-    // From the bottom to the top, both ends as half a ball.
-    for ring in 0..=2 * RINGS + 1 {
-        let is_top = ring > RINGS;
-        let step = if is_top { ring - 1 } else { ring };
-        let up = (step as f32 / RINGS as f32 - 1.0) * std::f32::consts::FRAC_PI_2;
-        let middle = (HALF_FIGURE - RADIUS) * if is_top { 1.0 } else { -1.0 };
-        for side in 0..SIDES {
-            let around = side as f32 / SIDES as f32 * std::f32::consts::TAU;
-            let out = Quat::from_rotation_y(around) * Vec3::Z * up.cos().max(0.02);
-            points.push((out + Vec3::Y * up.sin()) * RADIUS + Vec3::Y * middle);
-        }
-    }
-    let rings = 2 * RINGS + 2;
-    for ring in 0..rings - 1 {
-        for side in 0..SIDES {
-            let next = (side + 1) % SIDES;
-            let [a, b] = [side, next].map(|side| ring * SIDES + side);
-            faces.push(vec![a, b, b + SIDES, a + SIDES]);
-        }
-    }
-    faces.push((0..SIDES).rev().collect());
-    faces.push((0..SIDES).map(|side| (rings - 1) * SIDES + side).collect());
-    // The visor, which reaches a little into the head.
-    let first = points.len() as u32;
-    for z in [-0.4, -0.15] {
-        for (x, y) in [(-0.2, 0.5), (0.2, 0.5), (0.2, 0.68), (-0.2, 0.68)] {
-            points.push(vec3(x, y, z));
-        }
-    }
-    let sides = [
-        [3, 2, 1, 0],
-        [4, 5, 6, 7],
-        [0, 1, 5, 4],
-        [1, 2, 6, 5],
-        [2, 3, 7, 6],
-        [3, 0, 4, 7],
-    ];
-    faces.extend(sides.map(|side| side.map(|point| first + point).to_vec()));
-    Solid {
-        points,
-        faces,
-        smooth: SMOOTH,
-    }
-}
 
 impl Editor {
     pub fn code_act(&mut self, act: CodeAct) {
@@ -300,17 +266,40 @@ impl Editor {
                 }
             }
             CodeAct::Attach(objects, id) => self.document.attach(&objects, id)?,
-            CodeAct::AddPlayer | CodeAct::AddEnemy => {
-                let mut player = Object::new(Shape::Cube);
-                player.scale = vec3(0.7, 2.0 * HALF_FIGURE, 0.7);
-                let place = self.free_place(&player, None);
-                let floor = place - Vec3::Y * HALF_FIGURE;
-                let index = match act {
-                    CodeAct::AddPlayer => self.document.add_player(floor)?,
-                    _ => self.document.add_enemy(floor)?,
+            CodeAct::AddPlayer | CodeAct::Add(_) => {
+                let usual = match act {
+                    CodeAct::Add(kind) => figure(kind, Vec3::ZERO),
+                    _ => person("", [0.0; 3], Vec3::ZERO),
                 };
-                self.show_viewport();
-                self.run_now(Command::Select(Some(index)));
+                // Some are above the floor.
+                let mut around = usual.clone();
+                around.mesh = None;
+                around.shape = Shape::Cube;
+                around.scale = match usual.mesh.is_some() && usual.body == Body::Moving {
+                    true => vec3(0.7, 2.0 * HALF_FIGURE, 0.7),
+                    false => {
+                        usual.scale
+                            * if usual.shape == Shape::Torus {
+                                2.5
+                            } else {
+                                1.0
+                            }
+                    }
+                };
+                let place = self.free_place(&around, None);
+                let floor = place.with_y(place.y - around.scale.y * 0.5);
+                let index = match act {
+                    CodeAct::Add(kind) => self.document.add_kind(kind, floor)?,
+                    _ => Some(self.document.add_player(floor)?),
+                };
+                match (index, self.document.reusables.last()) {
+                    (Some(index), _) => {
+                        self.show_viewport();
+                        self.run_now(Command::Select(Some(index)));
+                    }
+                    (None, Some(new)) => self.show_reusable(new.id),
+                    (None, None) => {}
+                }
             }
             CodeAct::MakePlayer(index) => {
                 let object = self.document.objects.get_mut(index);
@@ -362,7 +351,11 @@ impl Editor {
 
     /// Gives the scripts that the scene needs to play, if it has any. An error means that it can't
     /// play now: it waits for the compiler, or the person was told what is wrong.
-    pub fn prepare_game(&mut self, full_window: bool) -> Result<Option<Game>, ()> {
+    pub fn prepare_game(
+        &mut self,
+        full_window: bool,
+        memories: Memories,
+    ) -> Result<Option<Game>, ()> {
         let has_waited = self.waits_to_play.take().is_some();
         if self.example.is_some() {
             return Ok(None);
@@ -408,9 +401,13 @@ impl Editor {
                 self.waits_to_play = Some(full_window);
                 return Err(());
             }
-            Some(Outcome::Ready(built)) => {
-                Game::new(&self.document, &self.library, built, self.camera)
-            }
+            Some(Outcome::Ready(built)) => Game::new(
+                &self.document,
+                &self.library,
+                built,
+                self.camera,
+                self.stage(memories),
+            ),
             Some(outcome) => Err(outcome.error(scripts).unwrap_or_default()),
         };
         game.map(Some).map_err(|error| {
@@ -464,6 +461,7 @@ impl Editor {
             self.view = View::Perspective;
         }
         let (restarts, error) = (game.restarts(), game.take_error());
+        let goes_to = game.goes_to();
         for (level, text) in game.take_said() {
             self.say(level, text);
         }
@@ -472,8 +470,42 @@ impl Editor {
             self.let_go_of_mouse();
             self.full_window = false;
             self.fail(format!("The game stopped.\n{error}"));
+        } else if let Some((place, memories)) = goes_to {
+            self.play_on(place, memories);
         } else if restarts {
             self.restart_game();
+        }
+    }
+
+    /// The scene that is open, for a game that starts with these memories.
+    pub fn stage(&self, memories: Memories) -> Stage {
+        let scenes = (0..self.scenes.count()).filter_map(|place| self.scene_name(place));
+        Stage {
+            scenes: scenes.map(String::from).collect(),
+            place: self.scenes.place(),
+            memories,
+        }
+    }
+
+    /// The game goes on in another scene, as if nothing was loaded in between. Stop goes back to the scene
+    /// where it was started.
+    fn play_on(&mut self, place: usize, memories: Memories) {
+        let first = self.played_from.unwrap_or(self.scenes.place());
+        let held = self.game.as_mut();
+        let held = held.map(|game| std::mem::take(&mut game.input.held));
+        let (full_window, grabbed) = (self.full_window, self.grabbed);
+        self.end_play();
+        self.open_scene(place);
+        self.played_from = Some(first).filter(|first| *first != self.scenes.place());
+        self.start_with(full_window, memories);
+        if self.play == Play::Stopped {
+            // The code stops it, which was said already.
+            self.go_back_to_first();
+            return;
+        }
+        self.grabbed = grabbed && self.game.is_some();
+        if let (Some(game), Some(held)) = (&mut self.game, held) {
+            game.input.held = held;
         }
     }
 
@@ -482,13 +514,16 @@ impl Editor {
         let Some(Outcome::Ready(built)) = self.builds.outcome(&self.document.scripts) else {
             return;
         };
-        match Game::new(&self.document, &self.library, built, camera) {
+        // What was remembered since this scene started is forgotten.
+        let stage = self.game.as_ref().map(|game| game.stage().clone());
+        let stage = stage.unwrap_or_default();
+        match Game::new(&self.document, &self.library, built, camera, stage) {
             Ok(mut game) => {
                 if let Some(old) = &mut self.game {
                     // What is held stays held.
                     game.input.held = std::mem::take(&mut old.input.held);
                 }
-                self.physics = Physics::new(&self.document, &self.library);
+                self.physics = Physics::new(game.document(), &self.library);
                 self.game = Some(game);
                 self.time = 0.0;
                 self.changed = true;

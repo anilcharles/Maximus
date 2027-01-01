@@ -32,6 +32,8 @@ const MOST_OBJECTS: usize = if cfg!(test) { 500 } else { 20_000 };
 /// Lines in the console for each step, and letters in each.
 const MOST_LINES: usize = 20;
 const MOST_LETTERS: usize = 2000;
+/// Everything that scripts remember, in letters. Far more than any game needs.
+const MOST_REMEMBERED: usize = 1 << 20;
 /// How close the camera is to a wall at least.
 const WALL: f32 = 0.2;
 /// `NOTHING` in script_api.rs.
@@ -99,6 +101,20 @@ struct Following {
     object: usize,
     distance: f32,
     height: f32,
+}
+
+/// What scripts remember from scene to scene, by its name.
+pub type Memories = BTreeMap<String, String>;
+
+/// Which scene of the project is played.
+#[derive(Clone, Default, Debug)]
+pub struct Stage {
+    /// The names of all scenes, in the order of their tabs.
+    pub scenes: Vec<String>,
+    /// Where this one is among them.
+    pub place: usize,
+    /// What the scenes before it remembered.
+    pub memories: Memories,
 }
 
 /// An object, if it stays apart from others, and where it is.
@@ -179,6 +195,13 @@ struct Host {
     time: f32,
     seed: u64,
     restarts: bool,
+    stage: Stage,
+    /// What is remembered now. `stage` has what it was when the scene started.
+    memories: Memories,
+    /// The scene that the game goes on in.
+    goes_to: Option<usize>,
+    /// The objects from here on, and before the copies, are only there to be copied.
+    models: std::ops::Range<usize>,
     has_warned: bool,
     /// What was said about animations, which is only said once.
     complained: HashSet<String>,
@@ -227,6 +250,10 @@ impl Module {
             time: 0.0,
             seed: 0x9E37_79B9_7F4A_7C15,
             restarts: false,
+            stage: Stage::default(),
+            memories: Memories::new(),
+            goes_to: None,
+            models: 0..0,
             has_warned: false,
             complained: HashSet::new(),
             runs: 0,
@@ -316,15 +343,22 @@ pub struct Game {
 }
 
 impl Game {
-    /// Nothing starts yet, so that an error can still be shown before anything is seen.
+    /// Nothing starts yet, so that an error can still be shown before anything is seen. The scene that is
+    /// played has more objects than `document`: see `Document::for_game`. Physics needs that one.
     pub fn new(
         document: &Document,
         library: &Library,
         built: &Built,
         camera: Camera,
+        stage: Stage,
     ) -> Result<Self, String> {
+        let (document, first) = &document.for_game();
         let mut running = built.module.start(document.clone(), camera)?;
-        running.store.data_mut().characters = Characters::new(document, library);
+        let host = running.store.data_mut();
+        host.characters = Characters::new(document, library);
+        host.models = *first..document.objects.len();
+        host.memories = stage.memories.clone();
+        host.stage = stage;
         for (index, object) in document.objects.iter().enumerate() {
             for given in &object.scripts {
                 let place = built.place(given.script);
@@ -356,7 +390,11 @@ impl Game {
         }
         // After all objects, so that the rules find everything.
         for (place, about) in built.described.iter().enumerate() {
-            if about.as_ref().is_some_and(|about| about.is_game) {
+            let runs = document
+                .scripts
+                .get(place)
+                .is_some_and(|script| document.runs_rules(script.id));
+            if runs && about.as_ref().is_some_and(|about| about.is_game) {
                 running.write("")?;
                 running.call::<(u32, u32), ()>("maximus_add", (NOTHING, place as u32))?;
             }
@@ -386,9 +424,20 @@ impl Game {
         &self.host().characters
     }
 
-    /// Something went wrong, or a script wants to start again. Then no more steps follow.
+    /// Something went wrong, or a script wants to start again or to go to another scene. Then no more
+    /// steps follow.
     pub fn has_ended(&self) -> bool {
-        self.error.is_some() || self.host().restarts
+        self.error.is_some() || self.host().restarts || self.host().goes_to.is_some()
+    }
+
+    /// The place of the scene that a script wants to go to, and what is remembered there.
+    pub fn goes_to(&self) -> Option<(usize, Memories)> {
+        Some((self.host().goes_to?, self.host().memories.clone()))
+    }
+
+    /// Which scene it is, with what was remembered when it started.
+    pub fn stage(&self) -> &Stage {
+        &self.host().stage
     }
 
     pub fn restarts(&self) -> bool {
@@ -579,6 +628,40 @@ impl Host {
             self.nearby = found.into_iter().map(|(_, index)| index).collect();
         }
         self.nearby.len() as u32
+    }
+
+    /// Goes on in another scene after this step.
+    fn go_on(&mut self, name: &str, next: bool) {
+        let scenes = &self.stage.scenes;
+        let place = match next {
+            true => Some((self.stage.place + 1) % scenes.len().max(1)),
+            false => scenes.iter().position(|scene| scene == name),
+        };
+        if place.is_some() {
+            self.goes_to = place;
+            return;
+        }
+        let text = format!(
+            "There is no scene called {name}. There is: {}.",
+            scenes.join(", ")
+        );
+        if self.complained.insert(text.clone()) {
+            self.say(Level::Warning, &text);
+        }
+    }
+
+    fn remember(&mut self, name: String, value: String) -> Result<(), wasmi::Error> {
+        self.memories.insert(name, value);
+        let letters = self
+            .memories
+            .iter()
+            .map(|(name, value)| name.len() + value.len());
+        if letters.sum::<usize>() > MOST_REMEMBERED {
+            let text = "Scripts remember too much.";
+            self.say(Level::Error, text);
+            return Err(wasmi::Error::new(text));
+        }
+        Ok(())
     }
 
     /// An object that is still in the game.
@@ -864,6 +947,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         u32::from(found.is_some_and(|index| match what {
             0 => true,
             1 => host.document.objects[index].hidden,
+            3 => host.models.contains(&index),
             _ => host.characters.has_ended(index, host.time),
         }))
     })?;
@@ -967,14 +1051,18 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(
         M,
         "find",
-        |mut caller: Of, place: u32, length: u32, from: u32| {
+        |mut caller: Of, place: u32, length: u32, from: u32, what: u32| {
             let name = read_text(&mut caller, place, length)?;
             let host = caller.data();
-            let objects = host.document.objects.iter().enumerate();
-            let mut objects = objects.skip(from as usize);
-            let found = objects
-                .find(|(index, object)| object.name == name && !host.removed.contains(index));
-            Ok(found.map_or(NOTHING, |(index, _)| index as u32))
+            let objects = &host.document.objects;
+            let is_it = |index: &usize| objects[*index].name == name;
+            let found = match what {
+                0 => (from as usize..objects.len()).find(|index| {
+                    !host.models.contains(index) && is_it(index) && !host.removed.contains(index)
+                }),
+                _ => host.models.clone().find(is_it),
+            };
+            Ok(found.map_or(NOTHING, |index| index as u32))
         },
     )?;
     linker.func_wrap(
@@ -1135,6 +1223,46 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(M, "restart", |mut caller: Of| {
         caller.data_mut().restarts = true;
     })?;
+    linker.func_wrap(
+        M,
+        "go_on",
+        |mut caller: Of, name: u32, length: u32, what: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            caller.data_mut().go_on(&name, what != 0);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "remember",
+        |mut caller: Of, name: u32, length: u32, value: u32, value_length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let value = read_text(&mut caller, value, value_length)?;
+            caller.data_mut().remember(name, value)
+        },
+    )?;
+    // The name of the scene, or what is remembered under a name. Returns how long that is, even if
+    // there is no room for it, or `NOTHING`.
+    linker.func_wrap(
+        M,
+        "text",
+        |mut caller: Of, what: u32, name: u32, length: u32, out: u32, most: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let (memory, host) = memory(&mut caller)?;
+            let text = match what {
+                0 => host.stage.scenes.get(host.stage.place),
+                _ => host.memories.get(&name),
+            };
+            let Some(text) = text else {
+                return Ok(NOTHING);
+            };
+            if text.len() <= most as usize {
+                let room = memory.get_mut(out as usize..out as usize + text.len());
+                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+            }
+            Ok(text.len() as u32)
+        },
+    )?;
     Ok(linker)
 }
 
@@ -1169,11 +1297,16 @@ mod tests {
         }
 
         fn with(document: Document, library: &Library) -> Self {
+            Self::on(document, library, Stage::default())
+        }
+
+        fn on(document: Document, library: &Library, stage: Stage) -> Self {
             let built = built(&document.scripts);
             let camera = Camera::new(vec3(0.0, 2.0, 8.0), Vec3::ZERO);
+            let game = Game::new(&document, library, &built, camera, stage).unwrap();
             Self {
-                game: Some(Game::new(&document, library, &built, camera).unwrap()),
-                physics: Physics::new(&document, library),
+                physics: Physics::new(game.document(), library),
+                game: Some(game),
                 document,
             }
         }

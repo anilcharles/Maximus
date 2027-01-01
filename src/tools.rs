@@ -30,6 +30,9 @@ use crate::{
     pictures::{Output, WIDTHS},
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
     renderer::Frame,
+    reusable_tools::{
+        ChangeReusables, change_reusables, reusable_asset, shown_reusables, shown_source,
+    },
     scene::Scene,
     scene_tabs::SceneAct,
     scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
@@ -76,11 +79,17 @@ playing, so take a picture to see where things fell.
 Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
 it plays, or add more from other files, with change_characters. Scripts can play, blend and mix them.
 
-Code: Rust files in the scene hold scripts, which make objects react to keys, to the mouse and to \
+Code: Rust files in the project hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
 change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
-figure that can be walked around, with its code, or an enemy that hunts it. Rules of the game, such as \
+figure that can be walked around, with its code, or something else that is ready to play: an enemy, a \
+character, something to pick up, a door, a trigger, a spawner or a projectile. Each is a kind with its code \
+ready in what_scripts_can_use, so write only what is different. Rules of the game, such as \
 points and waves of enemies, are a file with game! in it. They run by themselves and go on no object.
+
+Large games: make what comes more than once a reusable object with change_reusables, and place that. A \
+change to it then reaches all of them, in every scene. Make a scene for each level with change_scenes, and \
+a trigger that calls next_scene. remember, recall and count keep numbers from scene to scene.
 
 An object with the shape generator is Procedural Generation: a box in which rules place many things on \
 the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
@@ -332,9 +341,20 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeFolders,
         change_folders,
-        "Sorts the hierarchy, or the materials, images and code files, into folders: adds, renames and deletes \
+        "Sorts the hierarchy, or the materials, images, code files and reusable objects, into folders: adds, renames and deletes \
          folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
          is in it."
+    ),
+    tool!(
+        "change_reusables",
+        "Change reusable objects",
+        Changes,
+        ChangeReusables,
+        change_reusables,
+        "A reusable object is made once and used many times, in every scene of the project, as prefabs in \
+         Unity. What is changed about one of them stays only there, until update gives it to all. Variants \
+         follow another one in what they don't change. Scripts make more of them with spawn. This saves, \
+         places, updates, resets, unlinks, renames and deletes them. get_scene lists them."
     ),
     tool!(
         "duplicate_objects",
@@ -517,7 +537,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         GetCode,
         get_code,
-        "Gives the Rust code files of the scene: the settings of each script, the objects that have \
+        "Gives the Rust code files of the project: the settings of each script, the objects that have \
          it, whether everything compiles, and the code of the files that are named. \
          what_scripts_can_use gives all that code can call."
     ),
@@ -541,13 +561,14 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "add_player",
-        "Add a player or an enemy",
+        "Add a player, an enemy or a door",
         Changes,
         AddPlayer,
         add_player,
         "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
          camera that follows it, or makes an imported character that player. Its code is a file of the \
-         scene, player.rs, that can be changed. With enemy, adds a figure that sees, chases and attacks the player instead."
+         project, player.rs, that can be changed. With a kind, adds something else that is ready to play: \
+         an enemy, a character, something to pick up, a door, a trigger, a spawner or a projectile."
     ),
     tool!(
         "try_game",
@@ -556,7 +577,7 @@ const TOOLS: &[Tool] = &[
         TryGame,
         try_game,
         "Plays the scene from its start without showing it, with keys that are pressed at certain \
-         times. Gives what scripts wrote to the console, what went wrong, and where objects are \
+         times. If a script goes on to another scene, so does this. Gives what scripts wrote to the console, what went wrong, and where objects are \
          at the end. take_picture takes the same keys."
     ),
     tool!(
@@ -565,7 +586,8 @@ const TOOLS: &[Tool] = &[
         Changes,
         PlayScene,
         play,
-        "Plays, pauses, steps or stops the scene in the editor. While it plays, objects move and \
+        "Plays, pauses, steps or stops the scene in the editor, or plays the whole game from its first \
+         scene. While it plays, objects move and \
          fall, and can't be changed. Stopping puts everything back."
     ),
     tool!(
@@ -623,12 +645,15 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "change_scenes",
-        "Add, open, rename or delete scenes",
+        "Add, open, rename, move or delete scenes",
         Replaces,
         ChangeScenes,
         change_scenes,
-        "A project has one or more scenes, each with its own objects, materials and code, and a tab for each. \
-         This opens another one, or adds, duplicates, renames or deletes one. A new or duplicated scene is \
+        "A project has one or more scenes, each with its own objects, and a tab for each. They are \
+         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code and \
+         reusable objects belong to all scenes, and so do the materials that those need or that \
+         change_material shares. Other materials belong to one scene. \
+         This opens another one, or adds, duplicates, moves, renames or deletes one. A new or duplicated scene is \
          opened. The other tools work on the open scene. Deleting a scene can't be undone, so ask the \
          person first. get_scene lists the scenes."
     ),
@@ -1630,7 +1655,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials, images and code files such as door.rs.
+    /// For move: names of objects, or of materials, images, reusable objects and code files such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }
@@ -1836,6 +1861,8 @@ struct PlayScene {
 enum PlayAction {
     /// Starts, or goes on after a pause. Ends a static picture.
     Play,
+    /// Starts the whole game, from the first scene. Stop comes back to the scene that is open now.
+    PlayFromFirst,
     Pause,
     /// Goes on by a sixtieth of a second, then pauses.
     Step,
@@ -1939,12 +1966,16 @@ enum SceneChange {
     Duplicate,
     Rename,
     Delete,
+    /// Gives it another place in the row, which is the order that next_scene in scripts follows.
+    Move,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ChangeScenes {
     action: SceneChange,
+    /// For move: where it goes. 1 is the first.
+    place: Option<usize>,
     /// The scene, for everything except add. Without it, the open one.
     scene: Option<String>,
     /// For rename, and if you like for add and duplicate. A name that is taken gets a number.
@@ -2183,6 +2214,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         answer["clips"] = clips.collect();
         [answer["materials"], answer["images"]] = overview(&editor.document);
         answer["folders"] = folders_of(&editor.document);
+        answer["reusable_objects"] = shown_reusables(&editor.document);
         let selected = editor.selected_objects().take(PAGE);
         answer["selected"] = selected.map(|object| object.name.clone()).collect();
         answer["selected_count"] = editor.selected.len().into();
@@ -2213,7 +2245,10 @@ fn folders_of(document: &Document) -> Value {
         let code = (document.scripts.iter())
             .filter(|known| known.folder.as_ref() == Some(folder))
             .map(|known| known.file());
-        let named = materials.chain(images).map(String::from);
+        let reusables = (document.reusables.iter())
+            .filter(|known| known.folder.as_ref() == Some(folder))
+            .map(|known| known.name.as_str());
+        let named = materials.chain(images).chain(reusables).map(String::from);
         let inside: Vec<_> = named.chain(code).take(PAGE).collect();
         (folder.clone(), json!(inside))
     });
@@ -2255,7 +2290,10 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
                             let mut images = document.images.iter();
                             let image = images.find(|image| image.name == *name);
                             let image = image.map(|image| Asset::Image(image.id));
-                            image.or_else(|| code_asset(&document, name)).ok_or(error)
+                            image
+                                .or_else(|| code_asset(&document, name))
+                                .or_else(|| reusable_asset(&document, name))
+                                .ok_or(error)
                         })?;
                         FolderAct::MoveAsset(asset, folder.clone())
                     }
@@ -2284,6 +2322,7 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         }
         value["keys"] = keys_of(editor, object);
         value["scripts"] = shown_scripts(editor, place);
+        value["reusable"] = shown_source(&editor.document, object).unwrap_or(Value::Null);
         let material = object.material;
         value["material"] = material.map_or(Value::Null, |id| material_name(&editor.document, id));
         if let Some(value) = value.as_object_mut() {
@@ -2440,8 +2479,9 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
                         return Err(format!("The game stopped.\n{error}"));
                     }
                     let physics = ahead.physics.as_ref();
-                    let library = &editor.library;
+                    let library = ahead.library(editor);
                     let played = ahead.document(editor);
+                    let time = ahead.time;
                     let characters = ahead.game.as_ref().map(Game::characters);
                     let mut scene = library.scene_in_play(played, Moves::Game, physics, characters);
                     if let Some(physics) = physics {
@@ -3157,10 +3197,11 @@ fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String
 fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     needs_scene(editor)?;
     needs_no_rendering(editor)?;
-    if matches!(given.action, PlayAction::Play)
-        && editor.play == Play::Stopped
-        && editor.document.has_running_scripts()
-    {
+    let starts = matches!(given.action, PlayAction::Play | PlayAction::PlayFromFirst);
+    if matches!(given.action, PlayAction::PlayFromFirst) {
+        needs_list(editor)?;
+    }
+    if starts && editor.play == Play::Stopped && !editor.document.scripts.is_empty() {
         let build = editor.builds.wait(&editor.document.scripts);
         if let Some(error) = build.error(&editor.document.scripts) {
             return Err(error);
@@ -3168,6 +3209,7 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     }
     let (command, what) = match given.action {
         PlayAction::Play => (Command::Play, "Playing"),
+        PlayAction::PlayFromFirst => (Command::PlayFromFirst, "Playing from the first scene"),
         PlayAction::Stop => (Command::Stop, "Stopped"),
         _ if editor.play == Play::Stopped => return Err("The scene isn't playing.".into()),
         PlayAction::Step => (Command::Step, "Went on by one frame"),
@@ -3183,7 +3225,7 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     } else {
         editor.run_for_tool(command);
     }
-    if matches!(given.action, PlayAction::Play) && editor.play == Play::Stopped {
+    if starts && editor.play == Play::Stopped {
         let why = editor.alert.take();
         return Err(why.unwrap_or_else(|| "The scene can't play now.".into()));
     }
@@ -3442,6 +3484,14 @@ fn change_scenes(editor: &mut Editor, given: ChangeScenes) -> Result<Outcome, St
             return Err("This is the only scene, and a project needs one.".into());
         }
         SceneChange::Delete => SceneAct::Delete(place),
+        SceneChange::Move => {
+            let to = given.place.ok_or("This needs a place.")?;
+            if !(1..=editor.scenes.count()).contains(&to) {
+                let count = editor.scenes.count();
+                return Err(format!("The place should be from 1 to {count}."));
+            }
+            SceneAct::Move(place, to - 1)
+        }
     };
     editor.run_for_tool(Command::Scene(act));
     if let Some(name) = new
@@ -3564,12 +3614,13 @@ pub mod tests {
         Command::Code(CodeAct::New(..) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
         Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
         Command::Code(CodeAct::Attach(..)) => "change_scripts",
-        Command::Code(CodeAct::AddPlayer | CodeAct::AddEnemy) => "add_player",
+        Command::Code(CodeAct::AddPlayer | CodeAct::Add(_)) => "add_player",
         Command::Code(CodeAct::MakePlayer(_)) => "add_player",
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
-        Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
+        Command::Reuse(_) => "change_reusables",
+        Command::PlayFromFirst | Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",
@@ -3577,6 +3628,7 @@ pub mod tests {
         Command::InstallUpdate | Command::GoBack => "",
         Command::Material(Act::New(_) | Act::NewFunction | Act::FromImage(..) | Act::Instance(..)) => "add_material",
         Command::Material(Act::Duplicate(_)) => "add_material",
+        Command::Material(Act::Share(..)) => "change_material",
         Command::Material(Act::Rename(..) | Act::SetParent(..) | Act::SetValue(..)) => "change_material",
         Command::Material(Act::Edit(..) | Act::Collapse(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
         Command::Material(Act::Delete(_) | Act::DeleteImage(_)) => "delete_materials",
@@ -3663,6 +3715,9 @@ pub mod tests {
             mesh: _,
             // change_folders puts objects into them.
             folder: _,
+            // For change_reusables, and only in files.
+            reusable: _,
+            own: _,
             position: _,
             rotation: _,
             scale: _,

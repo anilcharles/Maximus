@@ -75,6 +75,9 @@ pub struct MaterialAsset {
     /// Which of `Document::asset_folders` it is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Every scene of the project has it. Those that reusable objects need are shared anyway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -364,6 +367,7 @@ mod tests {
                 name: "Test".into(),
                 source,
                 folder: None,
+                shared: false,
             })
         };
         let instance = |id, parent, shine: Option<f32>| {

@@ -129,7 +129,62 @@ pub mod no_script {
     }
 }
 
-// ---------------------------------------------------------------- Enemies and the game
+// ---------------------------------------------------------------- Kinds of objects, and the game
+
+/// Puts a part, such as a `Body`, into a script, and lets a trait say what the script does. `$waits`
+/// is if it does nothing while it is hidden, because then it is there to be copied.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __kind {
+    ($kind:ident $part:ident $what:ident $has:ident $own:ident $waits:literal
+        [$($about:tt)*] $name:ident { $($fields:tt)* }) => {
+        $crate::__fields! {
+            [$($about)*] $name
+            [{ [] $part ($crate::$what) (<$name as $crate::$kind>::$part()) }] []
+            $($fields)*
+        }
+        impl $crate::$has for $name {
+            fn $own(&mut self) -> &mut $crate::$what {
+                &mut self.$part
+            }
+        }
+        impl $crate::Script for $name {
+            fn start(&mut self, me: $crate::Object) {
+                $crate::$kind::start(self, me);
+            }
+            fn update(&mut self, me: $crate::Object, dt: f32) {
+                if !($waits && me.is_hidden()) {
+                    $crate::$kind::update(self, me, dt);
+                }
+            }
+            fn touched(&mut self, me: $crate::Object, other: $crate::Object) {
+                $crate::$kind::touched(self, me, other);
+            }
+            fn hurt(&mut self, me: $crate::Object, damage: f32, by: $crate::Object) {
+                $crate::$kind::hurt(self, me, damage, by);
+            }
+        }
+    };
+}
+
+macro_rules! has_parts {
+    ($($has:ident $own:ident $what:ident by $written:literal)*) => {$(
+        #[doc = concat!("Written by `", $written, "`.")]
+        pub trait $has {
+            fn $own(&mut self) -> &mut $what;
+        }
+    )*};
+}
+
+has_parts! {
+    HasBody own_body Body by "enemy!"
+    HasWalk own_walk Walk by "character!"
+    HasItem own_item Item by "pickup!"
+    HasFlight own_flight Flight by "projectile!"
+    HasLeaf own_leaf Leaf by "door!"
+    HasZone own_zone Zone by "trigger!"
+    HasSupply own_supply Supply by "spawner!"
+}
 
 /// Makes an enemy. It has a `Body`, so it already sees, chases and attacks. Write only what is
 /// different in `impl Enemy`.
@@ -149,39 +204,8 @@ pub mod no_script {
 #[macro_export]
 macro_rules! enemy {
     ($(# $about:tt)* $seen:vis struct $name:ident { $($fields:tt)* }) => {
-        $crate::__fields! {
-            [$(# $about)*] $name
-            [{ [] body ($crate::Body) (<$name as $crate::Enemy>::body()) }] []
-            $($fields)*
-        }
-        impl $crate::HasBody for $name {
-            fn own_body(&mut self) -> &mut $crate::Body {
-                &mut self.body
-            }
-        }
-        impl $crate::Script for $name {
-            fn start(&mut self, me: $crate::Object) {
-                $crate::Enemy::start(self, me);
-            }
-            fn update(&mut self, me: $crate::Object, dt: f32) {
-                // One that is hidden waits to be copied.
-                if !me.is_hidden() {
-                    $crate::Enemy::update(self, me, dt);
-                }
-            }
-            fn touched(&mut self, me: $crate::Object, other: $crate::Object) {
-                $crate::Enemy::touched(self, me, other);
-            }
-            fn hurt(&mut self, me: $crate::Object, damage: f32, by: $crate::Object) {
-                $crate::Enemy::hurt(self, me, damage, by);
-            }
-        }
+        $crate::__kind! { Enemy body Body HasBody own_body true [$(# $about)*] $name { $($fields)* } }
     };
-}
-
-/// Written by `enemy!`.
-pub trait HasBody {
-    fn own_body(&mut self) -> &mut Body;
 }
 
 /// What an enemy does. All of it is there already, and each part can be written differently.
@@ -214,7 +238,7 @@ pub trait Enemy: HasBody {
     /// When something called `hurt` for it. It looks where that came from, and dies without health.
     fn hurt(&mut self, me: Object, damage: f32, by: Object) {
         // A bullet may be gone by now, and then it has no place.
-        if by.exists() {
+        if damage > 0.0 && by.exists() {
             self.own_body().notice(by.position());
         }
         if self.own_body().lose(damage) {
@@ -475,11 +499,12 @@ fn is_free(me: Object, at: Vec3, to: Vec3, target: Object) -> bool {
 /// How many enemies one looks past.
 const MOST_IN_LINE: usize = 8;
 
-macro_rules! body_settings {
-    ($($name:ident $about:literal)*) => {
-        impl Value for Body {
+/// Lets the Inspector show a part as many settings.
+macro_rules! settings_of {
+    ($part:ident $($name:ident $about:literal)*) => {
+        impl Value for $part {
             fn kind(&self) -> &'static str {
-                "Body"
+                stringify!($part)
             }
             fn text(&self) -> String {
                 String::new()
@@ -495,7 +520,8 @@ macro_rules! body_settings {
     };
 }
 
-body_settings! {
+settings_of! {
+    Body
     health "How much damage it takes until it is gone."
     speed "Meters per second."
     sight "How far it sees, in meters. Walls are in the way."
@@ -504,6 +530,888 @@ body_settings! {
     pause "Seconds between two attacks."
     flies "It stays as high as it is, instead of walking on the floor."
     target "The name of the object that it hunts."
+}
+
+/// Lets `new()` go on with `.speed(5.0)` and the like.
+macro_rules! builders {
+    ($part:ident $($name:ident $kind:ty)*) => {
+        impl $part {$(
+            pub fn $name(self, $name: $kind) -> Self {
+                Self { $name, ..self }
+            }
+        )*}
+        impl Default for $part {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+    };
+}
+
+/// Makes someone who lives in the scene: a villager, a guard or an animal. It has a `Walk`, so it goes
+/// around near its place, and looks at the player who comes close.
+///
+/// ```
+/// character! {
+///     pub struct Farmer {}
+/// }
+///
+/// impl Character for Farmer {
+///     fn met(&mut self, me: Object, who: Object) {
+///         show("Good morning!");
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! character {
+    ($(# $about:tt)* $seen:vis struct $name:ident { $($fields:tt)* }) => {
+        $crate::__kind! { Character walk Walk HasWalk own_walk true [$(# $about)*] $name { $($fields)* } }
+    };
+}
+
+/// What a character does. All of it is there already, and each part can be written differently.
+pub trait Character: HasWalk {
+    /// How this kind is. The Inspector can change it for each object. In the other functions it is
+    /// `self.walk`.
+    fn walk() -> Walk
+    where
+        Self: Sized,
+    {
+        Walk::new()
+    }
+
+    #[allow(unused_variables)]
+    fn start(&mut self, me: Object) {}
+
+    /// Sixty times a second. It wanders, unless you write something else.
+    fn update(&mut self, me: Object, dt: f32) {
+        if let Some(who) = self.own_walk().wander(me, dt) {
+            self.met(me, who);
+        }
+    }
+
+    /// When the player comes close.
+    #[allow(unused_variables)]
+    fn met(&mut self, me: Object, who: Object) {}
+
+    #[allow(unused_variables)]
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {
+        if self.own_walk().lose(damage) {
+            self.died(me);
+            me.die();
+        }
+    }
+
+    /// Just before it is gone.
+    #[allow(unused_variables)]
+    fn died(&mut self, me: Object) {}
+
+    #[allow(unused_variables)]
+    fn touched(&mut self, me: Object, other: Object) {}
+}
+
+/// Health and legs, for someone who wanders around.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Walk {
+    pub health: f32,
+    /// Meters per second.
+    pub speed: f32,
+    /// How far it goes from where it started, in meters.
+    pub roams: f32,
+    /// Seconds that it stands before it goes on.
+    pub pause: f32,
+    /// How close someone has to be for it to stop and look, in meters.
+    pub greets: f32,
+    pub flies: bool,
+    /// The name of the one it looks at.
+    pub target: String,
+    body: Body,
+    home: Option<Vec3>,
+    goal: Vec3,
+    /// Seconds until it goes on, and until it gives up on its goal.
+    rest: f32,
+    left: f32,
+    is_close: bool,
+}
+
+impl Walk {
+    pub fn new() -> Self {
+        Self {
+            health: 100.0,
+            speed: 1.4,
+            roams: 6.0,
+            pause: 3.0,
+            greets: 2.5,
+            flies: false,
+            target: "Player".into(),
+            body: Body::new(),
+            home: None,
+            goal: Vec3::ZERO,
+            rest: 0.0,
+            left: 0.0,
+            is_close: false,
+        }
+    }
+
+    /// Takes health. True in the one moment when none is left.
+    pub fn lose(&mut self, damage: f32) -> bool {
+        self.body.health = self.health;
+        let is_over = self.body.lose(damage);
+        self.health = self.body.health;
+        is_over
+    }
+
+    /// Goes around near its place. Returns who it looks at, in the one moment when they come close.
+    /// Call it in every `update`.
+    pub fn wander(&mut self, me: Object, dt: f32) -> Option<Object> {
+        let at = me.position();
+        let home = *self.home.get_or_insert_with(|| {
+            // Not all of them in the same moment.
+            self.rest = random(0.0, self.pause);
+            self.goal = at;
+            at
+        });
+        (self.body.speed, self.body.flies) = (self.speed, self.flies);
+        let who = seek(&self.target).filter(|who| who.position().distance(at) <= self.greets);
+        let was_close = std::mem::replace(&mut self.is_close, who.is_some());
+        if let Some(who) = who {
+            self.body.go(me, Vec3::ZERO, dt);
+            self.body.look_to(me, who.position());
+            return (!was_close).then_some(who);
+        }
+        self.rest -= dt;
+        self.left -= dt;
+        let way = (self.goal - at).with_y(0.0);
+        let arrived = way.length() < 0.3 || self.left <= 0.0;
+        if arrived && self.rest <= 0.0 {
+            let (angle, far) = (random(0.0, 360.0), random(0.3, 1.0) * self.roams);
+            self.goal = home + Vec3::from_angle(angle) * far;
+            self.left = self.goal.distance(at) / self.speed.max(0.1) + 1.0;
+            self.rest = self.left + random(0.5, 1.5) * self.pause;
+        } else if !arrived && self.is_safe(at, way.normalize()) {
+            self.body.go(me, way.normalize() * self.speed, dt);
+            self.body.look_to(me, at + way);
+            return None;
+        } else {
+            self.left = 0.0;
+        }
+        self.body.go(me, Vec3::ZERO, dt);
+        None
+    }
+
+    /// If there is ground one step ahead.
+    fn is_safe(&self, at: Vec3, way: Vec3) -> bool {
+        self.flies || ray(at + way * 0.8, -Vec3::Y, 3.0, None).is_some()
+    }
+}
+
+builders! {
+    Walk health f32 speed f32 roams f32 pause f32 greets f32 flies bool target String
+}
+
+settings_of! {
+    Walk
+    health "How much damage it takes until it is gone."
+    speed "Meters per second."
+    roams "How far it goes from where it started, in meters."
+    pause "Seconds that it stands before it goes on."
+    greets "How close someone has to be for it to stop and look, in meters."
+    flies "It stays as high as it is, instead of walking on the floor."
+    target "The name of the object that it looks at."
+}
+
+/// Makes something to pick up. It has an `Item`, so it turns, counts itself and is gone when the
+/// player touches it.
+///
+/// ```
+/// pickup! {
+///     pub struct Medicine {}
+/// }
+///
+/// impl Pickup for Medicine {
+///     fn taken(&mut self, me: Object, by: Object) {
+///         by.heal(25.0);
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! pickup {
+    ($(# $about:tt)* $seen:vis struct $name:ident { $($fields:tt)* }) => {
+        $crate::__kind! { Pickup item Item HasItem own_item true [$(# $about)*] $name { $($fields)* } }
+    };
+}
+
+/// What something to pick up does.
+pub trait Pickup: HasItem {
+    /// How this kind is. In the other functions it is `self.item`.
+    fn item() -> Item
+    where
+        Self: Sized,
+    {
+        Item::new()
+    }
+
+    #[allow(unused_variables)]
+    fn start(&mut self, me: Object) {}
+
+    /// Sixty times a second. It turns, unless you write something else.
+    fn update(&mut self, me: Object, dt: f32) {
+        let spin = self.own_item().spin;
+        if spin != 0.0 {
+            me.turn(vec3(0.0, spin * dt, 0.0));
+        }
+    }
+
+    /// When someone takes it, just before it is gone.
+    #[allow(unused_variables)]
+    fn taken(&mut self, me: Object, by: Object) {}
+
+    fn touched(&mut self, me: Object, other: Object) {
+        if other.name() != self.own_item().target
+            || std::mem::replace(&mut self.own_item().is_taken, true)
+        {
+            return;
+        }
+        let Item { counts, worth, .. } = self.own_item().clone();
+        if !counts.is_empty() {
+            count(&counts, worth);
+        }
+        self.taken(me, other);
+        me.remove();
+    }
+
+    #[allow(unused_variables)]
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {}
+}
+
+/// What makes something a thing to pick up.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Item {
+    /// Degrees per second.
+    pub spin: f32,
+    /// The name under which it is counted, such as `coins`. See `count`.
+    pub counts: String,
+    /// How much it counts.
+    pub worth: i32,
+    /// The name of the one who can take it.
+    pub target: String,
+    is_taken: bool,
+}
+
+impl Item {
+    pub fn new() -> Self {
+        Self {
+            spin: 120.0,
+            counts: String::new(),
+            worth: 1,
+            target: "Player".into(),
+            is_taken: false,
+        }
+    }
+
+    pub fn counts(self, name: &str) -> Self {
+        Self {
+            counts: name.into(),
+            ..self
+        }
+    }
+}
+
+builders! {
+    Item spin f32 worth i32 target String
+}
+
+settings_of! {
+    Item
+    spin "Degrees per second."
+    counts "The name under which it is counted, such as coins or keys. It stays counted in the next scene."
+    worth "How much it counts."
+    target "The name of the object that can take it."
+}
+
+/// Makes something that flies until it hits. It has a `Flight`. `shoot` sends one off.
+///
+/// ```
+/// projectile! {
+///     pub struct Arrow {}
+/// }
+///
+/// impl Projectile for Arrow {
+///     fn flight() -> Flight {
+///         Flight::new().speed(40.0).falls(9.8)
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! projectile {
+    ($(# $about:tt)* $seen:vis struct $name:ident { $($fields:tt)* }) => {
+        $crate::__kind! { Projectile flight Flight HasFlight own_flight true [$(# $about)*] $name { $($fields)* } }
+    };
+}
+
+/// What something that was shot does.
+pub trait Projectile: HasFlight {
+    /// How this kind flies. In the other functions it is `self.flight`.
+    fn flight() -> Flight
+    where
+        Self: Sized,
+    {
+        Flight::new()
+    }
+
+    #[allow(unused_variables)]
+    fn start(&mut self, me: Object) {}
+
+    /// Sixty times a second. It flies, unless you write something else.
+    fn update(&mut self, me: Object, dt: f32) {
+        match self.own_flight().fly(me, dt) {
+            Flying::On => {}
+            Flying::Hit(hit) => {
+                self.hit(me, hit);
+                me.remove();
+            }
+            Flying::Over => me.remove(),
+        }
+    }
+
+    /// When it hits something, just before it is gone. It takes health, unless you write something
+    /// else.
+    fn hit(&mut self, me: Object, hit: Hit) {
+        let by = self.own_flight().shot_by().unwrap_or(me);
+        hit.object.hurt(self.own_flight().damage, by);
+    }
+
+    #[allow(unused_variables)]
+    fn touched(&mut self, me: Object, other: Object) {}
+
+    #[allow(unused_variables)]
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {}
+}
+
+/// How something flies that was shot.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Flight {
+    /// Meters per second.
+    pub speed: f32,
+    /// How much health it takes from what it hits.
+    pub damage: f32,
+    /// How fast it gets faster on its way down, in meters per second and second. 0 flies straight, and
+    /// 9.8 falls like a stone.
+    pub falls: f32,
+    /// Seconds until it is gone, if it hits nothing.
+    pub life: f32,
+    velocity: Option<Vec3>,
+    by: Option<Object>,
+}
+
+/// What came of one step.
+pub enum Flying {
+    On,
+    Hit(Hit),
+    /// Its time is over.
+    Over,
+}
+
+impl Flight {
+    pub fn new() -> Self {
+        Self {
+            speed: 30.0,
+            damage: 20.0,
+            falls: 0.0,
+            life: 4.0,
+            velocity: None,
+            by: None,
+        }
+    }
+
+    /// Who shot it, if they are still there.
+    pub fn shot_by(&self) -> Option<Object> {
+        self.by.filter(|by| by.exists())
+    }
+
+    /// Flies ahead for one step. Call it in every `update`.
+    pub fn fly(&mut self, me: Object, dt: f32) -> Flying {
+        let mut velocity = *self.velocity.get_or_insert_with(|| {
+            self.by = SHOTS.with_borrow_mut(|shots| shots.remove(&me.0));
+            me.forward() * self.speed
+        });
+        self.life -= dt;
+        if self.life <= 0.0 {
+            return Flying::Over;
+        }
+        velocity.y -= self.falls * dt;
+        self.velocity = Some(velocity);
+        let (from, step) = (me.position(), velocity * dt);
+        // It looks ahead, so that nothing is too thin to be hit. It starts inside of who shot it.
+        let (mut at, mut left) = (from, step.length());
+        let mut without = self.by.unwrap_or(me);
+        for _ in 0..4 {
+            let Some(hit) = ray(at, step, left, Some(without)) else {
+                break;
+            };
+            if hit.object != me && Some(hit.object) != self.by {
+                me.set_position(hit.position);
+                return Flying::Hit(hit);
+            }
+            (at, left, without) = (hit.position, left - hit.distance, hit.object);
+        }
+        me.set_position(from + step);
+        if self.falls != 0.0 {
+            me.look_along(velocity);
+        }
+        Flying::On
+    }
+}
+
+builders! {
+    Flight speed f32 damage f32 falls f32 life f32
+}
+
+settings_of! {
+    Flight
+    speed "Meters per second."
+    damage "How much health it takes from what it hits."
+    falls "0 flies straight, and 9.8 falls like a stone."
+    life "Seconds until it is gone, if it hits nothing."
+}
+
+/// Sends off a copy of a projectile. `from` is where it starts, and `by` who shoots, whom it doesn't
+/// hit.
+///
+/// ```
+/// shoot("Arrow", me, me.position(), camera::forward());
+/// ```
+pub fn shoot(name: &str, by: Object, from: Vec3, way: Vec3) -> Option<Object> {
+    let new = spawn(name, from)?;
+    new.look_along(way);
+    SHOTS.with_borrow_mut(|shots| shots.insert(new.0, by));
+    Some(new)
+}
+
+/// Makes a door, a gate or a lift. It has a `Leaf`, so it opens for the player and shuts behind them.
+///
+/// ```
+/// door! {
+///     pub struct Gate {}
+/// }
+///
+/// impl Door for Gate {
+///     fn leaf() -> Leaf {
+///         Leaf::new().opens(vec3(3.0, 0.0, 0.0)).needs("keys")
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! door {
+    ($(# $about:tt)* $seen:vis struct $name:ident { $($fields:tt)* }) => {
+        $crate::__kind! { Door leaf Leaf HasLeaf own_leaf true [$(# $about)*] $name { $($fields)* } }
+    };
+}
+
+/// What a door does. Another script opens it with `door.with(|door: &mut Gate| door.leaf.open())`.
+pub trait Door: HasLeaf {
+    /// How this kind opens. In the other functions it is `self.leaf`.
+    fn leaf() -> Leaf
+    where
+        Self: Sized,
+    {
+        Leaf::new()
+    }
+
+    #[allow(unused_variables)]
+    fn start(&mut self, me: Object) {}
+
+    /// Sixty times a second. It opens and shuts, unless you write something else.
+    fn update(&mut self, me: Object, dt: f32) {
+        match self.own_leaf().swing(me, dt) {
+            Swinging::On => {}
+            Swinging::Opens => self.opened(me),
+            Swinging::Refuses(who) => self.refused(me, who),
+        }
+    }
+
+    /// When it starts to open.
+    #[allow(unused_variables)]
+    fn opened(&mut self, me: Object) {}
+
+    /// When someone comes who doesn't have what it needs.
+    #[allow(unused_variables)]
+    fn refused(&mut self, me: Object, who: Object) {
+        show(format!("Locked. It needs: {}", self.own_leaf().needs));
+    }
+
+    #[allow(unused_variables)]
+    fn touched(&mut self, me: Object, other: Object) {}
+
+    #[allow(unused_variables)]
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {}
+}
+
+/// The moving part of a door.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Leaf {
+    /// Where it goes when it opens, in meters: to its right, up, and behind it.
+    pub opens: Vec3,
+    /// Meters per second.
+    pub speed: f32,
+    /// How close someone has to be, in meters. With 0 only another script opens it.
+    pub near: f32,
+    /// Seconds until it shuts again. Below 0 it stays open.
+    pub stays: f32,
+    /// What has to be counted before it opens, such as `keys`. See `count`.
+    pub needs: String,
+    pub target: String,
+    shut: Option<Vec3>,
+    /// 0 is shut, and 1 is open.
+    part: f32,
+    /// Seconds that it stays open still.
+    left: f32,
+    was_near: bool,
+    was_open: bool,
+}
+
+/// What a door does in one step.
+pub enum Swinging {
+    On,
+    Opens,
+    Refuses(Object),
+}
+
+impl Leaf {
+    pub fn new() -> Self {
+        Self {
+            opens: vec3(0.0, 2.4, 0.0),
+            speed: 3.0,
+            near: 3.0,
+            stays: 1.5,
+            needs: String::new(),
+            target: "Player".into(),
+            shut: None,
+            part: 0.0,
+            left: 0.0,
+            was_near: false,
+            was_open: false,
+        }
+    }
+
+    pub fn needs(self, name: &str) -> Self {
+        Self {
+            needs: name.into(),
+            ..self
+        }
+    }
+
+    /// Opens it, whoever is there.
+    pub fn open(&mut self) {
+        self.left = self.stays.abs().max(0.1);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.part > 0.0
+    }
+
+    /// Goes on for one step. Call it in every `update`.
+    pub fn swing(&mut self, me: Object, dt: f32) -> Swinging {
+        let shut = *self.shut.get_or_insert_with(|| me.position());
+        let who = match self.near > 0.0 {
+            true => seek(&self.target).filter(|who| who.position().distance(shut) <= self.near),
+            false => None,
+        };
+        let comes = who.is_some() && !std::mem::replace(&mut self.was_near, who.is_some());
+        let may = self.needs.is_empty() || recall::<i32>(&self.needs) > 0;
+        if who.is_some() && may {
+            self.open();
+        } else if self.stays >= 0.0 {
+            self.left -= dt;
+        }
+        let opens = self.left > 0.0;
+        let was_open = std::mem::replace(&mut self.was_open, opens);
+        let goal = if opens { 1.0 } else { 0.0 };
+        if self.part != goal {
+            let step = self.speed * dt / self.opens.length().max(0.01);
+            self.part += (goal - self.part).clamp(-step, step);
+            let way = turned(self.opens, vec3(0.0, me.rotation().y, 0.0));
+            me.set_position(shut + way * self.part);
+        }
+        match who {
+            _ if opens && !was_open => Swinging::Opens,
+            Some(who) if comes && !may && !opens => Swinging::Refuses(who),
+            _ => Swinging::On,
+        }
+    }
+}
+
+builders! {
+    Leaf opens Vec3 speed f32 near f32 stays f32 target String
+}
+
+settings_of! {
+    Leaf
+    opens "Where it goes when it opens, in meters: to its right, up, and behind it."
+    speed "Meters per second."
+    near "How close someone has to be, in meters. With 0 only another script opens it."
+    stays "Seconds until it shuts again. Below 0 it stays open."
+    needs "What has to be counted before it opens, such as keys. Something to pick up can count that."
+    target "The name of the object that it opens for."
+}
+
+/// Makes a place where something happens. It has a `Zone`, which is the box of its object. Nobody sees
+/// it while the game runs, and nothing bumps into it.
+///
+/// ```
+/// trigger! {
+///     pub struct Goal {}
+/// }
+///
+/// impl Trigger for Goal {
+///     fn entered(&mut self, me: Object, who: Object) {
+///         next_scene();
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! trigger {
+    ($(# $about:tt)* $seen:vis struct $name:ident { $($fields:tt)* }) => {
+        $crate::__kind! { Trigger zone Zone HasZone own_zone false [$(# $about)*] $name { $($fields)* } }
+    };
+}
+
+/// What a place does when someone goes in.
+pub trait Trigger: HasZone {
+    /// Who it waits for. In the other functions it is `self.zone`.
+    fn zone() -> Zone
+    where
+        Self: Sized,
+    {
+        Zone::new()
+    }
+
+    /// When the game starts. It hides, unless you write something else.
+    fn start(&mut self, me: Object) {
+        me.hide();
+    }
+
+    /// Sixty times a second. It looks who is inside, unless you write something else.
+    fn update(&mut self, me: Object, _dt: f32) {
+        match self.own_zone().look(me) {
+            Looking::On => {}
+            Looking::Enters(who) => self.entered(me, who),
+            Looking::Leaves(who) => self.left(me, who),
+        }
+    }
+
+    #[allow(unused_variables)]
+    fn entered(&mut self, me: Object, who: Object) {}
+
+    #[allow(unused_variables)]
+    fn left(&mut self, me: Object, who: Object) {}
+
+    #[allow(unused_variables)]
+    fn touched(&mut self, me: Object, other: Object) {}
+
+    #[allow(unused_variables)]
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {}
+}
+
+/// Who a place waits for.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Zone {
+    /// Only the first time.
+    pub once: bool,
+    pub target: String,
+    inside: bool,
+    is_over: bool,
+}
+
+/// What a place sees in one step.
+pub enum Looking {
+    On,
+    Enters(Object),
+    Leaves(Object),
+}
+
+impl Zone {
+    pub fn new() -> Self {
+        Self {
+            once: false,
+            target: "Player".into(),
+            inside: false,
+            is_over: false,
+        }
+    }
+
+    /// Looks who is in the box of its object. Call it in every `update`.
+    pub fn look(&mut self, me: Object) -> Looking {
+        if self.is_over {
+            return Looking::On;
+        }
+        let Some(who) = seek(&self.target) else {
+            self.inside = false;
+            return Looking::On;
+        };
+        let is_inside = me.has_inside(who.position());
+        if is_inside == std::mem::replace(&mut self.inside, is_inside) {
+            return Looking::On;
+        }
+        if !is_inside {
+            self.is_over = self.once;
+            return Looking::Leaves(who);
+        }
+        Looking::Enters(who)
+    }
+}
+
+builders! {
+    Zone once bool target String
+}
+
+settings_of! {
+    Zone
+    once "It happens only the first time."
+    target "The name of the object that it waits for."
+}
+
+/// Makes a place where new objects come from. It has a `Supply`. Nobody sees it while the game runs.
+///
+/// ```
+/// spawner! {
+///     pub struct Nest {}
+/// }
+///
+/// impl Spawner for Nest {
+///     fn supply() -> Supply {
+///         Supply::new().brings("Wolf").every(8.0)
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! spawner {
+    ($(# $about:tt)* $seen:vis struct $name:ident { $($fields:tt)* }) => {
+        $crate::__kind! { Spawner supply Supply HasSupply own_supply false [$(# $about)*] $name { $($fields)* } }
+    };
+}
+
+/// What a place does that brings new objects.
+pub trait Spawner: HasSupply {
+    /// What it brings, and how often. In the other functions it is `self.supply`.
+    fn supply() -> Supply
+    where
+        Self: Sized,
+    {
+        Supply::new()
+    }
+
+    /// When the game starts. It hides, unless you write something else.
+    fn start(&mut self, me: Object) {
+        me.hide();
+    }
+
+    /// Sixty times a second. It brings what it has, unless you write something else.
+    fn update(&mut self, me: Object, dt: f32) {
+        if let Some(new) = self.own_supply().bring(me, dt) {
+            self.brought(me, new);
+        }
+    }
+
+    /// When it made a new one.
+    #[allow(unused_variables)]
+    fn brought(&mut self, me: Object, new: Object) {}
+
+    #[allow(unused_variables)]
+    fn touched(&mut self, me: Object, other: Object) {}
+
+    #[allow(unused_variables)]
+    fn hurt(&mut self, me: Object, damage: f32, by: Object) {}
+}
+
+/// What comes out of a place, and how often.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Supply {
+    /// The name of a reusable object, or of an object in the scene.
+    pub brings: String,
+    /// Seconds from one to the next.
+    pub every: f32,
+    /// How many of its own are there at once.
+    pub most: i32,
+    /// How many it has in all. With 0 there is no end.
+    pub total: i32,
+    /// How far around it they appear, in meters.
+    pub around: f32,
+    /// It waits until someone is this close, in meters. With 0 it never waits.
+    pub near: f32,
+    pub target: String,
+    living: Vec<Object>,
+    made: i32,
+    wait: f32,
+}
+
+impl Supply {
+    pub fn new() -> Self {
+        Self {
+            brings: "Enemy".into(),
+            every: 5.0,
+            most: 3,
+            total: 0,
+            around: 1.5,
+            near: 0.0,
+            target: "Player".into(),
+            living: Vec::new(),
+            made: 0,
+            wait: 0.0,
+        }
+    }
+
+    pub fn brings(self, name: &str) -> Self {
+        Self {
+            brings: name.into(),
+            ..self
+        }
+    }
+
+    /// It has brought all it has, and none of them is left.
+    pub fn is_over(&self) -> bool {
+        self.total > 0 && self.made >= self.total && self.living.iter().all(|one| !one.exists())
+    }
+
+    /// Makes the next one when it is time. Call it in every `update`.
+    pub fn bring(&mut self, me: Object, dt: f32) -> Option<Object> {
+        self.wait -= dt;
+        if self.wait > 0.0 || self.total > 0 && self.made >= self.total {
+            return None;
+        }
+        // Looks again in a moment if there is nothing to do now.
+        self.wait = 0.25;
+        self.living.retain(|one| one.exists());
+        if self.living.len() as i32 >= self.most {
+            return None;
+        }
+        let at = me.position();
+        let is_near = |who: Object| who.position().distance(at) <= self.near;
+        if self.near > 0.0 && !seek(&self.target).is_some_and(is_near) {
+            return None;
+        }
+        let way = Vec3::from_angle(random(0.0, 360.0)) * random(0.0, self.around.max(0.0));
+        self.wait = self.every.max(0.05);
+        let new = spawn(&self.brings, at + way)?;
+        self.living.push(new);
+        self.made += 1;
+        Some(new)
+    }
+}
+
+builders! {
+    Supply every f32 most i32 total i32 around f32 near f32 target String
+}
+
+settings_of! {
+    Supply
+    brings "The name of a reusable object, or of an object in the scene."
+    every "Seconds from one to the next."
+    most "How many of its own are there at once."
+    total "How many it has in all. With 0 there is no end."
+    around "How far around it they appear, in meters."
+    near "It waits until someone is this close, in meters. With 0 it never waits."
+    target "The name of the object that it waits for."
 }
 
 /// Makes the rules of the game: what belongs to no object, such as points and when new enemies come.
@@ -558,16 +1466,36 @@ pub trait Game {
     fn died(&mut self, who: Object) {}
 }
 
-/// Makes a copy of the object with this name, in a place. Hide the one that it is copied from:
-/// enemies that are hidden do nothing.
+/// Makes a reusable object with this name, in a place. Without one, it copies the object of the scene
+/// that has this name. Hide that one: what is hidden does nothing.
 pub fn spawn(name: &str, place: Vec3) -> Option<Object> {
-    let Some(model) = Object::find(name) else {
+    let saved = unsafe { host::find(name.as_ptr(), name.len() as u32, 0, 1) };
+    let Some(model) = object_from(saved).or_else(|| Object::find(name)) else {
         say(1, &format!("There is no object called {name} to spawn."));
         return None;
     };
     let new = model.copy();
     new.set_position(place);
     Some(new)
+}
+
+/// The object with this name. Everybody who asks for the same one shares the search.
+fn seek(name: &str) -> Option<Object> {
+    let now = time();
+    SOUGHT.with_borrow_mut(|sought| {
+        let (found, next) = match sought.get_mut(name) {
+            Some(known) => known,
+            None => sought.entry(name.into()).or_insert((None, 0.0)),
+        };
+        if found.is_none_or(|found| !found.exists()) {
+            *found = None;
+            if now >= *next {
+                *next = now + 0.25;
+                *found = Object::find(name);
+            }
+        }
+        *found
+    })
 }
 
 /// Says when some time is over, again and again.
@@ -593,6 +1521,84 @@ impl Timer {
             self.gone = (self.gone - seconds).min(seconds);
         }
         is_over
+    }
+}
+
+// ---------------------------------------------------------------- Scenes
+
+/// Ends this scene and goes on in another one of the project, by its name. What `remember` and `count`
+/// know stays.
+pub fn load_scene(name: &str) {
+    unsafe { host::go_on(name.as_ptr(), name.len() as u32, 0) }
+}
+
+/// Goes on in the scene whose tab is behind this one. After the last one comes the first.
+pub fn next_scene() {
+    unsafe { host::go_on([].as_ptr(), 0, 1) }
+}
+
+/// The name of the scene that is played.
+pub fn scene_name() -> String {
+    text_from(0, "")
+}
+
+/// Keeps a value for later, also for the next scenes. It is gone when the game stops, and `restart`
+/// puts back what it was when the scene started.
+///
+/// ```
+/// remember("health", self.health);
+/// ```
+pub fn remember(name: &str, value: impl Value) {
+    let value = value.text();
+    unsafe {
+        host::remember(
+            name.as_ptr(),
+            name.len() as u32,
+            value.as_ptr(),
+            value.len() as u32,
+        );
+    }
+}
+
+/// A value that was kept, or else 0, nothing or `false`.
+///
+/// ```
+/// let coins: i32 = recall("coins");
+/// ```
+pub fn recall<T: Value + Default>(name: &str) -> T {
+    let mut value = T::default();
+    if knows(name) {
+        value.read(&text_from(1, name));
+    }
+    value
+}
+
+/// If something was kept under this name.
+pub fn knows(name: &str) -> bool {
+    unsafe { host::text(1, name.as_ptr(), name.len() as u32, [].as_mut_ptr(), 0) != NOTHING }
+}
+
+/// Adds to a number that is kept, such as coins or keys, and returns how many there are now.
+pub fn count(name: &str, more: i32) -> i32 {
+    let now = recall::<i32>(name).saturating_add(more);
+    remember(name, now);
+    now
+}
+
+/// A text that the engine has: 0 is the name of the scene, and 1 what was kept under a name.
+fn text_from(what: u32, name: &str) -> String {
+    let mut text = vec![0; 200];
+    loop {
+        let most = text.len();
+        let (name, length) = (name.as_ptr(), name.len() as u32);
+        let length = unsafe { host::text(what, name, length, text.as_mut_ptr(), most as u32) };
+        if length == NOTHING {
+            return String::new();
+        }
+        text.resize(length as usize, 0);
+        if length as usize <= most {
+            return String::from_utf8_lossy(&text).into_owned();
+        }
     }
 }
 
@@ -794,6 +1800,27 @@ impl Object {
         }
     }
 
+    /// The way that it looks.
+    pub fn forward(self) -> Vec3 {
+        turned(-Vec3::Z, self.rotation())
+    }
+
+    /// Turns it until it looks this way, also up or down.
+    pub fn look_along(self, way: Vec3) {
+        let way = way.normalize();
+        if way != Vec3::ZERO {
+            let up = way.y.clamp(-1.0, 1.0).asin().to_degrees();
+            self.set_rotation(vec3(up, way.angle(), 0.0));
+        }
+    }
+
+    /// If a place is in the box of this object, as large and as turned as it is.
+    pub fn has_inside(self, place: Vec3) -> bool {
+        let way = turned_back(place - self.position(), self.rotation());
+        let half = self.scale() * 0.5;
+        way.x.abs() <= half.x.abs() && way.y.abs() <= half.y.abs() && way.z.abs() <= half.z.abs()
+    }
+
     pub fn scale(self) -> Vec3 {
         self.get(2)
     }
@@ -957,6 +1984,11 @@ impl Object {
         LATER.with_borrow_mut(|later| later.push(Later::Hurt(self, damage, by)));
     }
 
+    /// Gives health back.
+    pub fn heal(self, health: f32) {
+        self.hurt(-health, self);
+    }
+
     /// Tells the rules of the game that it died, and then takes it out.
     pub fn die(self) {
         LATER.with_borrow_mut(|later| later.push(Later::Died(self)));
@@ -973,7 +2005,7 @@ impl Object {
     /// All objects that have the script `T`. Hidden ones too.
     pub fn all_with<T: Script>() -> Vec<Self> {
         let all = all().into_iter();
-        let all = all.filter(|script| (script.kind.is)() == TypeId::of::<T>());
+        let all = all.filter(|script| !script.is_model && (script.kind.is)() == TypeId::of::<T>());
         all.map(|script| script.object).collect()
     }
 
@@ -1011,8 +2043,38 @@ impl Object {
 }
 
 fn find(name: &str, from: u32) -> Option<Object> {
-    let found = unsafe { host::find(name.as_ptr(), name.len() as u32, from) };
+    object_from(unsafe { host::find(name.as_ptr(), name.len() as u32, from, 0) })
+}
+
+fn object_from(found: u32) -> Option<Object> {
     (found != NOTHING).then_some(Object(found))
+}
+
+/// A direction of an object, as it is when the object is turned by these degrees.
+fn turned(way: Vec3, degrees: Vec3) -> Vec3 {
+    let way = around_z(way, degrees.z);
+    around_y(around_x(way, degrees.x), degrees.y)
+}
+
+/// The other way around.
+fn turned_back(way: Vec3, degrees: Vec3) -> Vec3 {
+    let way = around_x(around_y(way, -degrees.y), -degrees.x);
+    around_z(way, -degrees.z)
+}
+
+fn around_x(way: Vec3, degrees: f32) -> Vec3 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    vec3(way.x, way.y * cos - way.z * sin, way.y * sin + way.z * cos)
+}
+
+fn around_y(way: Vec3, degrees: f32) -> Vec3 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    vec3(way.x * cos + way.z * sin, way.y, way.z * cos - way.x * sin)
+}
+
+fn around_z(way: Vec3, degrees: f32) -> Vec3 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    vec3(way.x * cos - way.y * sin, way.x * sin + way.y * cos, way.z)
 }
 
 /// What a ray hit.
@@ -1160,7 +2222,8 @@ mod host {
         pub fn hide(object: u32, hidden: u32);
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;
-        pub fn find(name: *const u8, length: u32, from: u32) -> u32;
+        /// `what` is 0 for an object of the scene, and 1 for a reusable one.
+        pub fn find(name: *const u8, length: u32, from: u32, what: u32) -> u32;
         pub fn name(object: u32, out: *mut u8, most: u32) -> u32;
         pub fn ray(given: *const f32, without: u32, out: *mut f32) -> u32;
         pub fn key(key: u32, pressed: u32) -> u32;
@@ -1172,6 +2235,9 @@ mod host {
         pub fn time() -> f32;
         pub fn random() -> f32;
         pub fn restart();
+        pub fn go_on(name: *const u8, length: u32, what: u32);
+        pub fn remember(name: *const u8, length: u32, value: *const u8, value_length: u32);
+        pub fn text(what: u32, name: *const u8, length: u32, out: *mut u8, most: u32) -> u32;
         /// 0 for something with a script, and 1 for what stays apart from others.
         pub fn join(object: u32, what: u32);
         pub fn apart(object: u32, room: f32, out: *mut f32);
@@ -1301,6 +2367,8 @@ struct Running {
     script: Box<RefCell<dyn AnyScript>>,
     started: Cell<bool>,
     gone: Cell<bool>,
+    /// It is only there to be copied, and never runs.
+    is_model: bool,
 }
 
 /// What happens at the end of the step, when no script runs.
@@ -1314,6 +2382,10 @@ thread_local! {
     /// The same ones by their object.
     static OWN: RefCell<HashMap<u32, Vec<Rc<Running>>>> = RefCell::default();
     static ENEMIES: RefCell<HashSet<u32>> = RefCell::default();
+    /// Who shot what, until that flies.
+    static SHOTS: RefCell<HashMap<u32, Object>> = RefCell::default();
+    /// What `seek` found, and when it looks again for what it didn't.
+    static SOUGHT: RefCell<HashMap<String, (Option<Object>, f32)>> = RefCell::default();
     static LATER: RefCell<Vec<Later>> = const { RefCell::new(Vec::new()) };
     static KINDS: RefCell<Vec<Option<Kind>>> = const { RefCell::new(Vec::new()) };
     static TEXT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -1324,7 +2396,9 @@ fn add(object: Object, kind: Kind, given: Vec<(String, String)>) {
     for (name, value) in &given {
         script.borrow_mut().set(name, value);
     }
+    let is_model = unsafe { host::is(object.0, 3) != 0 };
     let running = Rc::new(Running {
+        is_model,
         object,
         kind,
         given,
@@ -1332,7 +2406,9 @@ fn add(object: Object, kind: Kind, given: Vec<(String, String)>) {
         started: Cell::default(),
         gone: Cell::default(),
     });
-    unsafe { host::join(object.0, 0) };
+    if !is_model {
+        unsafe { host::join(object.0, 0) };
+    }
     OWN.with_borrow_mut(|own| own.entry(object.0).or_default().push(running.clone()));
     SCRIPTS.with_borrow_mut(|all| all.push(running));
 }
@@ -1387,7 +2463,7 @@ fn runs(object: Object) {
 
 fn start_new() {
     for script in all() {
-        if !script.gone.get() && !script.started.replace(true) {
+        if !script.is_model && !script.gone.get() && !script.started.replace(true) {
             runs(script.object);
             script.script.borrow_mut().start(script.object);
         }
