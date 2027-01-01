@@ -2570,6 +2570,79 @@ impl Game for Rules {
     }
 
     #[test]
+    fn scripts_change_synths_and_music() {
+        let code = r#"use maximus::*;
+script! {
+    pub struct Chase {
+        music: Sound = sound(""),
+    }
+}
+impl Script for Chase {
+    fn start(&mut self, _me: Object) {
+        self.music = sound("Chase").section("fight").section("Calmer");
+        self.music.hit("BOOM").hit("Bang");
+        sound("Coin").hit("Coin").set("Coin", 1.0);
+    }
+    fn update(&mut self, _me: Object, _dt: f32) {
+        log(format!("{} {} {}", self.music.is_in("Fight"), self.music.is_in("Calm"), self.music.beat()));
+    }
+}
+"#;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        let mut synth = Cue::first_synth();
+        let trigger = crate::synth::SynthKind::Trigger {
+            name: "Coin".into(),
+        };
+        synth.add(CueKind::Synth(trigger), [0.0; 2]);
+        let mut music = crate::music::Music::default();
+        music.sections[0].name = "Calm".into();
+        let fight = music.add_section().unwrap();
+        music.sections[1].name = "Fight".into();
+        music.add_hit("Boom", 7);
+        for (id, name, cue, music) in [
+            (7, "Coin", Some(synth), None),
+            (8, "Chase", None, Some(music)),
+        ] {
+            let mut sound = SoundAsset::of_cue(name.into(), Cue::default(), None);
+            (sound.id, sound.cue, sound.music) = (id, cue, music);
+            document.sounds.push(Arc::new(sound));
+        }
+        let id = document.add_script("test", Some(code));
+        document.attach(&[0], id).unwrap();
+        let mut test = Test::of(document);
+        test.play(0.1);
+        let expected = [
+            SoundOrder::Play(1, 8, At::Everywhere),
+            SoundOrder::Set(1, word(SECTION), CueValue::Word(word("Fight"))),
+            SoundOrder::Hit(1, hit_word("Boom")),
+            SoundOrder::Play(2, 7, At::Everywhere),
+            SoundOrder::Hit(2, hit_word("Coin")),
+        ];
+        assert_eq!(test.game().take_sound_orders(), expected);
+        let said = test.said();
+        for wrong in [
+            "no section called Calmer",
+            "no short hit called Bang",
+            "no parameter called Coin",
+        ] {
+            assert!(said.iter().any(|text| text.contains(wrong)), "{said:?}");
+        }
+        assert!(said.iter().any(|text| text == "false false 0"), "{said:?}");
+        let place = crate::music_player::Place {
+            beat: 8.5,
+            section: fight,
+            start: 8.0,
+            bars: 2,
+            next: None,
+        };
+        test.game().hear(&[(1, true)], vec![(1, place)]);
+        test.play(0.2);
+        let said = test.said();
+        assert!(said.iter().any(|text| text == "true false 8.5"), "{said:?}");
+    }
+
+    #[test]
     fn scripts_play_change_and_stop_sounds() {
         let code = r#"use maximus::*;
 script! {

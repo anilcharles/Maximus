@@ -744,7 +744,7 @@ impl Editor {
             let cues: Vec<_> = self.document.cues_with(id).collect();
             ui.label(soft(count(users, "object")));
             if !cues.is_empty() {
-                ui.label(soft(format!("Sound Cues: {}", cues.join(", "))));
+                ui.label(soft(format!("In {}", cues.join(", "))));
             }
             if users == 0 && cues.is_empty() {
                 ui.label(soft(

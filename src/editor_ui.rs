@@ -2198,7 +2198,10 @@ impl Editor {
             ("New Sound Cue", SoundAct::NewCue(Vec::new())),
             ("New Synth", SoundAct::NewSynth),
             ("New Music", SoundAct::NewMusic),
-            ("New Sound Attenuation", SoundAct::NewAttenuation(Vec::new())),
+            (
+                "New Sound Attenuation",
+                SoundAct::NewAttenuation(Vec::new()),
+            ),
         ] {
             self.item(ui, name, "", editable, Command::Sound(act));
         }

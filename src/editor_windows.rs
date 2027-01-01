@@ -218,7 +218,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "Sound Cue",
+        "Sound Cue and synth",
         &[
             ("Enter", "Play it, or stop it"),
             ("Right click", "Search for a node to add, or change one"),
@@ -232,6 +232,20 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("F2, or double click a node", "Give it a name"),
             ("Double click a cue in a node", "Open it"),
             ("F", "Show what is selected, or everything"),
+        ],
+    ),
+    (
+        "Music",
+        &[
+            ("Enter", "Play it, or stop it"),
+            ("Click the play button of a section", "Go there on the beat"),
+            (
+                "Click a loop, a layer or a section",
+                "Change it in the details",
+            ),
+            ("Drop a sound on a place", "Play it there"),
+            ("Delete", "Take away what is selected"),
+            ("Esc", "Select nothing"),
         ],
     ),
     (

@@ -363,9 +363,8 @@ fn fields_of(node: &CueNode) -> Vec<(Field, Rect)> {
     let has_values = node.kind.input_value().is_some();
     let has_number = |input: usize| {
         let line = node.kind.line(input);
-        let is_number = line.is_some_and(|line| {
-            matches!(line.takes, synth::Takes::Number | synth::Takes::Fixed)
-        });
+        let is_number = line
+            .is_some_and(|line| matches!(line.takes, synth::Takes::Number | synth::Takes::Fixed));
         is_number && node.inputs[input].from.is_none()
     };
     let corner = Pos2::from(node.at);
@@ -393,10 +392,7 @@ fn fields_of(node: &CueNode) -> Vec<(Field, Rect)> {
             _ => return None,
         };
         let middle = vec2(WIDTH - 10.0 - FIELD_SIZE.x / 2.0, y);
-        Some((
-            field,
-            Rect::from_center_size(corner + middle, FIELD_SIZE),
-        ))
+        Some((field, Rect::from_center_size(corner + middle, FIELD_SIZE)))
     });
     fields.chain(ranges).collect()
 }
@@ -1910,21 +1906,23 @@ fn shape_line(kind: &CueKind, area: Rect) -> Vec<Pos2> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use egui::Modifiers;
 
     use super::*;
     use crate::{cues::CueInput, sound_editor::SoundAct};
 
-    struct Test {
-        editor: Editor,
+    pub struct Test {
+        pub editor: Editor,
         context: egui::Context,
         modifiers: Modifiers,
+        /// What is written in the window, and where.
+        texts: Vec<(String, Rect)>,
     }
 
     impl Test {
         /// A cue with two sounds and a parameter that isn't connected, open in its tab.
-        fn new() -> Self {
+        pub fn new() -> Self {
             let mut editor = Editor::new(None, None);
             for (id, name) in [(1, "One"), (2, "Two")] {
                 let mut sound = SoundAsset::of_cue(name.into(), Cue::default(), None);
@@ -1951,6 +1949,7 @@ mod tests {
                 editor,
                 context,
                 modifiers: Modifiers::NONE,
+                texts: Vec::new(),
             };
             for _ in 0..3 {
                 test.draw(Vec::new());
@@ -1959,7 +1958,7 @@ mod tests {
             test
         }
 
-        fn draw(&mut self, mut events: Vec<Event>) {
+        pub fn draw(&mut self, mut events: Vec<Event>) {
             events.insert(0, Event::ModifiersChanged(self.modifiers));
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 860.0))),
@@ -1970,9 +1969,37 @@ mod tests {
                 self.editor.show(ui);
             });
             output.textures_delta.clear();
+            self.texts.clear();
+            for shape in &output.shapes {
+                find_texts(&shape.shape, &mut self.texts);
+            }
             self.editor.run_commands();
             let is_down = self.context.input(|input| input.pointer.any_down());
             self.editor.finish_frame(is_down);
+        }
+
+        /// Shows another sound of the assets, which has nodes or is music.
+        pub fn open(&mut self, id: u32) {
+            (self.editor).run_now(Command::Sound(SoundAct::OpenCue(id)));
+            for _ in 0..3 {
+                self.draw(Vec::new());
+            }
+            assert_eq!(self.editor.cues.shown, Some(id));
+        }
+
+        pub fn click(&mut self, at: Pos2) {
+            self.draw(vec![Event::PointerMoved(at)]);
+            self.draw(vec![self.button(at, true)]);
+            self.draw(vec![self.button(at, false)]);
+            self.draw(Vec::new());
+        }
+
+        /// Where a text is seen between the panels at the sides.
+        pub fn place_of_text(&self, text: &str) -> Pos2 {
+            let all = self.texts.iter().filter(|(known, _)| known == text);
+            let mut all = all.map(|(_, rect)| rect.center());
+            let found = all.find(|at| (300.0..1440.0).contains(&at.x) && at.y > 90.0);
+            found.unwrap_or_else(|| panic!("no {text} in {:?}", self.texts))
         }
 
         fn cue(&self) -> &Cue {
@@ -1993,7 +2020,8 @@ mod tests {
         }
 
         fn in_window(&self, place: Pos2) -> Pos2 {
-            self.editor.cues.views[&3].to_window(self.editor.graph_rect, place)
+            self.editor.cues.views[&self.editor.cues.shown.unwrap()]
+                .to_window(self.editor.graph_rect, place)
         }
 
         /// Between two places of the graph.
@@ -2016,6 +2044,16 @@ mod tests {
             let fields = fields_of(self.node(id));
             let mut fields = fields.into_iter();
             fields.find(|(known, _)| *known == field).unwrap().1
+        }
+    }
+
+    fn find_texts(shape: &egui::Shape, texts: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                texts.push((text.galley.text().into(), text.visual_bounding_rect()))
+            }
+            egui::Shape::Vec(all) => all.iter().for_each(|shape| find_texts(shape, texts)),
+            _ => {}
         }
     }
 
@@ -2219,5 +2257,76 @@ mod tests {
             unreachable!()
         };
         assert_eq!(choices[2], "grass 2");
+    }
+
+    #[test]
+    fn synths_are_built_from_sounds_and_numbers() {
+        let mut test = Test::new();
+        let made = test.editor.sound_act_now(SoundAct::NewSynth);
+        // It opens with a double click.
+        assert_eq!(test.editor.cues.shown, Some(3));
+        test.open(made.unwrap().unwrap());
+        assert!(test.cue().is_synth() && test.editor.cue_problems().is_empty());
+        let wave = test.node(OUTPUT).inputs[0].from.unwrap();
+        let mut add = |kind, at| test.editor.add_cue_node(kind, at).unwrap();
+        let speed = add(
+            CueKind::Parameter {
+                name: "Speed".into(),
+                choices: Vec::new(),
+                value: 0.5,
+                limits: None,
+            },
+            [-480.0, 0.0],
+        );
+        let range = add(CueKind::Synth(SynthKind::MapRange), [-240.0, 0.0]);
+        let filter = add(
+            CueKind::Synth(SynthKind::Filter {
+                keeps: crate::synth::Keeps::Low,
+            }),
+            [0.0, 240.0],
+        );
+        test.editor.cues.views.clear();
+        for _ in 0..3 {
+            test.draw(Vec::new());
+        }
+        for (from, to) in [
+            (speed, Pin::Input(range, 0)),
+            (range, Pin::Input(wave, 0)),
+            (wave, Pin::Input(filter, 0)),
+            (filter, Pin::Input(OUTPUT, 0)),
+        ] {
+            let pins = [Pin::Output(from), to].map(|pin| test.pin(pin));
+            test.drag(pins[0], pins[1]);
+            let Pin::Input(node, input) = to else {
+                unreachable!()
+            };
+            assert_eq!(test.node(node).inputs[input].from, Some(from));
+        }
+        assert!(test.cue().is_sound(filter) && !test.cue().is_sound(range));
+        // On the node itself, a number goes to a number and not to the sound.
+        let middle = rect_of(test.node(filter)).center_top() + vec2(0.0, 10.0);
+        let from = test.pin(Pin::Output(range));
+        test.drag(from, middle);
+        let inputs: Vec<_> = (test.node(filter).inputs.iter())
+            .map(|input| input.from)
+            .collect();
+        assert_eq!(inputs, [Some(wave), Some(range), None]);
+
+        let bar = test.field(wave, Field::Input(1));
+        test.drag(bar.center(), bar.center() - vec2(200.0, 0.0));
+        assert_eq!(test.node(wave).inputs[1].value, 0.0);
+        test.editor.run_now(Command::Undo);
+        assert_eq!(test.node(wave).inputs[1].value, 0.5);
+        // A synth is no place for the nodes of a cue.
+        let count = test.cue().nodes.len();
+        test.editor.cues.nodes = vec![wave, filter];
+        let text = test.editor.copy_cue_nodes().unwrap();
+        test.editor.cue_shortcut(&Event::Paste(text.clone()));
+        assert_eq!(test.cue().nodes.len(), count + 2);
+        test.open(3);
+        let count = test.cue().nodes.len();
+        test.editor.cue_shortcut(&Event::Paste(text));
+        assert_eq!(test.cue().nodes.len(), count);
+        test.editor.document.check_sounds().unwrap();
     }
 }

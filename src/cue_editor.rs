@@ -11,9 +11,9 @@ use crate::{
     editor::{Below, Command, Editor},
     graph_ui::View,
     material_editor::{Asset, Note},
-    sound_editor::SoundAct,
     music::Music,
     music_ui::MusicPart,
+    sound_editor::SoundAct,
     sounds::SoundAsset,
     synth::SynthKind,
 };
@@ -201,8 +201,10 @@ impl Editor {
         let part = text.strip_prefix(COPIED);
         let part = part.and_then(|part| serde_json::from_str::<Vec<CueNode>>(part).ok());
         let Some(part) = part.filter(|part| !part.is_empty()) else {
-            self.cues
-                .say("There are no nodes of a Sound Cue or a synth in the clipboard.", false);
+            self.cues.say(
+                "There are no nodes of a Sound Cue or a synth in the clipboard.",
+                false,
+            );
             return;
         };
         let corner = bounds_of(part.iter()).min;
@@ -349,7 +351,8 @@ impl Editor {
             let title = document.cue_title(node);
             let problem = match node.kind {
                 CueKind::Output { .. } | CueKind::Synth(SynthKind::Output)
-                    if node.inputs[0].from.is_none() => {
+                    if node.inputs[0].from.is_none() =>
+                {
                     "Nothing is connected to the Output, so nothing is heard.".into()
                 }
                 _ if node.kind.sound().is_some() => match (node.kind.sound().flatten())
@@ -377,11 +380,7 @@ impl Editor {
 
     /// Shows a cue in a tab.
     pub fn open_cue(&mut self, id: u32) -> Result<(), String> {
-        if self
-            .document
-            .sound(id)
-            .is_none_or(|sound| sound.has_file())
-        {
+        if self.document.sound(id).is_none_or(|sound| sound.has_file()) {
             return Err("There is no such Sound Cue, synth or music.".into());
         }
         if self.materials.quiet {

@@ -52,6 +52,7 @@ mod lamp_shadows;
 mod last_light;
 mod lens;
 mod made;
+mod made_tools;
 mod many_lights;
 mod material_editor;
 mod material_functions;

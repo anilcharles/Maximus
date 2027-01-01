@@ -2,8 +2,8 @@
 //! they meet. music.rs has what they are, and music_player.rs plays them.
 
 use egui::{
-    Align, Align2, CentralPanel, Color32, Event, Frame, Id, Key, Layout, Margin, Painter, Panel, Popup,
-    Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, vec2,
+    Align, Align2, CentralPanel, Color32, Event, Frame, Id, Key, Layout, Margin, Painter, Panel,
+    Popup, Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, vec2,
 };
 
 use crate::{
@@ -89,7 +89,11 @@ fn check_name<'a>(name: &str, mut others: impl Iterator<Item = &'a str>) -> Resu
 
 /// Gives a part another name.
 fn rename(music: &mut Music, part: MusicPart, name: &str) -> Result<(), String> {
-    fn change<'a>(all: impl Iterator<Item = (u32, &'a mut String)>, id: u32, name: &str) -> Result<(), String> {
+    fn change<'a>(
+        all: impl Iterator<Item = (u32, &'a mut String)>,
+        id: u32,
+        name: &str,
+    ) -> Result<(), String> {
         let (own, others): (Vec<_>, Vec<_>) = all.partition(|(known, _)| *known == id);
         check_name(name, others.iter().map(|(_, name)| name.as_str()))?;
         for (_, known) in own {
@@ -101,7 +105,9 @@ fn rename(music: &mut Music, part: MusicPart, name: &str) -> Result<(), String> 
     let layers = music.layers.iter_mut();
     let hits = music.hits.iter_mut();
     match part {
-        MusicPart::Section(id) => change(sections.map(|known| (known.id, &mut known.name)), id, name),
+        MusicPart::Section(id) => {
+            change(sections.map(|known| (known.id, &mut known.name)), id, name)
+        }
         MusicPart::Layer(id) => change(layers.map(|known| (known.id, &mut known.name)), id, name),
         MusicPart::Hit(id) => change(hits.map(|known| (known.id, &mut known.name)), id, name),
         MusicPart::Cell(..) => Ok(()),
@@ -131,7 +137,14 @@ fn shift(music: &mut Music, part: MusicPart, by: isize) {
 
 /// A loop as often as its section has room for it. `bar` is how long a bar takes, and `played` how much
 /// of the section is over, from 0 to 1.
-fn paint_loop(painter: &Painter, rect: Rect, facts: &Facts, [bars, every]: [u32; 2], bar: f32, played: Option<f32>) {
+fn paint_loop(
+    painter: &Painter,
+    rect: Rect,
+    facts: &Facts,
+    [bars, every]: [u32; 2],
+    bar: f32,
+    played: Option<f32>,
+) {
     let middle = rect.center().y;
     let columns = (rect.width() / 2.0).max(1.0) as usize;
     let seconds = every.max(1) as f32 * bar;
@@ -150,11 +163,17 @@ fn paint_loop(painter: &Painter, rect: Rect, facts: &Facts, [bars, every]: [u32;
         let height = (loud * rect.height() / 2.0).max(0.5);
         let x = rect.left() + column as f32 * 2.0 + 1.0;
         let color = match played {
-            Some(played) if column as f32 / columns as f32 <= played => Color32::from_rgb(190, 228, 245),
+            Some(played) if column as f32 / columns as f32 <= played => {
+                Color32::from_rgb(190, 228, 245)
+            }
             Some(_) => LIT.gamma_multiply(0.75),
             None => WAVE,
         };
-        painter.vline(x, middle - height..=middle + height, Stroke::new(1.2, color));
+        painter.vline(
+            x,
+            middle - height..=middle + height,
+            Stroke::new(1.2, color),
+        );
     }
     // Where it starts again.
     for start in (every..bars).step_by(every.max(1) as usize) {
@@ -171,23 +190,44 @@ fn dashed(painter: &Painter, rect: Rect, color: Color32) {
         rect.left_bottom(),
         rect.left_top(),
     ];
-    painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, color), 3.0, 3.0));
+    painter.extend(Shape::dashed_line(
+        &corners,
+        Stroke::new(1.0, color),
+        3.0,
+        3.0,
+    ));
 }
 
 /// A section or a file above its loop: the name, and what is at the right.
-fn title(ui: &Ui, rect: Rect, left: f32, [name, right]: [&str; 2], [color, other]: [Color32; 2], is_bold: bool) {
+fn title(
+    ui: &Ui,
+    rect: Rect,
+    left: f32,
+    [name, right]: [&str; 2],
+    [color, other]: [Color32; 2],
+    is_bold: bool,
+) {
     let small = font(SMALL);
     let galley = ui.painter().layout_no_wrap(right.into(), small, other);
     let end = rect.right() - 8.0 - galley.size().x;
     let place = Pos2::new(end, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(place, galley, other);
-    let room = Rect::from_x_y_ranges(rect.left() + left..=(end - 6.0).max(rect.left() + left), rect.y_range());
+    let room = Rect::from_x_y_ranges(
+        rect.left() + left..=(end - 6.0).max(rect.left() + left),
+        rect.y_range(),
+    );
     let letters = if is_bold { bold(13.0) } else { font(12.5) };
     text_in(ui, room, Align::Min, name, letters, color);
 }
 
 /// A bar of a part in the details: its name, which can be changed, and what it is.
-fn part_head(ui: &mut Ui, name: &str, kind: &str, field: Option<Id>, rename: bool) -> Option<String> {
+fn part_head(
+    ui: &mut Ui,
+    name: &str,
+    kind: &str,
+    field: Option<Id>,
+    rename: bool,
+) -> Option<String> {
     bar(ui, 36.0, PANEL, 10.0, |ui| {
         let (square, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
         ui.painter().rect_filled(square, 2.0, WAVE);
@@ -265,7 +305,10 @@ impl Grid<'_> {
 
     /// How much of a section is over, if it plays.
     fn played(&self, section: &Section) -> Option<f32> {
-        let place = self.place.as_ref().filter(|place| place.section == section.id)?;
+        let place = self
+            .place
+            .as_ref()
+            .filter(|place| place.section == section.id)?;
         let beats = (section.bars * self.music.beats) as f32;
         Some(((place.beat - place.start) / beats).clamp(0.0, 1.0))
     }
@@ -350,7 +393,9 @@ impl Editor {
                 MusicPart::Layer(_) if music.layers.len() < 2 => {
                     return Err("Music needs at least one layer.".into());
                 }
-                MusicPart::Section(id) | MusicPart::Layer(id) | MusicPart::Hit(id) => music.remove(id),
+                MusicPart::Section(id) | MusicPart::Layer(id) | MusicPart::Hit(id) => {
+                    music.remove(id)
+                }
             }
             Ok(())
         });
@@ -400,7 +445,10 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = 0.0;
             self.document_tabs(ui);
             self.music_toolbar(ui);
-            let size = vec2(ui.available_width(), (ui.available_height() - 26.0).max(40.0));
+            let size = vec2(
+                ui.available_width(),
+                (ui.available_height() - 26.0).max(40.0),
+            );
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             inside(ui, rect, |ui| self.music_grid(ui));
             self.music_messages(ui);
@@ -413,7 +461,12 @@ impl Editor {
             return String::new();
         };
         let Some(place) = self.music_place(id) else {
-            return if self.hearing.previews(id) { "Gets ready" } else { "Stopped" }.into();
+            return if self.hearing.previews(id) {
+                "Gets ready"
+            } else {
+                "Stopped"
+            }
+            .into();
         };
         let name = |id: u32| music.section(id).map_or("", |known| known.name.as_str());
         match place.next {
@@ -431,7 +484,10 @@ impl Editor {
         let Some((id, music)) = self.shown_music() else {
             return;
         };
-        let names = music.sections.iter().map(|known| (known.id, known.name.clone()));
+        let names = music
+            .sections
+            .iter()
+            .map(|known| (known.id, known.name.clone()));
         let names: Vec<_> = names.collect();
         let plays = self.hearing.previews(id);
         let place = self.music_place(id);
@@ -454,7 +510,9 @@ impl Editor {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for (section, name) in &names {
-                    let is_now = place.as_ref().is_some_and(|place| place.section == *section);
+                    let is_now = place
+                        .as_ref()
+                        .is_some_and(|place| place.section == *section);
                     let next = place.as_ref().and_then(|place| place.next);
                     let waits = next.is_some_and(|(next, _)| next == *section);
                     let mut button = egui::Button::new(name).selected(is_now);
@@ -483,7 +541,9 @@ impl Editor {
         let plays = self.hearing.previews(id);
         let editable = self.can_edit();
         let place = self.music_place(id);
-        let now = place.as_ref().map(|place| counted(music, place, place.beat));
+        let now = place
+            .as_ref()
+            .map(|place| counted(music, place, place.beat));
         let count = music.beats;
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let (icon, text) = match plays {
@@ -550,7 +610,8 @@ impl Editor {
         let mut new = None;
         self.edit_music(|music| {
             new = add(music);
-            new.map(drop).ok_or(format!("Music has no room for more {what}."))
+            new.map(drop)
+                .ok_or(format!("Music has no room for more {what}."))
         });
         if let Some(id) = new {
             self.cues.part = Some(part(id));
@@ -611,7 +672,11 @@ impl Editor {
     fn section_head(&mut self, ui: &mut Ui, grid: &Grid, column: usize, section: &Section) {
         let rect = Rect::from_x_y_ranges(grid.column(column), grid.top..=grid.top + HEAD);
         let part = MusicPart::Section(section.id);
-        let response = ui.interact(rect, Id::unique(("music section", section.id)), Sense::click());
+        let response = ui.interact(
+            rect,
+            Id::unique(("music section", section.id)),
+            Sense::click(),
+        );
         let played = grid.played(section);
         let waits = grid.waits(section.id);
         let painter = ui.painter_at(rect.expand(2.0));
@@ -627,12 +692,23 @@ impl Editor {
             _ if played.is_some() => ("Plays".into(), BRIGHT),
             _ => (bars_text(section.bars), SOFT),
         };
-        title(ui, head, 30.0, [&section.name, &right], [BRIGHT, color], true);
-        let square = Rect::from_center_size(head.left_center() + vec2(16.0, 0.0), Vec2::splat(20.0));
+        title(
+            ui,
+            head,
+            30.0,
+            [&section.name, &right],
+            [BRIGHT, color],
+            true,
+        );
+        let square =
+            Rect::from_center_size(head.left_center() + vec2(16.0, 0.0), Vec2::splat(20.0));
         let play = ui.interact(square, response.id.with("play"), Sense::click());
         let color = if play.hovered() { LIT } else { TEXT };
         icons::PLAY.paint(&painter, square.shrink(4.0), color);
-        if play.on_hover_text("Play it, or go here on the beat").clicked() {
+        if play
+            .on_hover_text("Play it, or go here on the beat")
+            .clicked()
+        {
             self.play_section(grid.id, &section.name);
         }
         self.section_ruler(&painter, rect.with_min_y(head.bottom()), grid, section);
@@ -646,7 +722,13 @@ impl Editor {
             if menu_item(ui, "Play", "", false, true) {
                 self.play_section(grid.id, &section.name);
             }
-            self.part_menu(ui, grid, part, ["Move Left", "Move Right"], grid.music.sections.len());
+            self.part_menu(
+                ui,
+                grid,
+                part,
+                ["Move Left", "Move Right"],
+                grid.music.sections.len(),
+            );
         });
     }
 
@@ -654,7 +736,10 @@ impl Editor {
     fn section_ruler(&self, painter: &Painter, rect: Rect, grid: &Grid, section: &Section) {
         let beats = grid.music.beats;
         let all = section.bars * beats;
-        let place = grid.place.as_ref().filter(|place| place.section == section.id);
+        let place = grid
+            .place
+            .as_ref()
+            .filter(|place| place.section == section.id);
         let first = place.map_or(1, |place| place.bars + 1);
         let wide = rect.width() / all as f32;
         // Numbers only as close as they can be read.
@@ -670,21 +755,30 @@ impl Editor {
             }
             let bar = beat / beats;
             painter.vline(x, rect.y_range(), Stroke::new(1.0, EDGE));
-            if bar % every == 0 {
+            if bar.is_multiple_of(every) {
                 let text = (first + bar).to_string();
                 let corner = Pos2::new(x + 4.0, rect.top() + 2.0);
                 painter.text(corner, Align2::LEFT_TOP, text, font(11.0), SOFT);
             }
         }
         // Where the next one starts.
-        if let Some((_, at)) = place.and_then(|place| Some((place.next?.0, place.next?.1 - place.start))) {
+        if let Some((_, at)) =
+            place.and_then(|place| Some((place.next?.0, place.next?.1 - place.start)))
+        {
             let x = rect.left() + (wide * at).clamp(0.0, rect.width() - 2.0);
             painter.vline(x, rect.y_range(), Stroke::new(3.0, WARNING));
         }
     }
 
     /// The line around a part that can be selected.
-    fn part_edge(&self, painter: &Painter, rect: Rect, part: MusicPart, response: &Response, plays: bool) {
+    fn part_edge(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        part: MusicPart,
+        response: &Response,
+        plays: bool,
+    ) {
         let line = match () {
             () if self.cues.part == Some(part) => Stroke::new(2.0, FOCUS),
             () if plays => Stroke::new(1.0, LIT.gamma_multiply(0.6)),
@@ -694,7 +788,14 @@ impl Editor {
         painter.rect_stroke(rect, 3.0, line, StrokeKind::Inside);
     }
 
-    fn part_menu(&mut self, ui: &mut Ui, grid: &Grid, part: MusicPart, moves: [&str; 2], count: usize) {
+    fn part_menu(
+        &mut self,
+        ui: &mut Ui,
+        grid: &Grid,
+        part: MusicPart,
+        moves: [&str; 2],
+        count: usize,
+    ) {
         for (name, by) in moves.into_iter().zip([-1, 1]) {
             if menu_item(ui, name, "", false, grid.editable && count > 1) {
                 self.edit_music(|music| {
@@ -718,10 +819,15 @@ impl Editor {
         let top = grid.row(grid.music.layers.len()).start() + GAP;
         let rect = Rect::from_x_y_ranges(grid.column(column), top..=top + GOES_ON);
         if column == 0 {
-            let place = Rect::from_min_size(Pos2::new(grid.left + 9.0, top), vec2(LAYER_WIDTH, GOES_ON));
+            let place =
+                Rect::from_min_size(Pos2::new(grid.left + 9.0, top), vec2(LAYER_WIDTH, GOES_ON));
             text_in(ui, place, Align::Min, "Goes on", font(SMALL), SOFT);
         }
-        let name = |id: u32| grid.music.section(id).map_or("", |known| known.name.as_str());
+        let name = |id: u32| {
+            grid.music
+                .section(id)
+                .map_or("", |known| known.name.as_str())
+        };
         let text = match section.then {
             Then::Repeats => "Repeats".to_string(),
             Then::Goes(id) => format!("Then {}", name(id)),
@@ -734,7 +840,11 @@ impl Editor {
                     let button = wide_drop(ui, &text);
                     let hint = "What comes after it, as long as no script asks for another";
                     Popup::menu(&button.on_hover_text(hint)).show(|ui| {
-                        let others = grid.music.sections.iter().filter(|known| known.id != section.id);
+                        let others = grid
+                            .music
+                            .sections
+                            .iter()
+                            .filter(|known| known.id != section.id);
                         let all = [Then::Repeats].into_iter();
                         let all = all.chain(others.map(|known| Then::Goes(known.id)));
                         for then in all.chain([Then::Ends]) {
@@ -774,8 +884,18 @@ impl Editor {
         painter.rect_filled(rect, 3.0, BAR);
         self.part_edge(&painter, rect, part, &response, false);
         let text = rect.shrink2(vec2(9.0, 0.0));
-        let line = |from: f32, to: f32| text.with_min_y(rect.top() + from).with_max_y(rect.top() + to);
-        text_in(ui, line(17.0, 37.0), Align::Min, &layer.name, bold(13.0), BRIGHT);
+        let line = |from: f32, to: f32| {
+            text.with_min_y(rect.top() + from)
+                .with_max_y(rect.top() + to)
+        };
+        text_in(
+            ui,
+            line(17.0, 37.0),
+            Align::Min,
+            &layer.name,
+            bold(13.0),
+            BRIGHT,
+        );
         let level = grid.music.level(layer, &self.hearing.try_values);
         let meter = line(41.0, 45.0);
         painter.rect_filled(meter, 1.0, FIELD);
@@ -783,7 +903,8 @@ impl Editor {
         painter.rect_filled(filled, 1.0, LIT.gamma_multiply(0.85));
         let words = match &layer.by {
             Some(by) => {
-                let [low, high] = [layer.silent_at, layer.full_at].map(|at| short_number(at.into()));
+                let [low, high] =
+                    [layer.silent_at, layer.full_at].map(|at| short_number(at.into()));
                 format!("{by} {low} to {high}")
             }
             None => "Always heard".into(),
@@ -796,22 +917,45 @@ impl Editor {
             self.cues.part = Some(part);
         }
         response.context_menu(|ui| {
-            self.part_menu(ui, grid, part, ["Move Up", "Move Down"], grid.music.layers.len());
+            self.part_menu(
+                ui,
+                grid,
+                part,
+                ["Move Up", "Move Down"],
+                grid.music.layers.len(),
+            );
         });
     }
 
     /// The facts of a file, and its name. Without facts, it could not be read or is not read yet.
-    fn loop_facts(&mut self, sound: u32) -> (String, Option<Result<std::sync::Arc<Facts>, String>>) {
+    fn loop_facts(
+        &mut self,
+        sound: u32,
+    ) -> (String, Option<Result<std::sync::Arc<Facts>, String>>) {
         let Some(known) = self.document.sound(sound).cloned() else {
             return (String::new(), None);
         };
-        (known.name.clone(), self.sound_facts.get(&known.file).cloned())
+        (
+            known.name.clone(),
+            self.sound_facts.get(&known.file).cloned(),
+        )
     }
 
-    fn music_cell(&mut self, ui: &mut Ui, grid: &Grid, [column, row]: [usize; 2], section: &Section, layer: &Layer) {
+    fn music_cell(
+        &mut self,
+        ui: &mut Ui,
+        grid: &Grid,
+        [column, row]: [usize; 2],
+        section: &Section,
+        layer: &Layer,
+    ) {
         let rect = Rect::from_x_y_ranges(grid.column(column), grid.row(row));
         let part = MusicPart::Cell(section.id, layer.id);
-        let response = ui.interact(rect, Id::unique(("music cell", section.id, layer.id)), Sense::click());
+        let response = ui.interact(
+            rect,
+            Id::unique(("music cell", section.id, layer.id)),
+            Sense::click(),
+        );
         let painter = ui.painter_at(rect.expand(2.0));
         let played = grid.played(section);
         let cell = grid.music.cell(section.id, layer.id);
@@ -824,7 +968,14 @@ impl Editor {
                 Some(Err(_)) => ("Can't be read".into(), HALT),
                 None => (String::new(), SOFT),
             };
-            title(ui, rect.with_max_y(rect.top() + 24.0), 9.0, [&name, &right], [BRIGHT, color], false);
+            title(
+                ui,
+                rect.with_max_y(rect.top() + 24.0),
+                9.0,
+                [&name, &right],
+                [BRIGHT, color],
+                false,
+            );
             if let Some(Ok(facts)) = &facts {
                 let mut painter = painter.clone();
                 let level = grid.music.level(layer, &self.hearing.try_values);
@@ -839,9 +990,19 @@ impl Editor {
             let is_selected = self.cues.part == Some(part);
             match is_selected {
                 true => self.part_edge(&painter, rect, part, &response, false),
-                false => dashed(&painter, rect.shrink(0.5), if response.hovered() { EDGE } else { LINE }),
+                false => dashed(
+                    &painter,
+                    rect.shrink(0.5),
+                    if response.hovered() { EDGE } else { LINE },
+                ),
             }
-            painter.text(rect.center(), Align2::CENTER_CENTER, "Empty", font(SMALL), DIM);
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Empty",
+                font(SMALL),
+                DIM,
+            );
         }
         if let Some(sound) = self.dropped_file(ui, grid, rect, &response) {
             self.cues.part = Some(part);
@@ -860,14 +1021,26 @@ impl Editor {
             {
                 self.sound_act(SoundAct::Listen(cell.sound));
             }
-            if menu_item(ui, "Remove", "Delete", false, grid.editable && cell.is_some()) {
+            if menu_item(
+                ui,
+                "Remove",
+                "Delete",
+                false,
+                grid.editable && cell.is_some(),
+            ) {
                 self.put_loop(section.id, layer.id, None);
             }
         });
     }
 
     /// A file of the assets that is let go over something.
-    fn dropped_file(&mut self, ui: &Ui, grid: &Grid, rect: Rect, response: &Response) -> Option<u32> {
+    fn dropped_file(
+        &mut self,
+        ui: &Ui,
+        grid: &Grid,
+        rect: Rect,
+        response: &Response,
+    ) -> Option<u32> {
         let asset = response.dnd_hover_payload::<Asset>()?;
         let Asset::Sound(id) = *asset else {
             return None;
@@ -876,7 +1049,8 @@ impl Editor {
             return None;
         }
         let stroke = Stroke::new(2.0, FOCUS);
-        ui.painter().rect_stroke(rect, 3.0, stroke, StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(rect, 3.0, stroke, StrokeKind::Inside);
         response.dnd_release_payload::<Asset>()?;
         Some(id)
     }
@@ -900,8 +1074,22 @@ impl Editor {
         let y = top..=top + SHORT;
         let left = Rect::from_x_y_ranges(grid.left + 9.0..=grid.left + LAYER_WIDTH, y.clone());
         let line = |from: f32, to: f32| left.with_min_y(top + from).with_max_y(top + to);
-        text_in(ui, line(14.0, 34.0), Align::Min, "Short Hits", bold(13.0), BRIGHT);
-        text_in(ui, line(34.0, 50.0), Align::Min, "Play once, on the beat", font(SMALL), SOFT);
+        text_in(
+            ui,
+            line(14.0, 34.0),
+            Align::Min,
+            "Short Hits",
+            bold(13.0),
+            BRIGHT,
+        );
+        text_in(
+            ui,
+            line(34.0, 50.0),
+            Align::Min,
+            "Play once, on the beat",
+            font(SMALL),
+            SOFT,
+        );
         for (place, hit) in grid.music.hits.iter().enumerate() {
             let rect = Rect::from_x_y_ranges(grid.column(place), y.clone());
             self.short_hit(ui, grid, rect, place, hit);
@@ -910,14 +1098,25 @@ impl Editor {
         let rect = Rect::from_x_y_ranges(*x.start()..=x.start() + 84.0, y);
         let response = ui.interact(rect, Id::unique("new short hit"), Sense::click());
         let painter = ui.painter_at(rect.expand(2.0));
-        dashed(&painter, rect.shrink(0.5), if response.hovered() { EDGE } else { LINE });
-        painter.text(rect.center(), Align2::CENTER_CENTER, "+ Add", font(NORMAL), SOFT);
+        dashed(
+            &painter,
+            rect.shrink(0.5),
+            if response.hovered() { EDGE } else { LINE },
+        );
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "+ Add",
+            font(NORMAL),
+            SOFT,
+        );
         if let Some(sound) = self.dropped_file(ui, grid, rect, &response) {
             self.add_hit(sound);
         }
         if grid.editable {
             let mut new = None;
-            let response = response.on_hover_text("A sound that scripts play on the beat, such as a drum roll");
+            let response = response
+                .on_hover_text("A sound that scripts play on the beat, such as a drum roll");
             Popup::menu(&response).show(|ui| new = self.file_menu(ui, None, false).flatten());
             if let Some(sound) = new {
                 self.add_hit(sound);
@@ -938,16 +1137,24 @@ impl Editor {
             dashed(&painter, rect, WARNING);
         }
         let (right, color) = match &facts {
-            _ if waits => (hit.starts.name().trim_start_matches("At ").to_string(), WARNING),
+            _ if waits => (
+                hit.starts.name().trim_start_matches("At ").to_string(),
+                WARNING,
+            ),
             Some(Ok(facts)) => (length_text(facts.length), SOFT),
             Some(Err(_)) => ("Can't be read".into(), HALT),
             None => (String::new(), SOFT),
         };
         let head = rect.with_max_y(rect.top() + 26.0);
         title(ui, head, 28.0, [&hit.name, &right], [BRIGHT, color], false);
-        let square = Rect::from_center_size(head.left_center() + vec2(15.0, 0.0), Vec2::splat(20.0));
+        let square =
+            Rect::from_center_size(head.left_center() + vec2(15.0, 0.0), Vec2::splat(20.0));
         let play = ui.interact(square, response.id.with("play"), Sense::click());
-        icons::PLAY.paint(&painter, square.shrink(4.5), if play.hovered() { LIT } else { TEXT });
+        icons::PLAY.paint(
+            &painter,
+            square.shrink(4.5),
+            if play.hovered() { LIT } else { TEXT },
+        );
         let hint = match grid.plays {
             true => "Play it on the beat",
             false => "Play its file. While the music plays, it comes on the beat",
@@ -980,7 +1187,12 @@ impl Editor {
     }
 
     /// The files of the assets in a menu. The inner nothing is for none of them.
-    fn file_menu(&self, ui: &mut Ui, chosen: Option<u32>, can_be_none: bool) -> Option<Option<u32>> {
+    fn file_menu(
+        &self,
+        ui: &mut Ui,
+        chosen: Option<u32>,
+        can_be_none: bool,
+    ) -> Option<Option<u32>> {
         let mut new = None;
         tall_menu(ui, |ui| {
             if can_be_none && menu_item(ui, "None", "", chosen.is_none(), true) {
@@ -1038,14 +1250,20 @@ impl Editor {
                     }
                 }
                 Some(own @ MusicPart::Section(section)) => {
-                    let Some(section) = music.section(section) else { return };
+                    let Some(section) = music.section(section) else {
+                        return;
+                    };
                     self.part_name(ui, own, &section.name, "Section", focus);
-                    section_named(ui, "music section", "Section", |ui| self.section_rows(ui, section));
+                    section_named(ui, "music section", "Section", |ui| {
+                        self.section_rows(ui, section)
+                    });
                 }
                 Some(own @ MusicPart::Layer(row)) => {
                     let Some(layer) = layer(row) else { return };
                     self.part_name(ui, own, &layer.name, "Layer", focus);
-                    section_named(ui, "music layer", "Layer", |ui| self.layer_rows(ui, &music, layer));
+                    section_named(ui, "music layer", "Layer", |ui| {
+                        self.layer_rows(ui, &music, layer)
+                    });
                 }
                 Some(own @ MusicPart::Hit(hit)) => {
                     let hit = music.hits.iter().find(|known| known.id == hit);
@@ -1077,15 +1295,28 @@ impl Editor {
                 self.put_loop(section, layer, new);
             }
             let Some(cell) = cell else {
-                ui.label(soft("It is played again and again on the beat, as long as the section plays."));
+                ui.label(soft(
+                    "It is played again and again on the beat, as long as the section plays.",
+                ));
                 return;
             };
             let mut volume = cell.volume;
-            bar_row(ui, "Volume", NAMES, &mut volume, 1.0, VOLUME, "", "How loud this loop is");
+            bar_row(
+                ui,
+                "Volume",
+                NAMES,
+                &mut volume,
+                1.0,
+                VOLUME,
+                "",
+                "How loud this loop is",
+            );
             if volume != cell.volume {
                 self.edit_music(|music| {
                     let cells = music.cells.iter_mut();
-                    let own = |cell: &&mut crate::music::Cell| (cell.section, cell.layer) == (section, layer);
+                    let own = |cell: &&mut crate::music::Cell| {
+                        (cell.section, cell.layer) == (section, layer)
+                    };
                     cells.filter(own).for_each(|cell| cell.volume = volume);
                     Ok(())
                 });
@@ -1093,7 +1324,11 @@ impl Editor {
             if let Some((_, Some(Ok(facts)))) = &facts {
                 let bars = bars_of(facts.length, music.tempo, music.beats);
                 wide_property(ui, "Length", NAMES, false, |ui| {
-                    ui.label(soft(format!("{}, {}", bars_text(bars), length_text(facts.length))));
+                    ui.label(soft(format!(
+                        "{}, {}",
+                        bars_text(bars),
+                        length_text(facts.length)
+                    )));
                 });
                 let wanted = (bars * music.beats) as f32 * 60.0 / music.tempo;
                 // A loop that is a little too short has a hole, and a longer one rings on.
@@ -1123,11 +1358,28 @@ impl Editor {
                 .on_hover_text("Loops that are shorter repeat until it is over");
         });
         new.bars = bars.round() as u32;
-        starts_row(ui, "Changes", &mut new.starts, "When the music goes here after a script asked for it");
+        starts_row(
+            ui,
+            "Changes",
+            &mut new.starts,
+            "When the music goes here after a script asked for it",
+        );
         let hint = "How long the one before takes to get silent, while this one gets loud";
         bar_row(ui, "Fade", NAMES, &mut new.fade, 1.0, FADE, " beats", hint);
-        bar_row(ui, "Volume", NAMES, &mut new.volume, 1.0, VOLUME, "", "How loud the section is");
-        ui.label(soft(format!("A script goes here with sound.section({:?}).", section.name)));
+        bar_row(
+            ui,
+            "Volume",
+            NAMES,
+            &mut new.volume,
+            1.0,
+            VOLUME,
+            "",
+            "How loud the section is",
+        );
+        ui.label(soft(format!(
+            "A script goes here with sound.section({:?}).",
+            section.name
+        )));
         if new != *section {
             self.edit_section(section.id, |known| *known = new);
         }
@@ -1152,7 +1404,11 @@ impl Editor {
                 }
                 menu_line(ui);
                 if menu_item(ui, "New Parameter", "", false, true) {
-                    let taken: Vec<_> = music.parameters.iter().map(|known| known.name.as_str()).collect();
+                    let taken: Vec<_> = music
+                        .parameters
+                        .iter()
+                        .map(|known| known.name.as_str())
+                        .collect();
                     by = Some(Some(crate::material_editor::free_name("Intensity", &taken)));
                 }
             });
@@ -1164,7 +1420,10 @@ impl Editor {
             });
             return;
         }
-        let parameter = music.parameters.iter().find(|known| layer.by.as_ref() == Some(&known.name));
+        let parameter = music
+            .parameters
+            .iter()
+            .find(|known| layer.by.as_ref() == Some(&known.name));
         let Some(parameter) = parameter else { return };
         let mut name = None;
         wide_property(ui, "Parameter", NAMES, false, |ui| {
@@ -1181,12 +1440,24 @@ impl Editor {
         let mut new = layer.clone();
         let mut first = parameter.value;
         let hint = "Up to this, nothing of the layer is heard";
-        bar_row(ui, "Silent at", NAMES, &mut new.silent_at, 0.3, LEVEL, "", hint);
+        bar_row(
+            ui,
+            "Silent at",
+            NAMES,
+            &mut new.silent_at,
+            0.3,
+            LEVEL,
+            "",
+            hint,
+        );
         let hint = "From this on, it is as loud as it gets";
         bar_row(ui, "Full at", NAMES, &mut new.full_at, 0.7, LEVEL, "", hint);
         let hint = "What the parameter is until a script says something else";
         bar_row(ui, "At first", NAMES, &mut first, 0.0, LEVEL, "", hint);
-        ui.label(soft(format!("A script changes it with sound.set({:?}, 0.5).", parameter.name)));
+        ui.label(soft(format!(
+            "A script changes it with sound.set({:?}, 0.5).",
+            parameter.name
+        )));
         let has_changed = new != *layer || first != parameter.value;
         if name.is_none() && !has_changed {
             return;
@@ -1217,9 +1488,26 @@ impl Editor {
         if let Some(Some(sound)) = self.file_row(ui, Some(hit.sound), false) {
             new.sound = sound;
         }
-        starts_row(ui, "Starts", &mut new.starts, "When it is heard after a script asked for it");
-        bar_row(ui, "Volume", NAMES, &mut new.volume, 1.0, VOLUME, "", "How loud it is");
-        ui.label(soft(format!("A script plays it with sound.hit({:?}).", hit.name)));
+        starts_row(
+            ui,
+            "Starts",
+            &mut new.starts,
+            "When it is heard after a script asked for it",
+        );
+        bar_row(
+            ui,
+            "Volume",
+            NAMES,
+            &mut new.volume,
+            1.0,
+            VOLUME,
+            "",
+            "How loud it is",
+        );
+        ui.label(soft(format!(
+            "A script plays it with sound.hit({:?}).",
+            hit.name
+        )));
         if new != *hit {
             self.edit_music(|music| {
                 for known in &mut music.hits {
@@ -1236,13 +1524,17 @@ impl Editor {
     fn music_problem(&mut self) -> Option<String> {
         let (_, music) = self.shown_music()?;
         if music.cells.is_empty() {
-            return Some("Nothing is heard yet. Drag a sound from the assets into a section.".into());
+            return Some(
+                "Nothing is heard yet. Drag a sound from the assets into a section.".into(),
+            );
         }
         let sounds: Vec<_> = music.sounds().collect();
-        sounds.into_iter().find_map(|sound| match self.loop_facts(sound) {
-            (name, Some(Err(_))) => Some(format!("The file of {name} could not be read.")),
-            _ => None,
-        })
+        sounds
+            .into_iter()
+            .find_map(|sound| match self.loop_facts(sound) {
+                (name, Some(Err(_))) => Some(format!("The file of {name} could not be read.")),
+                _ => None,
+            })
     }
 
     fn music_messages(&mut self, ui: &mut Ui) {
@@ -1305,7 +1597,12 @@ fn paint_count(ui: &mut Ui, now: Option<Counted>, beats: u32) {
         Some(now) => [now.bar.to_string(), now.beat.to_string()],
         None => ["–", "–"].map(String::from),
     };
-    for (x, text, is_name) in [(9.0, "Bar", true), (33.0, &bar, false), (62.0, "Beat", true), (92.0, &beat, false)] {
+    for (x, text, is_name) in [
+        (9.0, "Bar", true),
+        (33.0, &bar, false),
+        (62.0, "Beat", true),
+        (92.0, &beat, false),
+    ] {
         let (letters, color) = match is_name {
             true => (font(NORMAL), SOFT),
             false => (bold(13.0), BRIGHT),
@@ -1318,4 +1615,120 @@ fn paint_count(ui: &mut Ui, now: Option<Counted>, beats: u32) {
         painter.rect_filled(square, 1.5, if is_lit { LIT } else { EDGE });
     }
     response.on_hover_text("Where the music is");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cue_graph::tests::Test, editor::Command, music::Then};
+
+    fn music(test: &Test) -> &Music {
+        test.editor.shown_music().expect("it is open").1
+    }
+
+    /// New music, open in its tab. The sounds 1 and 2 are files.
+    fn opened() -> Test {
+        let mut test = Test::new();
+        let made = test.editor.sound_act_now(SoundAct::NewMusic);
+        test.open(made.unwrap().unwrap());
+        test
+    }
+
+    #[test]
+    fn music_is_built_from_sections_layers_and_loops() {
+        let mut test = opened();
+        assert!(test.editor.music_problem().is_some());
+        for (button, sections, layers) in [("Add Section", 2, 1), ("Add Layer", 2, 2)] {
+            let at = test.place_of_text(button);
+            test.click(at);
+            assert_eq!(music(&test).sections.len(), sections);
+            assert_eq!(music(&test).layers.len(), layers);
+        }
+        let [calm, fight] = [0, 1].map(|place| music(&test).sections[place].id);
+        let drums = music(&test).layers[0].id;
+        test.editor.put_loop(fight, drums, Some(1));
+        test.editor.keep_step();
+        test.draw(Vec::new());
+        // A click selects it, and Delete takes only the loop away.
+        let at = test.place_of_text("One");
+        test.click(at);
+        assert_eq!(test.editor.cues.part, Some(MusicPart::Cell(fight, drums)));
+        test.editor.run_now(Command::Delete);
+        assert!(music(&test).cells.is_empty() && music(&test).sections.len() == 2);
+        test.editor.keep_step();
+        test.editor.run_now(Command::Undo);
+        assert_eq!(music(&test).cell(fight, drums).unwrap().sound, 1);
+
+        let at = test.place_of_text("Section 2");
+        test.click(at);
+        assert_eq!(test.editor.cues.part, Some(MusicPart::Section(fight)));
+        test.editor
+            .edit_section(calm, |section| section.then = Then::Goes(fight));
+        test.editor.cues.part = Some(MusicPart::Section(fight));
+        test.editor.run_now(Command::Delete);
+        // The loop is gone with it, and what came before doesn't go there any more.
+        assert!(music(&test).cells.is_empty());
+        assert_eq!(music(&test).sections[0].then, Then::Repeats);
+        // The last one stays.
+        test.editor.cues.part = Some(MusicPart::Section(calm));
+        test.editor.run_now(Command::Delete);
+        assert_eq!(music(&test).sections.len(), 1);
+        assert!(test.editor.cues.note.as_ref().unwrap().is_error);
+        test.editor.document.check_sounds().unwrap();
+    }
+
+    #[test]
+    fn short_hits_and_names() {
+        let mut test = opened();
+        for _ in 0..2 {
+            test.editor.keep_step();
+            test.editor.add_hit(1);
+        }
+        test.editor.keep_step();
+        test.draw(Vec::new());
+        let hits = music(&test).hits.clone();
+        assert_eq!([hits[0].name.as_str(), &hits[1].name], ["One", "One 1"]);
+        let wrong = |music: &mut Music| rename(music, MusicPart::Hit(hits[1].id), "one");
+        test.editor.edit_music(wrong);
+        assert!(test.editor.cues.note.take().unwrap().is_error);
+        test.editor
+            .edit_music(|music| rename(music, MusicPart::Hit(hits[1].id), "Boom"));
+        test.editor.keep_step();
+        assert_eq!(music(&test).hits[1].name, "Boom");
+        // What it plays is not deleted.
+        test.editor.run_now(Command::Sound(SoundAct::Delete(1)));
+        assert!(test.editor.alert.take().is_some());
+        // Undo can take away what is selected.
+        test.editor.cues.part = Some(MusicPart::Hit(hits[1].id));
+        for _ in 0..2 {
+            test.editor.run_now(Command::Undo);
+        }
+        test.draw(Vec::new());
+        assert_eq!(music(&test).hits.len(), 1);
+        assert_eq!(test.editor.cues.part, None);
+    }
+
+    #[test]
+    fn sections_move_and_beats_are_counted() {
+        let mut music = Music::default();
+        let first = music.sections[0].id;
+        let second = music.add_section().unwrap();
+        shift(&mut music, MusicPart::Section(second), -1);
+        assert_eq!(music.sections[0].id, second);
+        // There is nothing further left.
+        shift(&mut music, MusicPart::Section(second), -1);
+        assert_eq!(music.sections[1].id, first);
+        let place = Place {
+            section: first,
+            start: 32.0,
+            bars: 8,
+            beat: 32.0,
+            next: None,
+        };
+        let at = |at| counted(&music, &place, at);
+        assert_eq!(at(32.0), Counted { bar: 9, beat: 1 });
+        assert_eq!(at(37.5), Counted { bar: 10, beat: 2 });
+        assert_eq!(starts_at(&music, &place, 40.0), "Starts at bar 11");
+        assert_eq!(starts_at(&music, &place, 41.0), "Starts at bar 11, beat 2");
+    }
 }

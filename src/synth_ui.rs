@@ -1,7 +1,9 @@
 //! What the editor shows of a synth around its nodes: the wave and the tones that it makes, and the rows
 //! of its nodes in the details. cue_ui.rs has everything that synths share with Sound Cues.
 
-use egui::{Align2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{
+    Align2, Color32, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, vec2,
+};
 
 use crate::{
     cue_graph::{Field, LIT, WORD, facts_of, rough, set_field},
@@ -69,8 +71,8 @@ fn bars(sound: &[f32], rate: f32) -> [f32; BARS] {
         let from = (low.round() as usize).min(all.len() - 1);
         let to = (high.round() as usize).clamp(from + 1, all.len());
         let strong = all[from..to].iter().copied().fold(0.0, f32::max);
-        // From 72 decibels below the loudest.
-        ((20.0 * strong.max(1e-9).log10() + 72.0) / 72.0).clamp(0.0, 1.0)
+        // From 60 decibels below the loudest.
+        ((20.0 * strong.max(1e-9).log10() + 60.0) / 60.0).clamp(0.0, 1.0)
     })
 }
 
@@ -215,10 +217,7 @@ impl Editor {
         if let Some((name, all, chosen)) = kind.choices() {
             let mut new = None;
             wide_property(ui, name, names, false, |ui| {
-                new = match all.len() > 3 {
-                    true => tight_choices(ui, all, Some(chosen)),
-                    false => choices(ui, all, Some(chosen)),
-                };
+                new = tight_choices(ui, all, Some(chosen));
             });
             if let Some(new) = new {
                 self.edit_cue(|cue| {
@@ -244,7 +243,8 @@ impl Editor {
                 format!("{}{}", rough(now), line.unit)
             });
             wide_property(ui, line.name, names, false, |ui| {
-                let hint = "It comes from another node. Alt click its pin in the graph to set it here";
+                let hint =
+                    "It comes from another node. Alt click its pin in the graph to set it here";
                 wired_bar(ui, way, &text, hint);
             });
         }
@@ -283,7 +283,9 @@ mod tests {
         };
         for tone in [100.0, 440.0, 5000.0] {
             let all = bars(&sound(tone), RATE);
-            let most = (0..BARS).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap();
+            let most = (0..BARS)
+                .max_by(|a, b| all[*a].total_cmp(&all[*b]))
+                .unwrap();
             let wanted = place_of(tone) * BARS as f32;
             let away = (most as f32 + 0.5 - wanted).abs();
             assert!(away < 1.6, "{tone} Hz is at {most}, not {wanted}");

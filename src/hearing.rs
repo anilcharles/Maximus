@@ -1822,6 +1822,48 @@ mod tests {
     }
 
     #[test]
+    fn music_keeps_its_beat_without_speakers() {
+        let mut music = music::Music::default();
+        let calm = music.sections[0].id;
+        let fight = music.add_section().unwrap();
+        music.sections[1].name = "Fight".into();
+        let mut test = Test::new(Vec::new());
+        let mut asset = (*test.document.sounds[0]).clone();
+        (asset.id, asset.name, asset.music) = (8, "Chase".into(), Some(music));
+        asset.file = Default::default();
+        test.document.sounds.push(Arc::new(asset));
+        let mut unheard = Unheard::new(&test.document);
+        let place = |unheard: &mut Unheard, now: f32| {
+            unheard.over(now);
+            unheard.beats(&test.document, now)[0].1.clone()
+        };
+        unheard.follow(&test.document, Order::Play(1, 8, At::Everywhere), 1.0);
+        // Two beats in a second.
+        let now = place(&mut unheard, 3.25);
+        assert!(
+            now.section == calm && (now.beat - 4.5).abs() < 0.1,
+            "{now:?}"
+        );
+        let go = Order::Set(1, word(SECTION), Value::Word(word("fight")));
+        unheard.follow(&test.document, go, 3.25);
+        assert_eq!(place(&mut unheard, 4.9).section, calm);
+        let now = place(&mut unheard, 5.1);
+        assert!(now.section == fight && now.start == 8.0, "{now:?}");
+    }
+
+    #[test]
+    fn a_synth_is_one_sound_of_its_object() {
+        let mut test = with_cue(Cue::first_synth());
+        let plain = Test::new(vec![sound(AHEAD)]).one(0.1);
+        // It goes on by itself, so it starts with the scene and never ends.
+        let told = test.one(3.0);
+        assert_eq!((told.sound, told.place), (8, plain.place));
+        assert_eq!(told.volume, plain.volume);
+        test.orders = vec![Order::Stop(OWN, 0.0)];
+        assert!(test.after(0.2).0.is_empty());
+    }
+
+    #[test]
     fn a_pause_stops_all_but_what_goes_on() {
         let mut test = Test::new(vec![sound(AHEAD)]);
         test.paused = true;
