@@ -19,7 +19,7 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
+| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
@@ -55,7 +55,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 
 | Feature | M1 Max | Effect |
 |---|---|---|
-| 64-bit atomics | No. They need Apple8 (M2) or newer | Nanite's usual software rasterizer can't be used as published |
+| 64-bit atomics | No. They need Apple8 (M2) or newer | Virtualized geometry can't draw tiny triangles with a compute shader there, [as it does elsewhere](virtualized-geometry.md#how-it-works) |
 | Ray queries | Reported on macOS 15 or newer, but **the chip has no ray tracing hardware**, so they run in software | The flag must never be read as "has hardware ray tracing" |
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
@@ -77,7 +77,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
 | [Open Image Denoise](https://github.com/RenderKit/oidn) 2.5.1 | Apache-2.0 | In use, for path-traced pictures that stand still. Downloaded by `get-denoiser.sh`, and opened with `libloading` 0.8 (ISC) while the program runs. `half` 2.7 (MIT or Apache-2.0) reads its numbers |
 | [lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html), a part of Mesa, with LLVM | MIT, and Apache-2.0 with exceptions for LLVM | In use, to follow light on the processor of a Mac or on Linux. `ash` 0.38 (MIT or Apache-2.0) opens it. `get-cpu-renderer.sh` downloads it for a Mac, as Homebrew builds it |
-| [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) 1.9 | MIT and the University of Illinois license | In use on Windows, only to follow light on the processor: the compiler that comes with Windows knows no ray queries. Downloaded by `get-cpu-renderer.sh` |
+| [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) 1.9 | MIT and the University of Illinois license | In use on Windows, for graphics cards without Vulkan and to follow light on the processor: the compiler that comes with Windows knows no ray queries. Downloaded by `get-cpu-renderer.sh` |
 | [Steam Audio](https://github.com/ValveSoftware/steam-audio) 4.8.1 | Apache-2.0 | In use, for binaural sound and sounds that come back from walls. Downloaded by `get-steam-audio.sh`, and opened with `libloading` while the program runs |
 | `intel_tex_2` 0.5 (Intel's ISPC texture compressor) | MIT or Apache-2.0 | In use, to compress textures to BC7. Contains compiled code for each platform. `block_compression` 0.11, all in Rust, gave the same quality but took about 10 times as long |
 | `bcdec_rs` 0.2 | MIT | In use, to read BC7 for graphics cards that can't, and to check it |
@@ -114,8 +114,8 @@ Foundations first, then techniques that others depend on, then the most complex.
     memory, but a frame takes longer.
 11. **Variable rate shading**, if step 7 leaves a reason for it.
 12. **Last: virtual shadow maps, Lumen-style GI, virtualized geometry.**
-    Virtual shadow maps are built, see step 4. [Virtualized geometry](virtualized-geometry.md) is built too, without 64-bit atomics, and off by
-    default. It was not clearly faster than whole meshes on the M1 Max, and thins out distant trees.
+    Virtual shadow maps are built, see step 4. [Virtualized geometry](virtualized-geometry.md) is built too, and off by
+    default. Where there are 64-bit atomics, it draws tiny triangles with a compute shader. It was not clearly faster than whole meshes on the M1 Max, and thins out distant trees.
 13. **The winners together**, then the presets. Done for what was kept so far. Repeat it after
     every new winner.
 
@@ -353,12 +353,34 @@ At 480×270, with a camera 6 m higher than usual, on a software graphics card. T
 **The speed on the M1 Max is not measured yet**, so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+impostors`.
 
+### Voxel trees
+
+A detailed fir has millions of triangles, and far away each is much smaller than a pixel. Simpler meshes don't help
+leaves much: with fewer triangles, the crown gets thin. With `voxeltrees`, distant leaves are drawn as voxels the
+size of a pixel, an idea from [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage).
+
+- Each mesh of leaves becomes a list of up to 262,144 places on its surface, all for equally much of it, without those
+  in holes. Each has a color, a direction and how rough it is, in 16 bytes, so no image is read while drawing.
+- Any first part of the list is spread evenly over the plant. Each view takes 1.5 for every pixel of surface, as some
+  hide others. Those seen from the side are left out by chance, so that a leaf covers as much as its triangles would.
+- One voxel is drawn as one point. Every graphics card can do that, also those without the 64-bit atomics or mesh
+  shaders that Nanite needs, such as the M1.
+- A plant changes to voxels once its triangles are smaller than a pixel. The camera and each part of the sun's shadow
+  decide that for themselves.
+
+Trunks, materials made of nodes, glowing, see-through and animated things, lamp shadows and virtual shadow maps keep
+their meshes, and so do rays. The lists are made in the background when a scene is opened.
+
+@@TIMES@@
+
+It is off in every preset. Switch it on in the Render tab, or with `--with high+voxeltrees`.
+
 ### Virtual shadow maps
 
 The usual shadow maps of the sun end 120 m from the camera. With `virtualshadows`, there are shadows as far
 as the picture shows anything, with texels about as small as its pixels. The shadow has ten levels of detail, cut into pages of 128×128 texels.
 Each frame notes which pages its pixels need, and only those are drawn, one or two frames later, or a few more if there are many. Until
-then a coarser page is shown. Pages stay until something in them moves, the scene is edited or the sun
+then a coarser page is shown. Pages stay until something in them moves, an edit changes what casts shadows or the sun
 turns, so where nothing moves, they cost no drawing.
 
 A tree 210 m away and its shadow, through a long lens, compared with the path tracer: the usual shadow maps show no

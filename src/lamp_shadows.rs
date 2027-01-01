@@ -1,14 +1,13 @@
 //! Shadows of the lamps that matter most: the scene as such a lamp sees it, in six directions.
 
 use glam::{Mat4, Vec3, camera::rh};
-use wgpu::TextureUsages as Usage;
 
 use crate::{
     camera::Camera,
     profiler::Profiler,
     scene::Light,
     scene_data::SceneData,
-    shadows::{self, Caster, FORMAT},
+    shadows::{self, Caster},
     visibility::{FIRST_LAMP_VIEW, Visibility},
 };
 
@@ -90,24 +89,10 @@ impl LampShadows {
         on: bool,
     ) -> Self {
         let size = if on { SIZE } else { 1 };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lamp shadows"),
-            size: wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: VIEWS as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+        let (map, parts) = shadows::layers(device, "lamp shadows", size, VIEWS);
         Self {
-            map: texture.create_view(&Default::default()),
-            parts: shadows::layers(&texture),
+            map,
+            parts,
             bindings: bind(device, caster, frame_buffer, data, visibility),
         }
     }
@@ -148,8 +133,7 @@ impl LampShadows {
                 "lamp shadows",
                 &self.parts[index],
                 &self.bindings[index],
-                (data, visibility, FIRST_LAMP_VIEW + index),
-                None,
+                (data, visibility, FIRST_LAMP_VIEW + index, None),
                 timer,
             );
         }

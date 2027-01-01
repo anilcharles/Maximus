@@ -139,10 +139,7 @@ impl Mesh {
 
     /// Puts its vertices where the bones that it follows are.
     pub fn follow(&mut self, joints: &[Mat4]) {
-        for (vertex, skin) in self.vertices.iter_mut().zip(&self.skin) {
-            let (position, normal) = skin.moved(joints);
-            (vertex.position, vertex.normal) = (position.to_array(), normal.to_array());
-        }
+        bend(&mut self.vertices, &self.skin, joints);
         let first = self.skin.first().map(|skin| skin.joints[0] as usize);
         if first.is_some_and(|joint| joints[joint].determinant() < 0.0) {
             // A mirrored mesh would be inside out.
@@ -320,17 +317,16 @@ impl Mesh {
 
     /// Without simpler versions, and with every vertex where its bones move it.
     pub fn bent(&self, joints: &[Mat4]) -> Self {
-        let mut bent = Self {
-            lods: Vec::new(),
+        let mut vertices = self.own_vertices().to_vec();
+        bend(&mut vertices, &self.skin, joints);
+        Self {
+            uvs: self.uvs[..self.uvs.len().min(vertices.len())].to_vec(),
+            vertices,
+            indices: self.indices.clone(),
             skin: Vec::new(),
-            ..self.clone()
+            lods: Vec::new(),
+            ..*self
         }
-        .without_lods();
-        for (vertex, skin) in bent.vertices.iter_mut().zip(&self.skin) {
-            let (position, normal) = skin.moved(joints);
-            (vertex.position, vertex.normal) = (position.into(), normal.into());
-        }
-        bent
     }
 
     /// How far a ray goes until it hits the mesh, in lengths of `along`. From "Fast, Minimum Storage
@@ -387,6 +383,14 @@ impl Mesh {
         let center = (low + high) / 2.0;
         let radius = points().map(|p| p.distance(center)).fold(0.0, f32::max);
         (center, radius)
+    }
+}
+
+/// Moves vertices to where the bones that they follow are.
+fn bend(vertices: &mut [Vertex], skin: &[SkinVertex], joints: &[Mat4]) {
+    for (vertex, skin) in vertices.iter_mut().zip(skin) {
+        let (position, normal) = skin.moved(joints);
+        (vertex.position, vertex.normal) = (position.to_array(), normal.to_array());
     }
 }
 

@@ -96,6 +96,12 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
             "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Resolution \
              is below 100%.",
         ),
+        "voxeltrees" => (
+            "Saves time",
+            GO,
+            "Measured on a Mac with an M1 Max: a forest with detailed trees is drawn in about half the \
+             time.",
+        ),
         "demandprobes" => (
             "Same speed",
             DIM,

@@ -124,6 +124,7 @@ pub enum Edit {
     ReplacedMeshes,
 }
 
+/// The scene on the graphics card.
 pub struct SceneData {
     pub vertices: wgpu::Buffer,
     /// What bends the characters, if there are some.
@@ -196,6 +197,17 @@ impl ObjectData {
     }
 }
 
+/// Where an object is, and where it was. Keys and functions take a while to ask, so never twice
+/// for the same time.
+fn models(object: &Object, time: f32, previous_time: f32) -> [[Vec4; 3]; 2] {
+    let model = rows(object.transform_at(time));
+    let previous = match object.motion.is_some() && previous_time != time {
+        true => rows(object.transform_at(previous_time)),
+        false => model,
+    };
+    [model, previous]
+}
+
 fn object_data(
     scene: &Scene,
     meshes: &[MeshRange],
@@ -206,9 +218,10 @@ fn object_data(
 ) -> ObjectData {
     let object = &scene.objects[index];
     let mesh = &meshes[object.mesh];
+    let [model, previous_model] = models(object, time, previous_time);
     ObjectData {
-        model: rows(object.transform_at(time)),
-        previous_model: rows(object.transform_at(previous_time)),
+        model,
+        previous_model,
         material: object.material as u32,
         mesh: object.mesh as u32,
         // What is see-through is in none.
@@ -229,11 +242,15 @@ fn object_data(
 }
 
 fn water_data(scene: &Scene, time: f32, previous_time: f32) -> Vec<ObjectData> {
-    let waters = scene.waters.iter().map(|water| ObjectData {
-        previous_model: rows(water.transform_at(previous_time)),
-        sway: water.sway,
-        clear: water.clear,
-        ..ObjectData::new(water.transform_at(time), water.material)
+    let waters = scene.waters.iter().map(|water| {
+        let [model, previous_model] = models(water, time, previous_time);
+        ObjectData {
+            model,
+            previous_model,
+            sway: water.sway,
+            clear: water.clear,
+            ..ObjectData::new(Mat4::IDENTITY, water.material)
+        }
     });
     waters.collect()
 }
@@ -344,6 +361,11 @@ fn batches(scene: &Scene, meshes: &[MeshRange]) -> Vec<Batch> {
         });
     }
     batches
+}
+
+/// Replaces what a buffer starts with.
+fn write<T: Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, data: &[T]) {
+    queue.write_buffer(buffer, 0, bytemuck::cast_slice(data));
 }
 
 /// The buffers that depend on how much is in the scene.
@@ -623,17 +645,12 @@ impl SceneData {
         for (index, data) in self.object_copy.iter_mut().enumerate() {
             *data = object_data(scene, &self.meshes, &self.batches, index, time, time);
         }
-        queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
-        let materials = material_data(scene, time);
-        queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
-        let parameters = bytemuck::cast_slice(&scene.graphs.parameters);
-        queue.write_buffer(&self.parameters, 0, parameters);
-        let lights = light_data(scene, time);
-        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
-        let decals = decal_data(scene, time);
-        queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
-        let waters = water_data(scene, time, time);
-        queue.write_buffer(&self.waters, 0, bytemuck::cast_slice(&waters));
+        write(queue, &self.objects, &self.object_copy);
+        write(queue, &self.materials, &material_data(scene, time));
+        write(queue, &self.parameters, &scene.graphs.parameters);
+        write(queue, &self.lights, &light_data(scene, time));
+        write(queue, &self.decals, &decal_data(scene, time));
+        write(queue, &self.waters, &water_data(scene, time, time));
         Edit::Kept
     }
 
@@ -713,20 +730,16 @@ impl SceneData {
             queue.write_buffer(&self.objects, offset, changed);
         }
         if !scene.changing_materials.is_empty() {
-            let materials = material_data(scene, time);
-            queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
+            write(queue, &self.materials, &material_data(scene, time));
         }
         if scene.decals.iter().any(|decal| decal.motion.is_some()) {
-            let decals = decal_data(scene, time);
-            queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
+            write(queue, &self.decals, &decal_data(scene, time));
         }
         if scene.waters.iter().any(|water| water.motion.is_some()) {
-            let waters = water_data(scene, time, previous_time);
-            queue.write_buffer(&self.waters, 0, bytemuck::cast_slice(&waters));
+            write(queue, &self.waters, &water_data(scene, time, previous_time));
         }
         if self.lights_move {
-            let lights = light_data(scene, time);
-            queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
+            write(queue, &self.lights, &light_data(scene, time));
         }
     }
 }
@@ -834,4 +847,37 @@ fn upload_images(
             ..Default::default()
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::scene::Motion;
+
+    #[test]
+    fn keys_are_asked_once_for_each_time() {
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = asked.clone();
+        let place = move |time: f32| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Mat4::from_translation(Vec3::X * time)
+        };
+        let object = Object {
+            mesh: 0,
+            material: 0,
+            transform: Mat4::IDENTITY,
+            motion: Some(Motion::Keys(Arc::new(place))),
+            sway: 0.0,
+            clear: 0.0,
+            random: 0.0,
+        };
+        let places = |time: f32, previous_time: f32| {
+            let places = models(&object, time, previous_time).map(|rows| rows[0].w);
+            (places, asked.swap(0, Ordering::Relaxed))
+        };
+        assert_eq!(places(2.0, 1.0), ([2.0, 1.0], 2));
+        assert_eq!(places(2.0, 2.0), ([2.0, 2.0], 1));
+    }
 }

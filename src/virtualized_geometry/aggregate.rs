@@ -5,21 +5,16 @@
 //! the others grow to cover as much as before. That part is "Stochastic Simplification of Aggregate
 //! Detail" (Cook et al., 2007). Loose pieces share no edges, so there can't be cracks between clusters.
 
-use std::collections::HashMap;
-
 use glam::Vec3;
 
 use super::{ClusterData, Clusters, TRIANGLES};
 use crate::{
-    foliage::{LARGE, THINNING_ERROR},
+    foliage::{self, LARGE, THINNING_ERROR},
     mesh::{Mesh, Vertex},
 };
 
 /// How many neighbouring clusters are simplified together.
 const GROUP: usize = 8;
-/// A mesh of fewer pieces, or of larger ones, is simplified as a surface.
-const FEWEST_PIECES: usize = 8;
-const LARGEST_AVERAGE: usize = 64;
 /// Simplifying even fewer triangles gains nothing.
 const FEWEST_TRIANGLES: usize = 16;
 
@@ -58,10 +53,9 @@ impl Piece {
         self.corners.len() / 3
     }
 
-    fn vertices(&self, all: &Vertices) -> Vec<Vertex> {
-        self.numbers
-            .iter()
-            .map(|number| all.get(*number).0)
+    fn points(&self, all: &Vertices) -> Vec<[f32; 3]> {
+        (self.numbers.iter())
+            .map(|number| all.get(*number).0.position)
             .collect()
     }
 
@@ -72,27 +66,14 @@ impl Piece {
             .iter()
             .map(|corner| u32::from(*corner))
             .collect();
-        let vertices = self.vertices(all);
-        let bytes: &[u8] = bytemuck::cast_slice(&vertices);
-        let adapter = meshopt::VertexDataAdapter::new(bytes, size_of::<Vertex>(), 0)
-            .expect("vertices start with their position");
-        let mut options = meshopt::SimplifyOptions::ErrorAbsolute;
-        if self.is_part {
-            options |= meshopt::SimplifyOptions::LockBorder;
-        }
-        let mut error = 0.0;
-        let target = (indices.len() / 6 * 3).max(3);
-        let new = meshopt::simplify(
-            &indices,
-            &adapter,
-            target,
-            f32::MAX,
-            options,
-            Some(&mut error),
-        );
-        if new.is_empty() || new.len() == indices.len() {
+        let options = match self.is_part {
+            true => meshopt::SimplifyOptions::LockBorder,
+            false => meshopt::SimplifyOptions::None,
+        };
+        let points = self.points(all);
+        let Some((new, error)) = foliage::half(&indices, &points, f32::MAX, options) else {
             return (self.clone(), 0.0);
-        }
+        };
         let (used, corners) = meshopt::clod_local_indices(&new);
         let simpler = Self {
             numbers: used.iter().map(|&i| self.numbers[i as usize]).collect(),
@@ -103,11 +84,11 @@ impl Piece {
     }
 
     fn area(&self, all: &Vertices) -> f32 {
-        let vertices = self.vertices(all);
-        let place = |corner: u8| Vec3::from(vertices[corner as usize].position);
+        let points = self.points(all);
         let triangles = self.corners.as_chunks::<3>().0.iter();
         triangles
-            .map(|&[a, b, c]| (place(b) - place(a)).cross(place(c) - place(a)).length() / 2.0)
+            .map(|corners| corners.map(|corner| points[corner as usize].into()))
+            .map(foliage::area)
             .sum()
     }
 
@@ -153,61 +134,6 @@ impl Vertices<'_> {
         self.new_uvs.push(uv);
         (self.mesh.vertices.len() + self.new.len() - 1) as u32
     }
-}
-
-/// The triangles of each piece that is not connected to any other.
-fn pieces(mesh: &Mesh) -> Vec<Vec<u32>> {
-    // The first vertex at each place, and then the first of everything it is connected to.
-    let mut places = HashMap::new();
-    let mut first: Vec<u32> = (0u32..)
-        .zip(&mesh.vertices)
-        .map(|(number, vertex)| {
-            *places
-                .entry(vertex.position.map(f32::to_bits))
-                .or_insert(number)
-        })
-        .collect();
-    fn root(first: &mut [u32], mut number: u32) -> u32 {
-        while first[number as usize] != number {
-            first[number as usize] = first[first[number as usize] as usize];
-            number = first[number as usize];
-        }
-        number
-    }
-    let triangles = mesh.indices.as_chunks::<3>().0;
-    for &[a, b, c] in triangles {
-        let [a, b, c] = [a, b, c].map(|number| root(&mut first, number));
-        let least = a.min(b).min(c);
-        for number in [a, b, c] {
-            first[number as usize] = least;
-        }
-    }
-    let mut order = HashMap::new();
-    let mut pieces: Vec<Vec<u32>> = Vec::new();
-    for triangle in triangles {
-        let found = *order
-            .entry(root(&mut first, triangle[0]))
-            .or_insert_with(|| {
-                pieces.push(Vec::new());
-                pieces.len() - 1
-            });
-        pieces[found].extend(triangle);
-    }
-    pieces
-}
-
-/// Sorts pieces so that neighbours in the list are close to each other: along a Z-order curve.
-fn sort(pieces: &mut Vec<Piece>) {
-    let centers: Vec<[f32; 3]> = pieces.iter().map(|piece| piece.center.to_array()).collect();
-    let adapter =
-        meshopt::VertexDataAdapter::new(bytemuck::cast_slice(&centers), size_of::<[f32; 3]>(), 0)
-            .expect("a center is a position");
-    let mut sorted: Vec<_> = meshopt::spatial_sort_remap(&adapter)
-        .into_iter()
-        .zip(pieces.drain(..))
-        .collect();
-    sorted.sort_by_key(|(place, _)| *place);
-    pieces.extend(sorted.into_iter().map(|(_, piece)| piece));
 }
 
 /// Pieces that are drawn together.
@@ -305,10 +231,7 @@ pub fn build(mesh: &Mesh) -> Option<Clusters> {
     if !mesh.two_sided && !mesh.cutout {
         return None;
     }
-    let loose = pieces(mesh);
-    if loose.len() < FEWEST_PIECES || mesh.indices.len() / 3 > loose.len() * LARGEST_AVERAGE {
-        return None;
-    }
+    let loose = foliage::loose_pieces(mesh)?;
     let mut pieces = Vec::new();
     for indices in &loose {
         let mut unique = indices.clone();
@@ -326,7 +249,7 @@ pub fn build(mesh: &Mesh) -> Option<Clusters> {
     for piece in &mut pieces {
         piece.keep |= piece.radius > average * LARGE;
     }
-    sort(&mut pieces);
+    let pieces = foliage::sort(pieces, |piece| piece.center);
     let mut all = Vertices {
         mesh,
         new: Vec::new(),

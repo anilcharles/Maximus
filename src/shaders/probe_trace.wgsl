@@ -15,13 +15,6 @@ struct Ray {
 
 @group(0) @binding(8) var<storage, read_write> rays: array<Ray>;
 
-fn probe_cell(probe: u32) -> vec4i {
-    let level = probe / PROBES_PER_LEVEL;
-    let slot = vec3i(vec3u(probe, probe / 128u, probe / 16u) & vec3u(15u, 15u, 7u)).xzy;
-    let first = vec3i(frame.probe_levels[level].xyz);
-    return vec4i(first + ((slot - first) & (PROBE_COUNT - 1)), i32(level));
-}
-
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let probe = probe_in_turn(id.y);

@@ -24,34 +24,23 @@ pub fn create_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
         dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
     };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("subsurface"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: HDR_FORMAT,
-                blend: Some(wgpu::BlendState {
-                    color: add,
-                    alpha: add,
-                }),
-                write_mask: wgpu::ColorWrites::COLOR,
-            })],
+    let target = wgpu::ColorTargetState {
+        format: HDR_FORMAT,
+        blend: Some(wgpu::BlendState {
+            color: add,
+            alpha: add,
         }),
-        multiview_mask: None,
-        cache: None,
-    })
+        write_mask: wgpu::ColorWrites::COLOR,
+    };
+    let triangles = Default::default();
+    gfx::render_pipeline(
+        device,
+        "subsurface",
+        &module,
+        triangles,
+        None,
+        &[Some(target)],
+    )
 }
 
 /// What the lighting puts the matte light of such surfaces in. A single pixel if it is off.
@@ -100,15 +89,7 @@ impl Subsurface {
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("subsurface"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: lit,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[gfx::draw_on(lit)],
             timestamp_writes: (profiler.as_mut()).map(|profiler| profiler.render("subsurface")),
             ..Default::default()
         });

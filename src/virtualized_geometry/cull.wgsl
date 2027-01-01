@@ -35,6 +35,10 @@ fn cull_objects(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let object = objects[id.x];
+    // The last group of 64 can reach into the see-through ones, which come after all others.
+    if object.batch == SEE_THROUGH {
+        return;
+    }
     let mesh = meshes[object.mesh];
     let center = transform_point(object.model, mesh.bounds.xyz);
     let scale = largest_scale(object.model);
@@ -71,6 +75,13 @@ fn is_too_coarse(ball: vec4f, error: f32, model: array<vec4f, 3>, scale: f32) ->
     return error * scale > params.error_per_meter * max(distance, frame.slopes.z);
 }
 
+// True if small.wgsl is faster at drawing a cluster. It can't draw what reaches behind the camera.
+fn is_small(center: vec3f, radius: f32) -> bool {
+    let nearest = -(frame.view * vec4f(center, 1.0)).z - radius;
+    return nearest > frame.slopes.z
+        && radius * frame.size.y < params.small * nearest * frame.slopes.y;
+}
+
 @compute @workgroup_size(CHUNK)
 fn cull_clusters(
     @builtin(workgroup_id) group: vec3u,
@@ -98,6 +109,15 @@ fn cull_clusters(
     if !in_view(center, radius + sway_reach(object, center, radius)) {
         return;
     }
+    let triangles = cluster.counts >> 16u;
+    if chunk.kind < 2u && is_small(center, radius + sway_reach(object, center, radius)) {
+        let slot = atomicAdd(&arguments.small, 1u);
+        if slot < params.first.w {
+            visible[params.first.w * 3u + slot] = VisibleCluster(chunk.object, number);
+            atomicAdd(&arguments.triangles, triangles);
+            return;
+        }
+    }
     let slot = atomicAdd(&arguments.clusters[chunk.kind], 1u);
     if slot >= params.first.w {
         atomicSub(&arguments.clusters[chunk.kind], 1u);
@@ -106,7 +126,6 @@ fn cull_clusters(
     }
     let place = params.first[chunk.kind] + slot;
     visible[place] = VisibleCluster(chunk.object, number);
-    let triangles = cluster.counts >> 16u;
     let first_index = arguments.draws[chunk.kind].first_index;
     var end = arrayLength(&indices);
     if chunk.kind < 2u {

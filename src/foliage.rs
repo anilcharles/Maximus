@@ -61,21 +61,10 @@ impl Piece {
         let points: Vec<[f32; 3]> = (numbers.iter())
             .map(|&number| mesh.vertices[number as usize].position)
             .collect();
-        let bytes = bytemuck::cast_slice(&points);
-        let adapter = meshopt::VertexDataAdapter::new(bytes, size_of::<[f32; 3]>(), 0)
-            .expect("a point is a position");
-        let mut error = 0.0;
-        let new = meshopt::simplify(
-            &indices,
-            &adapter,
-            (indices.len() / 6 * 3).max(3),
-            most_error,
-            meshopt::SimplifyOptions::ErrorAbsolute,
-            Some(&mut error),
-        );
-        if new.is_empty() || new.len() == indices.len() {
+        let plain = meshopt::SimplifyOptions::None;
+        let Some((new, error)) = half(&indices, &points, most_error, plain) else {
             return (self.clone(), 0.0);
-        }
+        };
         let simpler = Self {
             indices: new.iter().map(|&i| numbers[i as usize]).collect(),
             ..*self
@@ -86,10 +75,7 @@ impl Piece {
     fn area(&self, mesh: &Mesh) -> f32 {
         let triangles = self.indices.as_chunks::<3>().0.iter();
         triangles
-            .map(|triangle| {
-                let [a, b, c] = triangle.map(|number| place(mesh, number));
-                (b - a).cross(c - a).length() / 2.0
-            })
+            .map(|triangle| area(triangle.map(|number| place(mesh, number))))
             .sum()
     }
 
@@ -117,6 +103,41 @@ fn place(mesh: &Mesh, number: u32) -> Vec3 {
     mesh.vertices[number as usize].position.into()
 }
 
+/// The area of a triangle.
+pub fn area([a, b, c]: [Vec3; 3]) -> f32 {
+    (b - a).cross(c - a).length() / 2.0
+}
+
+/// Half as many triangles, or as few as `most_error` allows, and how far off they are. `None` if it can't
+/// get simpler.
+pub fn half(
+    indices: &[u32],
+    points: &[[f32; 3]],
+    most_error: f32,
+    options: meshopt::SimplifyOptions,
+) -> Option<(Vec<u32>, f32)> {
+    let bytes = bytemuck::cast_slice(points);
+    let adapter = meshopt::VertexDataAdapter::new(bytes, size_of::<[f32; 3]>(), 0)
+        .expect("a point is a position");
+    let mut error = 0.0;
+    let new = meshopt::simplify(
+        indices,
+        &adapter,
+        (indices.len() / 6 * 3).max(3),
+        most_error,
+        options | meshopt::SimplifyOptions::ErrorAbsolute,
+        Some(&mut error),
+    );
+    (!new.is_empty() && new.len() < indices.len()).then_some((new, error))
+}
+
+/// The triangles of each loose piece, if the mesh is made of many small ones.
+pub fn loose_pieces(mesh: &Mesh) -> Option<Vec<Vec<u32>>> {
+    let pieces = pieces(mesh);
+    let are_small = mesh.indices.len() / 3 <= pieces.len() * LARGEST_AVERAGE;
+    (pieces.len() >= FEWEST_PIECES && are_small).then_some(pieces)
+}
+
 /// The triangles of each piece that is not connected to any other.
 fn pieces(mesh: &Mesh) -> Vec<Vec<u32>> {
     // The first vertex at each place, and then the first of everything it is connected to.
@@ -124,7 +145,8 @@ fn pieces(mesh: &Mesh) -> Vec<Vec<u32>> {
     let mut first: Vec<u32> = (0u32..)
         .zip(&mesh.vertices)
         .map(|(number, vertex)| {
-            let place = vertex.position.map(f32::to_bits);
+            // 0 and -0 are the same place, but not the same bits.
+            let place = vertex.position.map(|x| (x + 0.0).to_bits());
             *places.entry(place).or_insert(number)
         })
         .collect();
@@ -157,8 +179,11 @@ fn pieces(mesh: &Mesh) -> Vec<Vec<u32>> {
 }
 
 /// Sorts pieces along a Z-order curve, so that neighbours in the list are close to each other.
-fn sort(pieces: Vec<Piece>) -> Vec<Piece> {
-    let centers: Vec<[f32; 3]> = pieces.iter().map(|piece| piece.center.to_array()).collect();
+pub fn sort<T>(pieces: Vec<T>, center: impl Fn(&T) -> Vec3) -> Vec<T> {
+    let centers: Vec<[f32; 3]> = pieces
+        .iter()
+        .map(|piece| center(piece).to_array())
+        .collect();
     let bytes = bytemuck::cast_slice(&centers);
     let adapter = meshopt::VertexDataAdapter::new(bytes, size_of::<[f32; 3]>(), 0)
         .expect("a center is a position");
@@ -216,22 +241,20 @@ fn average_radius<'a>(pieces: impl Iterator<Item = &'a Piece> + Clone) -> f32 {
 /// Adds simpler versions, each with about half the triangles of the one before it. Does nothing and
 /// returns false if the mesh isn't made of many small pieces.
 pub fn add_lods(mesh: &mut Mesh) -> bool {
-    let loose = pieces(mesh);
-    let triangles = mesh.indices.len() / 3;
-    if loose.len() < FEWEST_PIECES || triangles > loose.len() * LARGEST_AVERAGE {
+    let Some(loose) = loose_pieces(mesh) else {
         return false;
-    }
+    };
     let mut pieces: Vec<_> = (loose.into_iter())
         .map(|indices| Piece::new(mesh, indices))
         .collect();
-    pieces = sort(pieces);
+    pieces = sort(pieces, |piece| piece.center);
     let large = average_radius(pieces.iter()) * LARGE;
     for piece in &mut pieces {
         piece.is_large = piece.radius > large;
     }
     let full_area = small_area(mesh, &pieces);
     let mut known = 0.0;
-    let mut before = triangles;
+    let mut before = mesh.indices.len() / 3;
     while gets_simpler(mesh.lods.len(), before) {
         let count = |pieces: &[Piece]| pieces.iter().map(|p| p.indices.len() / 3).sum::<usize>();
         let radius = average_radius(small(&pieces));
@@ -321,6 +344,21 @@ mod tests {
         let mesh = mesh.with_lods();
         assert_eq!(mesh.lods.len(), 5);
         assert!(mesh.lods.iter().all(|lod| lod.indices.contains(&first)));
+    }
+
+    #[test]
+    fn a_zero_with_a_minus_is_the_same_place() {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-0.0, 0.0, -0.0],
+            [-1.0, 0.0, 0.0],
+            [-0.0, 1.0, 0.0],
+        ];
+        let points = points.map(|point| (Vec3::from(point), Vec3::Z));
+        let mesh = Mesh::new(points, (0..6).collect(), None);
+        assert_eq!(pieces(&mesh), [[0, 1, 2, 3, 4, 5]]);
     }
 
     #[test]
