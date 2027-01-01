@@ -1411,6 +1411,17 @@ impl Editor {
                     0.1..=200.0,
                     true,
                 );
+                number(
+                    ui,
+                    "Source Radius",
+                    &mut object.light_size,
+                    usual.light_size,
+                    0.0..=5.0,
+                    true,
+                );
+                ui.label(soft(
+                    "A larger Source Radius gives softer shadows, with Many Lights and in Path Traced.",
+                ));
             });
         } else if object.shape.is_particles() {
             section(ui, object.shape.name(), |ui| {
@@ -1599,6 +1610,7 @@ impl Editor {
                                 let new = Object::new(shape);
                                 (object.sway, object.reach, object.power) =
                                     (new.sway, new.reach, new.power);
+                                object.light_size = new.light_size;
                                 object.translucent = new.translucent;
                                 object.mesh = None;
                                 *new_shape = true;
@@ -2790,10 +2802,10 @@ pub const EXPLAINED: [Technique; 29] = [
     },
     Technique {
         name: "manylights",
-        title: "Shadows for Every Lamp",
-        about: "Every lamp casts shadows, however many there are.",
-        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames \
-               smooth the result. Replaces Lamp Shadows. Needs a graphics card with ray queries.",
+        title: "Many Lights",
+        about: "Every lamp casts shadows, however many there are, and soft ones if it has a Source Radius.",
+        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames smooth \
+               the result. Replaces Lamp Shadows, except in fog. Needs a graphics card with ray queries.",
     },
     Technique {
         name: "shadows",

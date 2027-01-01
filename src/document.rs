@@ -288,6 +288,8 @@ pub struct Object {
     /// there are and how high they get, and how far one can see into water.
     pub power: f32,
     pub reach: f32,
+    /// The radius of what shines in a lamp, in meters. Shadows get softer with it.
+    pub light_size: f32,
     /// What a `Shape::Sky` looks like.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky: Option<SkySettings>,
@@ -372,6 +374,7 @@ impl Default for Object {
             sounds_like: SoundsLike::Automatic,
             power: 8.0,
             reach: 15.0,
+            light_size: 0.0,
             sky: None,
             generation: None,
             terrain: None,
@@ -411,6 +414,7 @@ impl Object {
             Shape::Lamp => {
                 object.color = [1.0, 0.8, 0.55];
                 object.scale = Vec3::splat(0.1);
+                object.light_size = 0.1;
             }
             Shape::Decal => {
                 object.color = [0.09, 0.065, 0.045];
@@ -634,7 +638,9 @@ impl Object {
             // It stays what it is, and has no material or motion.
             return;
         }
-        take!(material, color, roughness, metallic, glow, power, reach);
+        take!(
+            material, color, roughness, metallic, glow, power, reach, light_size
+        );
         take!(translucent, subsurface);
         if self.shape == Shape::Terrain {
             // It has no motion of its own and never falls.
@@ -945,6 +951,7 @@ impl Document {
                 Some(light) => {
                     object.power = light.color.max_element() / material.color.max_element();
                     object.reach = light.range;
+                    object.light_size = light.size;
                 }
                 None => object.glow = material.emission,
             }
@@ -2371,6 +2378,7 @@ fn light(object: &Object) -> Light {
         position: object.position,
         color: Vec3::from_array(object.color) * object.power,
         range: object.reach,
+        size: object.light_size,
         motion: None,
         keys: None,
     }

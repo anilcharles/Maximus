@@ -185,7 +185,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |
 | `src/reflections.rs` | Mirroring what else is in the picture |
-| `src/many_lights.rs` | Shadows for every lamp, with rays |
+| `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling with MetalFX |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |

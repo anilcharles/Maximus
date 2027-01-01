@@ -99,6 +99,7 @@ parts! {
     "sounds_like" "Sounds Like" sounds_like;
     "power" "Intensity" power;
     "reach" "Range" reach;
+    "light_size" "Source Radius" light_size;
     "terrain" "Terrain" terrain;
     "volume" "Volume" volume;
     "lens" "Lens" filmback focal_length f_stop focus;

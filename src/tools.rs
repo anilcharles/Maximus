@@ -970,6 +970,12 @@ const OBJECT: &[Field] = &[
          meters.",
     ),
     field(
+        "light_size",
+        Kind::Number(0.0, 5.0),
+        "The radius of what shines in a lamp, in meters. Shadows get softer with it, with the technique \
+         manylights and in path-traced pictures. 0 gives sharp ones.",
+    ),
+    field(
         "filmback",
         Kind::Filmback,
         "The sensor of a camera. It decides the shape of the picture.",
@@ -994,7 +1000,7 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 9] = [
+const NOT_FOR_MODELS: [&str; 10] = [
     "translucent",
     "subsurface",
     "shape",
@@ -1004,6 +1010,7 @@ const NOT_FOR_MODELS: [&str; 9] = [
     "glow",
     "power",
     "reach",
+    "light_size",
 ];
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
@@ -1015,7 +1022,7 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 10] = [
+const NOT_FOR_SUNS: [&str; 11] = [
     "translucent",
     "subsurface",
     "sway",
@@ -1025,10 +1032,12 @@ const NOT_FOR_SUNS: [&str; 10] = [
     "metallic",
     "glow",
     "reach",
+    "light_size",
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 13] = [
+const NOT_FOR_SKIES: [&str; 14] = [
+    "light_size",
     "translucent",
     "subsurface",
     "sway",
@@ -1068,7 +1077,8 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 9] = [
+const NOT_FOR_DECALS: [&str; 10] = [
+    "light_size",
     "translucent",
     "subsurface",
     "metallic",
@@ -1081,7 +1091,8 @@ const NOT_FOR_DECALS: [&str; 9] = [
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 9] = [
+const NOT_FOR_WATER: [&str; 10] = [
+    "light_size",
     "translucent",
     "subsurface",
     "material",
@@ -1094,7 +1105,8 @@ const NOT_FOR_WATER: [&str; 9] = [
 ];
 
 /// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 10] = [
+const NOT_FOR_PARTICLES: [&str; 11] = [
+    "light_size",
     "translucent",
     "subsurface",
     "material",
@@ -1108,7 +1120,7 @@ const NOT_FOR_PARTICLES: [&str; 10] = [
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 13] = [
+const NOT_FOR_TERRAIN: [&str; 14] = [
     "turning",
     "tumbling",
     "sway",
@@ -1121,6 +1133,7 @@ const NOT_FOR_TERRAIN: [&str; 13] = [
     "sounds_like",
     "power",
     "reach",
+    "light_size",
     "subsurface",
 ];
 
@@ -1143,7 +1156,8 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 21] = [
+const NOT_FOR_CAMERAS: [&str; 22] = [
+    "light_size",
     "translucent",
     "subsurface",
     "shape",
@@ -2998,6 +3012,9 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             if !change.set.contains_key("reach") {
                 object.reach = usual.reach;
             }
+            if !change.set.contains_key("light_size") {
+                object.light_size = usual.light_size;
+            }
         }
         // An edited mesh stays the same one, until another shape takes its place.
         object.mesh = match change.set.contains_key("shape") {
@@ -3962,6 +3979,7 @@ pub mod tests {
             sounds_like: _,
             power: _,
             reach: _,
+            light_size: _,
             filmback: _,
             focal_length: _,
             f_stop: _,

@@ -1,6 +1,6 @@
 //! The Render tab: how the picture is made, and the techniques in groups, with what they cost.
 
-use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2, vec2};
 
 use crate::{
     editor::{Command, Editor, Page, Tab},
@@ -9,13 +9,14 @@ use crate::{
     widgets::*,
 };
 
-/// Every technique once. A row for both kinds of lamp shadows is called `LAMPS`.
+/// Every technique once.
 pub const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Light",
         &[
             "sun",
             "lights",
+            EVERY_LAMP,
             "sky",
             "gi",
             "demandprobes",
@@ -53,8 +54,8 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
         ],
     ),
 ];
-pub const LAMPS: &str = "lampshadows";
-pub const EVERY_LAMP: &str = "manylights";
+const LAMPS: &str = "lampshadows";
+const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
 const NEEDS: [(&str, &str); 3] = [
     ("demandprobes", "gi"),
@@ -227,22 +228,15 @@ impl Editor {
             let section = Section {
                 summary: &summary,
                 always: true,
-                open_now: pointed.is_some_and(|pointed| {
-                    names.contains(&pointed.name)
-                        || pointed.name == EVERY_LAMP && group == "Shadows"
-                }),
+                open_now: pointed.is_some_and(|pointed| names.contains(&pointed.name)),
                 ..Section::new(group)
             };
             section.show(ui, |ui| {
                 for name in names {
-                    let mut searched = [*name].map(technique).map(words_of).concat();
-                    if *name == LAMPS {
-                        searched += &words_of(technique(EVERY_LAMP));
-                    }
+                    let searched = words_of(technique(name));
                     in_found_row(ui, name, &searched, |ui, words| {
-                        ui.add_enabled_ui(self.is_used(name), |ui| match *name {
-                            LAMPS => self.lamp_row(ui, words),
-                            name => self.technique_row(ui, name, words),
+                        ui.add_enabled_ui(self.is_used(name), |ui| {
+                            self.technique_row(ui, name, words);
                         });
                     });
                 }
@@ -273,7 +267,7 @@ impl Editor {
 
     /// True if a row of the Render tab is on and does something.
     fn is_working(&self, name: &str) -> bool {
-        let is_on = self.has(name) || name == LAMPS && self.has(EVERY_LAMP);
+        let is_on = self.has(name);
         is_on && self.is_used(name) && needed_by(name).is_none_or(|needed| self.has(needed))
     }
 
@@ -349,6 +343,7 @@ impl Editor {
             None if !can || name == "upscaling" && !self.can_upscale => {
                 Some(("Not on this computer".into(), DIM))
             }
+            None if name == LAMPS && self.has(EVERY_LAMP) => Some(("By Many Lights".into(), DIM)),
             None => cost(name).map(|(tag, color, _)| (tag.into(), color)),
         };
         if let Some((tag, color)) = tag {
@@ -374,67 +369,6 @@ impl Editor {
             }
         });
     }
-
-    /// Both kinds of lamp shadows, of which only one is used.
-    fn lamp_row(&mut self, ui: &mut Ui, words: &str) {
-        let size = vec2(ui.available_width(), 26.0);
-        let (rect, about) = ui.allocate_exact_size(size, Sense::hover());
-        self.point_at(ui, rect, &[LAMPS, EVERY_LAMP]);
-        let is_used = self.is_used(LAMPS);
-        let shown = if self.has(EVERY_LAMP) {
-            2
-        } else {
-            usize::from(self.has(LAMPS))
-        };
-        let label = rect.with_max_x(rect.left() + 94.0);
-        let color = if is_used { TEXT } else { DIM };
-        marked_text(ui, label, "Lamp Shadows", words, font(NORMAL), color);
-        let place = rect
-            .with_min_x(label.right())
-            .with_max_x(rect.right() - 20.0);
-        let mut end = place.left();
-        let clicked = inside(ui, place, |ui| {
-            ui.horizontal_centered(|ui| {
-                let clicked = tight_choices(ui, &["Off", "Two", "All"], Some(shown));
-                end = ui.min_rect().right();
-                clicked
-            })
-            .inner
-        });
-        match clicked {
-            Some(2) if !self.can(EVERY_LAMP) => self.alert = Some(why_not(EVERY_LAMP).into()),
-            Some(clicked) => {
-                self.set_technique(LAMPS, clicked > 0);
-                self.set_technique(EVERY_LAMP, clicked == 2);
-            }
-            None => {}
-        }
-        let name = if shown == 2 { EVERY_LAMP } else { LAMPS };
-        if let Some((tag, color, _)) = cost(name).filter(|_| is_used) {
-            let place = Rect::from_min_max(pos2(end + 6.0, rect.top()), place.max);
-            if place.width() > 20.0 {
-                text_in(ui, place, Align::Max, tag, font(SMALL), color);
-            }
-        }
-        let base = self.base();
-        let is_changed = [LAMPS, EVERY_LAMP]
-            .iter()
-            .any(|name| base.has(name) != self.settings.has(name));
-        let hint = format!("Back to {}", capitalized(self.base_preset));
-        if is_changed && back_arrow(ui, rect, LAMPS, &hint) {
-            for name in [LAMPS, EVERY_LAMP] {
-                self.set_technique(name, base.has(name));
-            }
-        }
-        explain_row(&about, |ui| {
-            explain(ui, LAMPS);
-            ui.add_space(6.0);
-            explain(ui, EVERY_LAMP);
-            if !is_used {
-                ui.label(NOT_TRACED);
-            }
-        });
-    }
 }
 
 /// Shows more about a row while the mouse is over it, also if it is grayed out.
@@ -457,8 +391,7 @@ mod tests {
 
     #[test]
     fn every_technique_is_in_one_group() {
-        let mut grouped: Vec<_> = GROUPS.iter().flat_map(|(_, names)| *names).collect();
-        grouped.push(&EVERY_LAMP);
+        let grouped: Vec<_> = GROUPS.iter().flat_map(|(_, names)| *names).collect();
         for (name, _) in TECHNIQUES {
             let count = grouped.iter().filter(|known| **known == name).count();
             assert_eq!(count, 1, "{name}");
