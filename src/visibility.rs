@@ -129,10 +129,17 @@ impl Lists {
                 slots += object_count;
             }
         }
-        let empty_draws: Vec<u32> = (0..VIEWS as u32)
-            .flat_map(|view| draws.iter().map(move |draw| (view, draw)))
-            .flat_map(|(view, first_slot)| [0, 0, 0, 0, view * slots + first_slot])
-            .collect();
+        // Most scenes have fewer lamps than can cast shadows. Nothing is ever put in the lists of the
+        // others, and with many objects they would take far more memory than the objects.
+        let lamps = (data.light_count as usize).min(lamp_shadows::LAMPS) * lamp_shadows::FACES;
+        let mut lists = 0;
+        let mut empty_draws: Vec<u32> = Vec::with_capacity(VIEWS * draws.len() * DRAW_LENGTH);
+        for view in 0..VIEWS {
+            let is_used = view < FIRST_LAMP_VIEW + lamps || view == LATE;
+            let first = lists * u32::from(is_used) * slots;
+            empty_draws.extend(draws.iter().flat_map(|slot| [0, 0, 0, 0, first + slot]));
+            lists += u32::from(is_used);
+        }
         let infos = gfx::buffer(device, "mesh infos", &infos, Usage::STORAGE);
         let draw_buffer = gfx::buffer(
             device,
@@ -142,7 +149,7 @@ impl Lists {
         );
         let visible = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("visible objects"),
-            size: (u64::from(slots) * VIEWS as u64 * 4).max(4),
+            size: (u64::from(slots) * u64::from(lists) * 4).max(4),
             usage: Usage::STORAGE,
             mapped_at_creation: false,
         });

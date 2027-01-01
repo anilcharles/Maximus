@@ -56,10 +56,10 @@ fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
 
 fn add(view: u32, id: u32, mesh: MeshInfo, lod: u32) {
     let draws_per_view = arrayLength(&draws) / (VIEWS * 5u);
-    let slots_per_view = arrayLength(&visible) / VIEWS;
     let draw = (view * draws_per_view + mesh.draw + lod) * 5u;
     let slot = atomicAdd(&draws[draw + 1u], 1u);
-    let list = view * slots_per_view + mesh.first_slot + lod * mesh.object_count;
+    // Only the views that are in use have lists.
+    let list = atomicLoad(&draws[draw + 4u]);
     visible[list + slot] = id;
 }
 
