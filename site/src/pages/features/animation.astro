@@ -1,0 +1,19 @@
+---
+import Feature from '../../components/Feature.astro';
+import Shot from '../../components/Shot.astro';
+import editor from '../../assets/editor-animation.jpg';
+import timeline from '../../assets/timeline.jpg';
+---
+<Feature id="animation" docs="#build" how="How to animate">
+  <div class="wrap big"><Shot first src={editor} alt="The Animation tab of Maximus: the keys of a falling crate on the timeline, and its path in the scene above" /></div>
+  <div class="wrap facts">
+    <div><h2>Press record</h2><p>Choose a time and move, turn or recolor a thing. That makes the keys, and a line in the scene shows its path.</p></div>
+    <div><h2>Sound in time</h2><p>Put a sound on the timeline, and it plays at that moment from where the thing is.</p></div>
+    <div><h2>Play it in the game</h2><p>Check In game, and a clip starts when you press Play.</p></div>
+  </div>
+  <section class="wrap feature">
+    <div><h2>Every key in sight.</h2><p>Each object has a row for its location, its rotation and its other values. Drag a key to another time, and the motion follows.</p></div>
+    <Shot half src={timeline} opens={editor} alt="The timeline with the keys of a crate and a barrel" />
+  </section>
+  <section class="wrap aside"><h2>Characters that walk and run.</h2><p>Import a character with a skeleton and press Make It the Player. It stands, walks, runs and jumps with its own animations, and goes softly from one to the next. Add more from separate files, such as those of Mixamo. Its steps are heard when its feet land.</p></section>
+</Feature>
