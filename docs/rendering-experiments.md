@@ -867,25 +867,38 @@ as the middle of three runs, or of two in some of the older rounds at the lake. 
 the same settings took up to a third longer in some rounds, and it is not known why. For `manylights`,
 "without" is from other rounds, because its own had pauses while the world for rays was made again.
 
+**The times in brackets are not valid.** The camera moved 78 m to the side and into a hill, and saw the forest
+from below the ground. They are kept to show what was measured, and say nothing about moving at the lake. So
+these rested only on them, and are open again:
+
+- How much `impostors`, `lod`, `occlusion`, `demandprobes`, `gi`, `shadows` and `upscaling` change while moving
+  there, and that `virtualizedgeometry` and `wind` hardly do.
+- That `virtualshadows` are much slower there while moving. At the start, they cost 8 ms while still.
+- How much slower `virtualtexturing`, `manylights` and **Cinematic** are there while moving. While still, they
+  are slower too.
+
+That `streaming` is much slower there while moving was measured again, and is true: see the last table below.
+Times at the start, and at the lake while still, are valid.
+
 | Technique | Start, still | Lake, still | Lake, moving | Else |
 |---|---|---|---|---|
-| `upscaling` | 75 → 33 | 95 → 59 | 123 → 75 | |
-| `occlusion` | 51 → 37 | 94 → 62 | 102 → 83 | |
-| `lod` | 46 → 37 | 339 → 62 | 723 → 83 | |
-| `impostors` | no difference | 71 → 62 | 208 → 83 | |
-| `demandprobes` | 36 → 33 | 79 → 58 | 88 → 77 | |
-| `gi`, with `demandprobes` | 32 → 33 | 50 → 59 | 71 → 76 | |
-| `shadows` | 30 → 33 | 47 → 59 | 58 → 78 | |
-| `clusters`, `gtao`, `lampshadows` | no difference | no difference | no difference | |
-| `virtualizedgeometry` | 33 → 32 | 59 → 51 | no difference | 1.7 GB more memory |
-| `streaming` | 33 → 31 | 59 → 50 | 78 → 139 | 1.1 GB less memory, but far hills lost detail |
-| `virtualtexturing` | 37 → 39 | 62 → 68 | 83 → 92 | 0.4 GB less memory |
-| `virtualshadows` | 33 → 41 | 59 → 58 | 78 → 124 | |
-| `manylights` | 33 → 33 | 58 → 109 | 76 → 97 | 3.7 GB more memory |
-| `wind` | 43 → 43 | 68 → 68 | 81 → 84 | |
-| MetalFX → our own upscaler | 32 → 32 | 57 → 57 | 78 → 75 | |
-| `scale80` | 36 → 38 | 58 → 62 | 80 → 87 | |
-| **High** → **Cinematic** | 43 → 48 | 66 → 74 | 81 → 96 | |
+| `upscaling` | 75 → 33 | 95 → 59 | (123 → 75) | |
+| `occlusion` | 51 → 37 | 94 → 62 | (102 → 83) | |
+| `lod` | 46 → 37 | 339 → 62 | (723 → 83) | |
+| `impostors` | no difference | 71 → 62 | (208 → 83) | |
+| `demandprobes` | 36 → 33 | 79 → 58 | (88 → 77) | |
+| `gi`, with `demandprobes` | 32 → 33 | 50 → 59 | (71 → 76) | |
+| `shadows` | 30 → 33 | 47 → 59 | (58 → 78) | |
+| `clusters`, `gtao`, `lampshadows` | no difference | no difference | (no difference) | |
+| `virtualizedgeometry` | 33 → 32 | 59 → 51 | (no difference) | 1.7 GB more memory |
+| `streaming` | 33 → 31 | 59 → 50 | (78 → 139) | 1.1 GB less memory, but far hills lost detail |
+| `virtualtexturing` | 37 → 39 | 62 → 68 | (83 → 92) | 0.4 GB less memory |
+| `virtualshadows` | 33 → 41 | 59 → 58 | (78 → 124) | |
+| `manylights` | 33 → 33 | 58 → 109 | (76 → 97) | 3.7 GB more memory |
+| `wind` | 43 → 43 | 68 → 68 | (81 → 84) | |
+| MetalFX → our own upscaler | 32 → 32 | 57 → 57 | (78 → 75) | |
+| `scale80` | 36 → 38 | 58 → 62 | (80 → 87) | |
+| **High** → **Cinematic** | 43 → 48 | 66 → 74 | (81 → 96) | |
 
 `volumetrics`, `contactshadows`, `reflections` and `subsurface` cost up to 3 ms. Without `culling`, a single
 frame took 68 s, so `--compare` refuses that in large scenes.
@@ -895,24 +908,46 @@ includes those above it:
 
 | | Start, still | Start, moving | Lake, still | Lake, moving |
 |---|---|---|---|---|
-| Before | 32 | 36 | 59 | 76 |
-| The sun's shadow map is kept while nothing in it changes | 29 | 34 | 46 | 76 |
-| Small plants only in the finest part of it that has them | 29 | 34 | 46 | 74 |
-| Noise finer than a pixel is left out | 25 | 31 | 42 | 71 |
+| Before | 32 | 36 | 59 | (76) |
+| The sun's shadow map is kept while nothing in it changes | 29 | 34 | 46 | (76) |
+| Small plants only in the finest part of it that has them | 29 | 34 | 46 | (74) |
+| Noise finer than a pixel is left out | 25 | 31 | 42 | (71) |
 
-The one for small plants is taken out again: it made the shadow maps less than 1 ms faster.
+The one for small plants is taken out again: it made the shadow maps less than 1 ms faster. That was measured
+with the camera in the hill.
 
 `streaming` then brought only the versions of a mesh that are needed, instead of whole ones. With it on:
 
 | | Start, still | Start, moving | Lake, still | Lake, moving | Graphics memory |
 |---|---|---|---|---|---|
-| Whole meshes | 28 | 32 | 94 | 147 | 3.0 GB |
-| Needed versions | 26 | 32 | 108 | 126 | 3.0 GB |
+| Whole meshes | 28 | 32 | 94 | (147) | 3.0 GB |
+| Needed versions | 26 | 32 | 108 | (126) | 3.0 GB |
 
 Without `streaming` it is 4.1 GB. Needed versions look the same as no streaming at the start, but far hills at
 the lake still lack detail. At the lake the processor was busy for 58 ms in each frame, also while
-the camera stood still. That streaming never settles is the likely reason, and not proven yet. The table
+the camera stood still. That streaming never settled was part of it: see below. The table
 further up has 50 ms for the lake, because that older test loaded everything in its first frame.
+
+Since then, the moving camera stays as high above the ground as it was. Three runs of each, by turns in one
+program:
+
+| | Start, still | Start, moving | Lake, still | Lake, moving |
+|---|---|---|---|---|
+| Before | 26 | 32 | 43 | 64 |
+| All four below | 26 | 32 | 51 | 66 |
+| Without the first | 26 | 30 | 51 | 72 |
+| Without the second | 26 | 32 | 42 | 55 |
+| All four, with `streaming` | 26 | 33 | 46 | 98 |
+
+1. A part of the sun's shadow map that moves keeps what it has, and only what touches its new edges is drawn.
+   **Kept:** 7 ms less at the lake while moving, 1 ms more at the start.
+2. Rays for bounced light only see trees within 160 m instead of 300 m. **Taken out:** they took twice as long.
+   The likely reason is that a ray that misses a tree goes on through the whole landscape.
+3. Half as many probes in each frame. **Taken out:** no difference, measured with the 160 m.
+4. Water looks for what it mirrors at half the size. **Taken out:** no difference, and mirrored trees were coarser.
+
+`streaming` decides first what fits, so that it settles. That works in a test, where the version before never
+settled. While moving at the lake, the processor is still busy for 37 ms in each frame.
 
 What is uncertain: a virtual machine and a browser ran on the same computer, and the rounds differ by up to
 9 ms with streaming and 4 ms without. That `manylights` does nothing without lamps is not measured yet.
