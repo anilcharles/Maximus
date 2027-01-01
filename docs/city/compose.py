@@ -246,7 +246,7 @@ def main(hour=17.2):
                 put("light-pole", [lx, 0, z2], (0 if g < 0 else 180) + sl, 1, "Light Pole", F)
                 if z2 > -120:
                     lamp(
-                        rot(np.array(spots("light-pole")["lamp"][0]["p"]), (0 if g < 0 else 180) + sl) + [lx, 0, z2],
+                        rot(np.array(spots("light-pole")["lamp"][0]["p"]), (0 if g < 0 else 180) + sl) + [lx, 0.24, z2],
                         14,
                         16,
                         size=0.3,
