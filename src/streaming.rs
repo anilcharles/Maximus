@@ -2,8 +2,8 @@
 //!
 //! In a large world most meshes are far away, and only their simplest versions are drawn. With
 //! streaming, those stay on the graphics card for all meshes, so that a distant tower is always
-//! there. The detailed ones share a pool, and only come once the camera is so close that it could
-//! tell the difference.
+//! there. The detailed ones share a pool. A mesh is in it from the version that the camera needs on,
+//! without the more detailed ones, which most objects never get close enough for.
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -16,7 +16,7 @@ use crate::{
     scene_data::MeshRange,
 };
 
-/// The most memory for whole meshes, in bytes.
+/// The most memory for detailed versions, in bytes.
 const POOL: u64 = if cfg!(test) { 8 << 20 } else { 256 << 20 };
 /// Smaller meshes are always whole, in bytes.
 const SMALL: u64 = 32 << 10;
@@ -46,11 +46,27 @@ pub struct View {
 /// A mesh that comes and goes.
 struct Streamed {
     mesh: usize,
-    /// What it is when it isn't whole.
+    /// What it is when it has no place in the pool.
     simple: Range<u32>,
     simple_vertices: Range<u32>,
-    /// Its places in the pool, if it is whole.
+    /// How many vertices and indices it has from each version on.
+    sizes: Vec<[u64; 2]>,
+    /// How far each version is from the full mesh, as a part of how far the simplest is.
+    errors: Vec<f32>,
+    /// Its places in the pool, if it has any.
     places: Option<[Range<u32>; 2]>,
+}
+
+impl Streamed {
+    fn simplest(&self) -> usize {
+        self.sizes.len() - 1
+    }
+
+    /// The simplest version that looks right, for what `Streaming::urgency` says.
+    fn needed(&self, urgency: f32) -> usize {
+        let fits = |error: &f32| error * urgency <= 1.0;
+        self.errors.iter().rposition(fits).unwrap_or(0)
+    }
 }
 
 pub struct Streaming {
@@ -101,6 +117,12 @@ impl Pool {
     fn give_back(&mut self, part: &Range<u32>) {
         self.taken.retain(|taken| taken != part);
     }
+
+    /// Undoes `give_back`.
+    fn put_back(&mut self, part: Range<u32>) {
+        let place = self.taken.partition_point(|taken| taken.start < part.start);
+        self.taken.insert(place, part);
+    }
 }
 
 const VERTEX_BYTES: u64 = (size_of::<Vertex>() + size_of::<[f32; 2]>()) as u64;
@@ -114,6 +136,62 @@ fn lengths(mesh: &Mesh) -> [u64; 2] {
 
 fn bytes([vertices, indices]: [u64; 2]) -> u64 {
     vertices * VERTEX_BYTES + indices * 4
+}
+
+/// How many vertices and indices a mesh has from each version on, without the more detailed ones.
+fn sizes(mesh: &Mesh) -> Vec<[u64; 2]> {
+    let mut seen = vec![false; mesh.vertices.len()];
+    let mut size = [0; 2];
+    let simpler = mesh.lods.iter().map(|lod| &lod.indices);
+    let versions: Vec<_> = std::iter::once(&mesh.indices).chain(simpler).collect();
+    let mut sizes: Vec<_> = (versions.iter().rev())
+        .map(|indices| {
+            for &index in *indices {
+                size[0] += u64::from(!std::mem::replace(&mut seen[index as usize], true));
+            }
+            size[1] += indices.len() as u64;
+            size
+        })
+        .collect();
+    sizes.reverse();
+    sizes
+}
+
+/// A mesh without its most detailed versions, and without what only those use.
+struct Piece {
+    vertices: Vec<Vertex>,
+    uvs: Vec<[f32; 2]>,
+    /// Of each version, from the most detailed on.
+    indices: Vec<Vec<u32>>,
+}
+
+impl Piece {
+    fn new(mesh: &Mesh, finest: usize) -> Self {
+        let simpler = mesh.lods.iter().map(|lod| &lod.indices);
+        let versions = std::iter::once(&mesh.indices).chain(simpler).skip(finest);
+        let all = uvs(mesh);
+        let mut known = vec![u32::MAX; mesh.vertices.len()];
+        let (mut vertices, mut places) = (Vec::new(), Vec::new());
+        let indices = versions
+            .map(|indices| {
+                let own = indices.iter().map(|&index| {
+                    let place = &mut known[index as usize];
+                    if *place == u32::MAX {
+                        *place = vertices.len() as u32;
+                        vertices.push(mesh.vertices[index as usize]);
+                        places.push(all[index as usize]);
+                    }
+                    *place
+                });
+                own.collect()
+            })
+            .collect();
+        Self {
+            vertices,
+            uvs: places,
+            indices,
+        }
+    }
 }
 
 /// The places on the images, one for each vertex.
@@ -147,27 +225,23 @@ impl Geometry {
             let simplest = mesh.lods.last().filter(|_| streams);
             let simplest = simplest.filter(|_| reach.is_none() && bytes(lengths(mesh)) > SMALL);
             let mut lods = Vec::new();
+            let mut finest = 0;
             if let Some(simplest) = simplest {
-                let all = uvs(mesh);
-                let mut known = vec![u32::MAX; mesh.vertices.len()];
-                let mut own = Vec::with_capacity(simplest.indices.len());
-                for &index in &simplest.indices {
-                    let place = &mut known[index as usize];
-                    if *place == u32::MAX {
-                        *place = vertices.len() as u32 - first_vertex;
-                        vertices.push(mesh.vertices[index as usize]);
-                        places.push(all[index as usize]);
-                    }
-                    own.push(*place);
-                }
-                let range = add(&own);
+                finest = mesh.lods.len();
+                let piece = Piece::new(mesh, mesh.lods.len());
+                vertices.extend(piece.vertices);
+                places.extend(piece.uvs);
+                let range = add(&piece.indices[0]);
                 let errors = std::iter::once(0.0).chain(mesh.lods.iter().map(|lod| lod.error));
                 lods.extend(errors.map(|error| (range.clone(), error)));
+                let part = |(_, error): &(_, f32)| error / simplest.error.max(1e-9);
                 numbers.push(Some(streamed.len()));
                 streamed.push(Streamed {
                     mesh: number,
                     simple: range,
                     simple_vertices: first_vertex..vertices.len() as u32,
+                    sizes: sizes(mesh),
+                    errors: lods.iter().map(part).collect(),
                     places: None,
                 });
             } else {
@@ -190,16 +264,14 @@ impl Geometry {
                 lods,
                 vertices: own_vertices,
                 cutout: mesh.cutout,
-                is_whole: simplest.is_none(),
+                finest,
                 is_posed: reach.is_some(),
                 pose: 0,
             });
         }
 
         // The pool is as large as all meshes that come and go, or as the limit if they are more.
-        let sizes = streamed
-            .iter()
-            .map(|mesh| lengths(&scene.meshes[mesh.mesh]));
+        let sizes = streamed.iter().map(|mesh| mesh.sizes[0]);
         let (mut total, mut largest) = ([0u64; 2], [0u64; 2]);
         for size in sizes {
             for part in 0..2 {
@@ -420,12 +492,29 @@ impl Streaming {
         self.is_edited = true;
     }
 
-    /// Whether a mesh with these lengths would fit if all of these were gone, gaps aside.
-    fn could_fit(&self, size: [u64; 2], gone: impl Iterator<Item = usize>) -> bool {
+    /// Whether something with this size would fit in place of `number`, gaps aside, if others became
+    /// as simple as they can be, and if these were gone.
+    fn could_fit(
+        &self,
+        size: [u64; 2],
+        number: usize,
+        meshes: &[MeshRange],
+        wanted: &[usize],
+        goes: impl Fn(usize) -> bool,
+    ) -> bool {
         let mut room = [&self.vertices, &self.indices].map(Pool::room);
-        for places in gone.filter_map(|number| self.meshes[number].places.as_ref()) {
-            for (room, place) in room.iter_mut().zip(places) {
-                *room += place.len() as u64;
+        for (other, streamed) in self.meshes.iter().enumerate() {
+            if streamed.places.is_none() {
+                continue;
+            }
+            let held = meshes[streamed.mesh].finest;
+            let kept = match other == number || goes(other) || wanted[other] == streamed.simplest()
+            {
+                true => [0; 2],
+                false => streamed.sizes[wanted[other].max(held)],
+            };
+            for part in 0..2 {
+                room[part] += streamed.sizes[held][part] - kept[part];
             }
         }
         room[0] >= size[0] && room[1] >= size[1]
@@ -450,104 +539,164 @@ impl Streaming {
         }
         let all = all || std::mem::take(&mut self.is_new);
         let urgent = self.urgency(scene, meshes, view);
+        let (changed, is_complete) = self.choose(meshes, &urgent, all);
+        self.settled = is_complete.then_some(view);
+        // Only now, because a place can change hands more than once.
+        for &number in &changed {
+            let streamed = &self.meshes[number];
+            if let Some(places) = &streamed.places {
+                let finest = meshes[streamed.mesh].finest;
+                load(queue, buffers, &scene.meshes[streamed.mesh], finest, places);
+            }
+        }
+        changed
+            .into_iter()
+            .map(|number| self.meshes[number].mesh)
+            .collect()
+    }
+
+    /// Gives each mesh the versions that it needs, as far as there is room. Returns which ones changed,
+    /// and false if more have to follow in the next frames.
+    fn choose(
+        &mut self,
+        meshes: &mut [MeshRange],
+        urgent: &[f32],
+        all: bool,
+    ) -> (Vec<usize>, bool) {
         let mut order: Vec<_> = (0..self.meshes.len()).collect();
         order.sort_by(|a, b| urgent[*b].total_cmp(&urgent[*a]));
+        // A little more than needed, or the next step of the camera could need something new again.
+        let wanted: Vec<_> = (self.meshes.iter().zip(urgent))
+            .map(|(streamed, urgent)| streamed.needed(urgent * MORE_URGENT))
+            .collect();
         // The ones that can go first are at the end.
         let mut can_go: Vec<_> = (order.iter().copied())
             .filter(|number| self.meshes[*number].places.is_some())
             .collect();
+        let mut too_fine: Vec<_> = (can_go.iter().copied())
+            .filter(|number| meshes[self.meshes[*number].mesh].finest < wanted[*number])
+            .collect();
+        let missing: Vec<_> = (order.iter().copied())
+            .filter(|number| {
+                let streamed = &self.meshes[*number];
+                streamed.needed(urgent[*number]) < meshes[streamed.mesh].finest
+            })
+            .collect();
         let mut changed = Vec::new();
+        let mut is_complete = true;
         let mut sent = 0;
-        self.settled = Some(view);
-        let missing = (order.iter().copied())
-            .take_while(|number| urgent[*number] > 1.0)
-            .filter(|number| self.meshes[*number].places.is_none())
-            .collect::<Vec<_>>();
-        for number in missing {
-            let source = &scene.meshes[self.meshes[number].mesh];
-            let size = lengths(source);
-            if !all && sent > 0 && sent + bytes(size) > EACH_FRAME {
-                self.settled = None;
-                break;
-            }
-            let less_urgent = |gone: &usize| urgent[*gone] * MORE_URGENT < urgent[number];
-            if !self.could_fit(size, can_go.iter().copied().filter(less_urgent)) {
-                continue;
-            }
-            let places = loop {
-                let places = [&mut self.vertices, &mut self.indices];
-                let [vertices, indices] = places;
-                let found = vertices.take(size[0] as u32);
-                if let Some(vertices) = &found
-                    && let Some(indices) = indices.take(size[1] as u32)
-                {
-                    break Some([vertices.clone(), indices]);
+        'missing: for number in missing {
+            let less_urgent = |gone: usize| urgent[gone] * MORE_URGENT < urgent[number];
+            // Without room for the right version, a simpler one is better than the simplest.
+            for finest in wanted[number]..meshes[self.meshes[number].mesh].finest {
+                let size = self.meshes[number].sizes[finest];
+                if !self.could_fit(size, number, meshes, &wanted, less_urgent) {
+                    continue;
                 }
-                if let Some(found) = found {
-                    vertices.give_back(&found);
+                if !all && sent > 0 && sent + bytes(size) > EACH_FRAME {
+                    is_complete = false;
+                    break 'missing;
                 }
-                let Some(gone) = can_go.pop_if(|gone| less_urgent(gone)) else {
-                    break None;
+                let found = loop {
+                    if self.place(number, finest, meshes) {
+                        break true;
+                    }
+                    if let Some(other) = too_fine.pop() {
+                        // It may have gone already.
+                        if self.meshes[other].places.is_some() {
+                            self.place(other, wanted[other], meshes);
+                            sent += bytes(self.meshes[other].sizes[wanted[other]]);
+                            changed.push(other);
+                        }
+                    } else if let Some(gone) = can_go.pop_if(|gone| less_urgent(*gone)) {
+                        self.place(gone, self.meshes[gone].simplest(), meshes);
+                        changed.push(gone);
+                    } else {
+                        break false;
+                    }
                 };
-                self.unload(gone, meshes);
-                changed.push(self.meshes[gone].mesh);
-            };
-            // The gaps are too small for it, but maybe not for another.
-            let Some([vertices, indices]) = places else {
-                continue;
-            };
-            sent += bytes(size);
-            load(queue, buffers, source, [&vertices, &indices]);
-            let streamed = &mut self.meshes[number];
-            let mesh = &mut meshes[streamed.mesh];
-            let mut first = indices.start;
-            let lengths = std::iter::once(source.indices.len())
-                .chain(source.lods.iter().map(|lod| lod.indices.len()));
-            for ((range, _), length) in mesh.lods.iter_mut().zip(lengths) {
-                *range = first..first + length as u32;
-                first = range.end;
+                // Otherwise the gaps are too small for it, but maybe not for a simpler one.
+                if found {
+                    sent += bytes(size);
+                    changed.push(number);
+                    break;
+                }
             }
-            mesh.vertices = vertices.clone();
-            mesh.is_whole = true;
-            changed.push(streamed.mesh);
-            streamed.places = Some([vertices, indices]);
         }
         changed.sort_unstable();
         changed.dedup();
-        changed
+        (changed, is_complete)
     }
 
-    fn unload(&mut self, number: usize, meshes: &mut [MeshRange]) {
+    /// Finds a place for a mesh from one of its versions on, and gives back the one it had. Changes
+    /// nothing if there is none. The simplest version always has a place.
+    fn place(&mut self, number: usize, finest: usize, meshes: &mut [MeshRange]) -> bool {
+        let Self {
+            vertices, indices, ..
+        } = self;
         let streamed = &mut self.meshes[number];
-        if let Some([vertices, indices]) = streamed.places.take() {
-            self.vertices.give_back(&vertices);
-            self.indices.give_back(&indices);
-        }
         let mesh = &mut meshes[streamed.mesh];
-        for (range, _) in &mut mesh.lods {
-            *range = streamed.simple.clone();
+        let old = streamed.places.take();
+        if let Some([old_vertices, old_indices]) = &old {
+            vertices.give_back(old_vertices);
+            indices.give_back(old_indices);
         }
-        mesh.vertices = streamed.simple_vertices.clone();
-        mesh.is_whole = false;
+        if finest == streamed.simplest() {
+            for (range, _) in &mut mesh.lods {
+                *range = streamed.simple.clone();
+            }
+            mesh.vertices = streamed.simple_vertices.clone();
+            mesh.finest = finest;
+            return true;
+        }
+        let size = streamed.sizes[finest];
+        let own_vertices = vertices.take(size[0] as u32);
+        let own_indices = indices.take(size[1] as u32);
+        let (Some(own_vertices), Some(own_indices)) = (&own_vertices, &own_indices) else {
+            if let Some(own) = &own_vertices {
+                vertices.give_back(own);
+            }
+            if let Some(own) = &own_indices {
+                indices.give_back(own);
+            }
+            if let Some([old_vertices, old_indices]) = &old {
+                vertices.put_back(old_vertices.clone());
+                indices.put_back(old_indices.clone());
+            }
+            streamed.places = old;
+            return false;
+        };
+        // Each starts where what the simpler ones need is still to come.
+        let end = own_indices.end;
+        let simpler = |version: usize| streamed.sizes.get(version).map_or(0, |size| size[1] as u32);
+        for (version, (range, _)) in mesh.lods.iter_mut().enumerate() {
+            // The more detailed ones aren't there.
+            let version = version.max(finest);
+            *range = end - simpler(version)..end - simpler(version + 1);
+        }
+        mesh.vertices = own_vertices.clone();
+        mesh.finest = finest;
+        streamed.places = Some([own_vertices.clone(), own_indices.clone()]);
+        true
     }
 }
 
-/// Sends a whole mesh to its places.
+/// Sends a mesh to its places, from one of its versions on.
 fn load(
     queue: &wgpu::Queue,
     [vertex_buffer, uv_buffer, index_buffer]: [&wgpu::Buffer; 3],
     mesh: &Arc<Mesh>,
-    [vertices, indices]: [&Range<u32>; 2],
+    finest: usize,
+    [vertices, indices]: &[Range<u32>; 2],
 ) {
+    let piece = Piece::new(mesh, finest);
     let first = u64::from(vertices.start);
     let at = first * size_of::<Vertex>() as u64;
-    queue.write_buffer(vertex_buffer, at, bytemuck::cast_slice(&mesh.vertices));
-    queue.write_buffer(uv_buffer, first * 8, bytemuck::cast_slice(&uvs(mesh)));
-    let mut at = u64::from(indices.start) * 4;
-    for part in std::iter::once(&mesh.indices).chain(mesh.lods.iter().map(|lod| &lod.indices)) {
-        queue.write_buffer(index_buffer, at, bytemuck::cast_slice(part));
-        at += part.len() as u64 * 4;
-    }
+    queue.write_buffer(vertex_buffer, at, bytemuck::cast_slice(&piece.vertices));
+    queue.write_buffer(uv_buffer, first * 8, bytemuck::cast_slice(&piece.uvs));
+    let at = u64::from(indices.start) * 4;
+    let all = piece.indices.concat();
+    queue.write_buffer(index_buffer, at, bytemuck::cast_slice(&all));
 }
 
 #[cfg(test)]
@@ -569,6 +718,145 @@ mod tests {
         assert_eq!(pool.take(6), Some(24..30));
         pool.give_back(&a);
         assert_eq!(pool.take(10), Some(10..20));
+    }
+
+    fn ball() -> Mesh {
+        crate::mesh::bumpy_sphere(70, |d| 1.0 + 0.1 * (d.x * 5.0).sin() * (d.y * 4.0).cos())
+            .with_lods()
+    }
+
+    #[test]
+    fn a_mesh_without_its_detailed_versions_looks_the_same_from_there_on() {
+        let mesh = ball();
+        let sizes = sizes(&mesh);
+        assert!(sizes.len() > 3);
+        for (finest, size) in sizes.iter().enumerate() {
+            let piece = Piece::new(&mesh, finest);
+            let indices: usize = piece.indices.iter().map(Vec::len).sum();
+            assert_eq!(*size, [piece.vertices.len() as u64, indices as u64]);
+            assert_eq!(piece.uvs.len(), piece.vertices.len());
+            let versions =
+                std::iter::once(&mesh.indices).chain(mesh.lods.iter().map(|l| &l.indices));
+            for (own, all) in piece.indices.iter().zip(versions.skip(finest)) {
+                let places = |vertices: &[Vertex], indices: &[u32]| -> Vec<_> {
+                    let places = indices.iter().map(|i| vertices[*i as usize].position);
+                    places.collect()
+                };
+                assert!(places(&piece.vertices, own) == places(&mesh.vertices, all));
+            }
+        }
+        assert!(bytes(sizes[1]) < bytes(sizes[0]) * 2 / 3);
+    }
+
+    /// Many balls that share a pool with room for this many whole ones.
+    fn streaming(count: usize, room: u64) -> (Streaming, Vec<MeshRange>) {
+        let mesh = ball();
+        let sizes = sizes(&mesh);
+        let simplest = mesh.lods.last().unwrap();
+        let errors: Vec<_> = (std::iter::once(0.0))
+            .chain(mesh.lods.iter().map(|lod| lod.error))
+            .collect();
+        let ranges = (0..count)
+            .map(|_| MeshRange {
+                lods: errors.iter().map(|error| (0..3, *error)).collect(),
+                vertices: 0..3,
+                cutout: false,
+                center: Vec3::ZERO,
+                radius: 1.0,
+                finest: mesh.lods.len(),
+                is_posed: false,
+                pose: 0,
+            })
+            .collect();
+        let meshes = (0..count)
+            .map(|mesh| Streamed {
+                mesh,
+                simple: 0..3,
+                simple_vertices: 0..3,
+                sizes: sizes.clone(),
+                errors: errors.iter().map(|error| error / simplest.error).collect(),
+                places: None,
+            })
+            .collect();
+        let pool = |part: usize| Pool {
+            all: 100..100 + (sizes[0][part] * room) as u32,
+            taken: Vec::new(),
+        };
+        let streaming = Streaming {
+            meshes,
+            numbers: (0..count).map(Some).collect(),
+            vertices: pool(0),
+            indices: pool(1),
+            settled: None,
+            is_new: false,
+            is_edited: false,
+            places: None,
+        };
+        (streaming, ranges)
+    }
+
+    #[test]
+    fn only_the_versions_that_the_camera_needs_take_room() {
+        let random = &mut crate::random::Random::new(3);
+        let (mut streaming, mut meshes) = streaming(40, 6);
+        let mut coarser = 0;
+        for _ in 0..200 {
+            let urgent: Vec<_> = (0..40)
+                .map(|_| 40.0f32.powf(random.between(-2.0, 1.2)))
+                .collect();
+            let before = meshes.clone();
+            let (changed, is_complete) = streaming.choose(&mut meshes, &urgent, true);
+            assert!(is_complete);
+            let mut taken = [0; 2];
+            for (number, (streamed, mesh)) in streaming.meshes.iter().zip(&meshes).enumerate() {
+                let moved = before[number].vertices != mesh.vertices
+                    || before[number].lods != mesh.lods
+                    || before[number].finest != mesh.finest;
+                assert!(!moved || changed.contains(&number));
+                let Some([vertices, indices]) = &streamed.places else {
+                    assert_eq!(mesh.finest, streamed.simplest());
+                    assert_eq!(mesh.lods[0].0, 0..3);
+                    continue;
+                };
+                assert_eq!(mesh.vertices, *vertices);
+                // The versions are one after the other, and fill the place.
+                let own = &mesh.lods[mesh.finest..];
+                assert_eq!(own[0].0.start, indices.start);
+                assert_eq!(own.last().unwrap().0.end, indices.end);
+                assert!(own.windows(2).all(|pair| pair[0].0.end == pair[1].0.start));
+                assert!(mesh.lods[..mesh.finest].iter().all(|lod| lod.0 == own[0].0));
+                taken[0] += vertices.len();
+                taken[1] += indices.len();
+                coarser += usize::from(mesh.finest > 0);
+            }
+            for (pool, taken) in [&streaming.vertices, &streaming.indices].iter().zip(taken) {
+                // Each has a place of its own.
+                assert!(
+                    pool.taken
+                        .windows(2)
+                        .all(|pair| pair[0].end <= pair[1].start)
+                );
+                assert_eq!(pool.room(), pool.all.len() as u64 - taken as u64);
+            }
+            // The one that needs it most always looks right.
+            let most = (0..40)
+                .max_by(|a, b| urgent[*a].total_cmp(&urgent[*b]))
+                .unwrap();
+            let needed = streaming.meshes[most].needed(urgent[most]);
+            assert!(meshes[most].finest <= needed);
+        }
+        assert!(coarser > 1000, "{coarser}");
+    }
+
+    #[test]
+    fn one_mesh_can_become_whole_in_a_pool_of_its_size() {
+        let (mut streaming, mut meshes) = streaming(1, 1);
+        for urgency in [1.5, 3.0, 1e9] {
+            streaming.choose(&mut meshes, &[urgency], true);
+            let needed = streaming.meshes[0].needed(urgency);
+            assert!(meshes[0].finest <= needed);
+        }
+        assert_eq!(meshes[0].finest, 0);
     }
 
     #[test]

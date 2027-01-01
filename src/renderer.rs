@@ -5780,18 +5780,19 @@ mod tests {
             let [expected, found] =
                 [&mut whole, &mut streamed].map(|renderer| draw(renderer, z, false));
             let difference = expected.difference(&found);
-            let is_whole = streamed.data().meshes.iter().enumerate();
-            let is_whole = is_whole
-                .filter(|(_, mesh)| mesh.is_whole)
+            let meshes = streamed.data().meshes.iter().enumerate();
+            // Those with more than the simplest version, which all start with.
+            let is_detailed = meshes
+                .filter(|(_, mesh)| mesh.finest + 1 < mesh.lods.len())
                 .map(|(mesh, _)| mesh);
-            let is_whole: Vec<_> = is_whole.collect();
+            let is_detailed: Vec<_> = is_detailed.collect();
             println!(
-                "{z} in path tracer: {difference}, whole: {}",
-                is_whole.len()
+                "{z} in path tracer: {difference}, detailed: {}",
+                is_detailed.len()
             );
-            seen.extend(is_whole.iter().copied());
+            seen.extend(is_detailed.iter().copied());
             assert!(difference < 0.5, "at {z}: {difference}");
-            assert!(is_whole.len() < 55, "at {z}: {}", is_whole.len());
+            assert!(is_detailed.len() < 55, "at {z}: {}", is_detailed.len());
         }
         assert!(seen.len() > 30, "{}", seen.len());
         assert!(streamed.stream(false));

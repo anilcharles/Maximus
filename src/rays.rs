@@ -167,7 +167,7 @@ impl World {
             triangles: gone.source.indices.len() / 3,
             source: Arc::downgrade(&gone.source),
             blas: gone.blas,
-            is_whole: gone.is_whole,
+            finest: gone.finest,
         }));
         let mut triangles: usize = self.resting.iter().map(|resting| resting.triangles).sum();
         self.resting.retain(|resting| {
@@ -191,7 +191,7 @@ impl World {
         let mut encoder = device.create_command_encoder(&Default::default());
         for &mesh in moved {
             self.blases[mesh].blas = create_blas(device, &mut encoder, data, mesh, self.detail);
-            self.blases[mesh].is_whole = data.meshes[mesh].is_whole;
+            self.blases[mesh].finest = data.meshes[mesh].finest;
         }
         let meshes = mesh_places(scene, data, self.detail);
         queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
@@ -376,16 +376,16 @@ impl Keeper {
 struct Prepared {
     source: Arc<Mesh>,
     blas: wgpu::Blas,
-    /// Or only its simplest version.
-    is_whole: bool,
+    /// See `MeshRange::finest`.
+    finest: usize,
     /// What `MeshRange::pose` was. 0 if nothing bends it.
     pose: u64,
     is_posed: bool,
 }
 
 impl Prepared {
-    fn key(&self) -> (*const Mesh, bool) {
-        (Arc::as_ptr(&self.source), self.is_whole)
+    fn key(&self) -> (*const Mesh, usize) {
+        (Arc::as_ptr(&self.source), self.finest)
     }
 }
 
@@ -393,13 +393,13 @@ impl Prepared {
 struct Resting {
     source: Weak<Mesh>,
     blas: wgpu::Blas,
-    is_whole: bool,
+    finest: usize,
     triangles: usize,
 }
 
 impl Resting {
-    fn key(&self) -> (*const Mesh, bool) {
-        (self.source.as_ptr(), self.is_whole)
+    fn key(&self) -> (*const Mesh, usize) {
+        (self.source.as_ptr(), self.finest)
     }
 }
 
@@ -464,10 +464,10 @@ fn create_blases(
     };
     let blases = (scene.meshes.iter().enumerate())
         .map(|(number, source)| {
-            // The simplest version of a mesh has triangles of its own.
-            let is_whole = data.meshes[number].is_whole;
+            // What is there of a mesh has triangles of its own.
+            let finest = data.meshes[number].finest;
             let mesh = &data.meshes[number];
-            let blas = known.get(&(Arc::as_ptr(source), is_whole));
+            let blas = known.get(&(Arc::as_ptr(source), finest));
             let blas = blas.filter(|_| !mesh.is_posed);
             Prepared {
                 source: source.clone(),
@@ -482,7 +482,7 @@ fn create_blases(
                     triangles += (mesh.lods[detail.lod(mesh)].0.len() / 3).max(1);
                     create_blas(device, &mut encoder, data, number, detail)
                 }),
-                is_whole,
+                finest,
                 pose: mesh.pose,
                 is_posed: mesh.is_posed,
             }

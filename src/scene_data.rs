@@ -69,6 +69,7 @@ struct LightData {
 }
 
 /// Where a mesh is in the shared buffers.
+#[derive(Clone)]
 pub struct MeshRange {
     /// The full mesh first, then its simpler versions, with how far each is from the full one.
     pub lods: Vec<(Range<u32>, f32)>,
@@ -77,9 +78,9 @@ pub struct MeshRange {
     /// A ball around the mesh.
     pub center: Vec3,
     pub radius: f32,
-    /// False while only its simplest version is on the graphics card. All of `lods` are that one
-    /// then.
-    pub is_whole: bool,
+    /// The most detailed version that is on the graphics card, see streaming.rs. The ones before it
+    /// in `lods` are that one too.
+    pub finest: usize,
     /// Bones move it. Behind its vertices are the same ones as they were in the previous frame.
     pub is_posed: bool,
     /// Counts how often they moved it, to notice that it looks different.

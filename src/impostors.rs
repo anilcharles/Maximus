@@ -17,7 +17,7 @@ use crate::{
     profiler::Profiler,
     renderer::{self, FrameUniform},
     scene::{Images, Object, Scene},
-    scene_data::{self, ObjectData, SceneData},
+    scene_data::{self, MeshRange, ObjectData, SceneData},
     virtual_textures::WANTED_FORMAT,
     visibility::{self, Visibility},
 };
@@ -349,6 +349,11 @@ fn triangles_when_small(mesh: &Mesh) -> usize {
     simple.map_or(&mesh.indices, |lod| &lod.indices).len() / 3
 }
 
+/// A version of a mesh that is this far from the full one looks the same in the pictures.
+fn shown_error(mesh: &MeshRange) -> f32 {
+    mesh.radius / (2 * TILE) as f32
+}
+
 impl Impostors {
     pub fn new(inputs: &Inputs) -> Self {
         let device = inputs.device;
@@ -522,9 +527,11 @@ impl Impostors {
 
     /// Takes the next few pictures, or all that are missing.
     pub fn take_pictures(&mut self, inputs: &Inputs, all: bool) {
-        // The simplest version of a mesh that isn't whole would not do.
         let is_next = |impostor: &Impostor| {
-            !impostor.is_ready() && inputs.data.meshes[impostor.look.0].is_whole
+            let mesh = &inputs.data.meshes[impostor.look.0];
+            // While only simpler versions are there, they may not do.
+            let does = mesh.finest == 0 || mesh.lods[mesh.finest].1 <= shown_error(mesh);
+            !impostor.is_ready() && does
         };
         while let Some(place) = self.impostors.iter().position(is_next) {
             self.take_row(inputs, place);
@@ -565,8 +572,7 @@ impl Impostors {
             (false, two_sided) => usize::from(two_sided),
         };
         let pipeline = &studio.pipelines[kind];
-        // As exact as the pictures can show.
-        let allowed = mesh.radius / (2 * TILE) as f32;
+        let allowed = shown_error(mesh);
         let lod = (mesh.lods.iter().rev()).find(|(_, error)| *error <= allowed);
         let (indices, _) = lod.unwrap_or(&mesh.lods[0]);
 
