@@ -55,10 +55,14 @@ fn is_kept(view: u32, center: vec3f, radius: f32) -> bool {
     return all(place - across > kept.xy) && all(place + across < kept.zw);
 }
 
+// Parts of a terrain are larger than this, in meters, and hardly anything else is.
+const LARGE = 20.0;
+
 // The simplest version that looks the same in this view.
 fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
     let detail = views[view].detail;
-    let allowed = (detail.x * distance + detail.y) / scale;
+    let always = select(detail.z, detail.y, mesh.radius * scale > LARGE);
+    let allowed = (detail.x * distance + always) / scale;
     var lod = mesh.lod_count - 1u;
     while lod > 0u && mesh.errors[lod / 4u][lod % 4u] > allowed {
         lod--;
@@ -110,7 +114,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             continue;
         }
         // Smaller than what may be wrong. Only shadows have this for every distance.
-        if uses(USE_LOD) && radius < 0.5 * views[view].detail.y {
+        if uses(USE_LOD) && radius < 0.5 * views[view].detail.z {
             continue;
         }
         var lod = 0u;

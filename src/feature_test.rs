@@ -38,8 +38,10 @@ const HIGH: f32 = 20_000.0;
 const LARGE: f32 = 40.0;
 /// After techniques: upscaling without MetalFX.
 const OWN: &str = "~own";
-/// The same, without one of `Savings`.
+/// The same, without the first of `Savings`.
 const NO_SHADOWS_KEPT: &str = "~redrawn";
+/// The same, with another number in `Savings`, such as `high~shadows4`.
+const SHADOW_ERROR: &str = "~shadows";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
 /// for much longer, and nothing else on the screen moves until then.
 const TOO_LONG: f64 = 1.0;
@@ -182,6 +184,17 @@ fn main(@builtin(local_invocation_id) id: vec3u) {{
     gpu.queue.submit([encoder.finish()]);
     let bytes = gpu.read_buffer(&readback)?;
     Ok(Some(bytemuck::pod_read_unaligned(&bytes[..4])))
+}
+
+/// The number after `what` in the name of some settings, or `usual`.
+fn number(name: &str, what: &str, usual: f32) -> Result<f32, String> {
+    let Some((_, rest)) = name.split_once(what) else {
+        return Ok(usual);
+    };
+    let number = rest.split('~').next().unwrap_or(rest);
+    number
+        .parse()
+        .map_err(|_| format!("no number after {what} in {name:?}"))
 }
 
 struct Test<'a> {
@@ -339,8 +352,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                         continue;
                     }
                     test.renderer.allow_metal_fx(!name.contains(OWN));
+                    let usual = Savings::default();
                     test.renderer.savings = Savings {
                         shadows: !name.contains(NO_SHADOWS_KEPT),
+                        shadow_error: number(name, SHADOW_ERROR, usual.shadow_error)?,
                     };
                     let (mut result, picture) =
                         test.run(camera, moves.then_some(&ground[..]), *settings)?;
@@ -389,6 +404,12 @@ mod tests {
         );
         let far = moved(&camera, TURN, &[]).position.distance(camera.position);
         assert!((far - SPEED * TURN).abs() < 1e-3);
+        assert_eq!(
+            number("high~own~shadows4~redrawn", SHADOW_ERROR, 2.0),
+            Ok(4.0)
+        );
+        assert_eq!(number("high~own", SHADOW_ERROR, 2.0), Ok(2.0));
+        assert!(number("high~shadows", SHADOW_ERROR, 2.0).is_err());
         let hill = [Some(1.0), Some(5.0), Some(-3.0)];
         let height = |far| moved(&camera, far / SPEED, &hill).position.y - camera.position.y;
         assert!((height(0.5 * STEP) - 2.0).abs() < 1e-3 && (height(STEP) - 4.0).abs() < 1e-3);

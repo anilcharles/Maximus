@@ -116,16 +116,21 @@ impl FrameUniform {
     }
 }
 
-/// Ways to do less that look about the same. All are on, except to compare.
-#[derive(Clone, Copy)]
+/// Ways to do less that look about the same. Only changed to compare.
+#[derive(Clone, Copy, PartialEq)]
 pub struct Savings {
     /// A part of the sun's shadow map keeps what it has when it moves.
     pub shadows: bool,
+    /// How many texels of that map a plant, or anything else that is no ground, may be wrong by.
+    pub shadow_error: f32,
 }
 
 impl Default for Savings {
     fn default() -> Self {
-        Self { shadows: true }
+        Self {
+            shadows: true,
+            shadow_error: 2.0,
+        }
     }
 }
 
@@ -144,6 +149,7 @@ struct FarShadows {
     camera: Camera,
     time: f32,
     settings: Settings,
+    savings: Savings,
     /// `Renderer::edits` then.
     edits: u32,
 }
@@ -1231,25 +1237,26 @@ impl Renderer {
         };
         self.glows = uniform.look[0].x > 0.0;
         self.write_frame(&uniform);
-        let mut views = [(view_projection, [mesh_error, 0.0]); visibility::VIEWS];
+        let mut views = [(view_projection, [mesh_error, 0.0, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         let shadows = self.plan_shadows(frame, cascades);
         // The soft edge of a shadow hides an error of two texels. With a virtual shadow map, only
         // fog, water and particles look into this one.
         let coarser = if self.targets.sun.is_some() {
-            12.0
+            [12.0; 2]
         } else {
-            2.0
+            [2.0, self.savings.shadow_error]
         };
         for (view, part) in views[1..].iter_mut().zip(shadows.views) {
-            *view = (part.view, [0.0, part.texel * coarser]);
+            let [ground, other] = coarser.map(|texels| part.texel * texels);
+            *view = (part.view, [0.0, ground, other]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
         for (sides, lamp) in sides.zip(shadowed_lamps) {
             if let Some(lamp) = lamps.get(lamp as usize) {
                 for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
                     // As detailed as the camera sees it, so that shadows fit what casts them.
-                    *view = (from_lamp, [mesh_error, 0.0]);
+                    *view = (from_lamp, [mesh_error, 0.0, 0.0]);
                 }
             }
         }
@@ -1276,6 +1283,7 @@ impl Renderer {
             camera: frame.camera,
             time: frame.time,
             settings: frame.settings,
+            savings: self.savings,
             edits: self.edits,
         };
         // Whatever draws the map says so afterwards.
@@ -1310,6 +1318,7 @@ impl Renderer {
             }
             let is_still = known.edits == self.edits
                 && known.settings == frame.settings
+                && known.savings == self.savings
                 && (self.shared.data).is_same_at(&self.scene, known.time, frame.time)
                 && (known.time == frame.time || !self.is_windy(frame));
             for (part, view) in known.views.iter().enumerate() {

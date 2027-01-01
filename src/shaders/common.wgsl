@@ -89,7 +89,8 @@ const VIEWS = LATE_VIEW + 1u;
 struct View {
     view_projection: mat4x4f,
     planes: array<vec4f, 6>,
-    // The largest error that can't be seen: x for each meter from the camera, plus y.
+    // The largest error that can't be seen: x for each meter from the camera, plus y for what is as
+    // large as the ground, or z for everything else.
     detail: vec4f,
     // The lowest and highest corner of what a part of the sun's shadow map already shows.
     kept: vec4f,

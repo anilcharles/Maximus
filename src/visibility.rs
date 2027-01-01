@@ -287,13 +287,13 @@ impl Visibility {
     pub fn update(
         &self,
         queue: &wgpu::Queue,
-        views: [(Mat4, [f32; 2]); VIEWS],
+        views: [(Mat4, [f32; 3]); VIEWS],
         kept: [Vec4; CASCADES],
     ) {
-        let mut views = views.map(|(view_projection, [per_meter, always])| ViewData {
+        let mut views = views.map(|(view_projection, [per_meter, ground, other])| ViewData {
             view_projection,
             planes: planes(view_projection),
-            detail: Vec4::new(per_meter, always, 0.0, 0.0),
+            detail: Vec4::new(per_meter, ground, other, 0.0),
             kept: shadows::kept(None),
             padding: [Vec4::ZERO; 4],
         });
