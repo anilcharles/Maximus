@@ -16,8 +16,15 @@ Go through this for every change to the website before calling it done.
    missing pictures.
 3. **Words.** The website shows what the engine can do, not how fast it was measured. Compare what
    the pages say with the engine: presets and techniques come from `src/settings.rs`.
-4. **Pictures.** The home page's big editor picture is `src/assets/editor-forest.jpg`, the code tab is `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`), the material editor comes from `assets`, the forest from `docs/images`. Pictures of the editor and the demos should be 4K, 3840 pixels wide. `editor-forest.jpg` isn't yet. If the engine
-   draws the gallery differently, make it again: see `pictures.mjs`.
+4. **Pictures.** Pictures of the editor and the demos should be 4K, 3840 pixels wide. The home page has:
+   - the summit at the top and the valley, path traced: `pictures.mjs` says how
+   - the editor, `src/assets/editor-mountains.jpg`: the whole landscape is open, so its lake and woods are
+     in the Hierarchy, Path Traced is on, and the view is that of the picture at the top
+   - the code and the nodes, cut out of `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`)
+     and `assets/material-editor.png` by `node pictures.mjs --parts`
+   - `src/assets/v8.webp`, the engine as the Assets page shows it, without the background
+
+   If the engine draws the gallery differently, make it again with `pictures.mjs`.
 5. **Assets page.** Its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
    them. If a model changes, make a new release. `npm run build` downloads what the viewer shows.
    Then run `models/shade.mjs`, which bakes the soft shadows of the viewer into `public/shade`.
