@@ -33,6 +33,7 @@ const TURN: f32 = 2.0;
 const OWN: &str = "~own";
 /// The same, without one of `Savings`.
 const NO_SHADOWS_KEPT: &str = "~redrawn";
+const WHOLE_WATER: &str = "~water";
 const MORE_PROBES: &str = "~probes";
 const FAR_RAYS: &str = "~rays";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
@@ -290,6 +291,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                     test.renderer.allow_metal_fx(!name.contains(OWN));
                     test.renderer.savings = Savings {
                         shadows: !name.contains(NO_SHADOWS_KEPT),
+                        water: !name.contains(WHOLE_WATER),
                         probes: !name.contains(MORE_PROBES),
                         rays: !name.contains(FAR_RAYS),
                     };

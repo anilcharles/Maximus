@@ -121,6 +121,8 @@ impl FrameUniform {
 pub struct Savings {
     /// A part of the sun's shadow map keeps what it has when it moves.
     pub shadows: bool,
+    /// Water looks for what it mirrors at half the size.
+    pub water: bool,
     /// In a large scene, fewer probes are lit in each frame.
     pub probes: bool,
     /// Bounced light only sees trees and the like that are close.
@@ -131,6 +133,7 @@ impl Default for Savings {
     fn default() -> Self {
         Self {
             shadows: true,
+            water: true,
             probes: true,
             rays: true,
         }
@@ -344,7 +347,7 @@ pub struct Renderer {
     /// Made when something is see-through, for its material's nodes.
     glass_pipelines: Option<glass::Pipelines>,
     /// Made when there is some water.
-    water_pipeline: Option<wgpu::RenderPipeline>,
+    water_pipelines: Option<water::Pipelines>,
     /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
     /// The picture gets used to other light slowly. For the window, because everything else shows
@@ -502,7 +505,7 @@ impl Renderer {
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
             glass_pipelines: None,
-            water_pipeline: None,
+            water_pipelines: None,
             subsurface_pipeline: None,
             particles: None,
             takes_time: false,
@@ -947,12 +950,17 @@ impl Renderer {
         if self.particles.is_none() && !self.scene.emitters.is_empty() {
             self.particles = Some(Particles::new(&self.device));
         }
+        let halves = self.savings.water;
+        if (self.targets.water.as_ref()).is_some_and(|water| water.halves() != halves) {
+            self.targets.water = None;
+        }
         if self.targets.water.is_none() && !self.scene.waters.is_empty() {
             let device = &self.device;
-            let pipeline = self
-                .water_pipeline
-                .get_or_insert_with(|| water::create_pipeline(device));
-            let water = Water::new(device, pipeline.clone(), &self.water_inputs());
+            let pipelines = self
+                .water_pipelines
+                .get_or_insert_with(|| water::create_pipelines(device))
+                .clone();
+            let water = Water::new(device, pipelines, &self.water_inputs(), halves);
             self.targets.water = Some(water);
         }
         // It may have been away as a `Side` too, when tiles came or went.

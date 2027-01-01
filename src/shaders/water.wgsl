@@ -10,6 +10,8 @@
 @group(0) @binding(6) var<uniform> views: array<View, VIEWS>;
 @group(0) @binding(7) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(8) var shadow_sampler: sampler_comparison;
+// What the water mirrors of the picture, from `fs_mirror`. Or a single pixel, to look for it here.
+@group(0) @binding(9) var mirror: texture_2d<f32>;
 
 // Must match `SIDE` in water.rs.
 const SIDE = 160u;
@@ -169,6 +171,71 @@ fn mirrored(position: vec3f, direction: vec3f, shift: f32) -> vec4f {
     return vec4f(0.0);
 }
 
+// Up, where the waves tell light to go, and w: how much of their steepness is too small to be seen.
+fn direction_of_waves(water: Object, position: vec3f, distance: f32, direction: vec3f) -> vec4f {
+    let pixel = 2.0 * frame.slopes.y * frame.size.w * distance / max(abs(direction.y), 0.03);
+    let steep = waves(position.xz, frame.jitter.z, wave_strength(water), pixel);
+    let normal = normalize(vec3f(-steep.x, 1.0, -steep.y));
+    // Waves that are seen from behind would mirror what is below.
+    let toward = -direction * sign(-direction.y);
+    return vec4f(normalize(normal + toward * max(0.0, 0.02 - dot(normal, toward))), steep.w);
+}
+
+fn mirrored_way(direction: vec3f, normal: vec3f) -> vec3f {
+    var away = reflect(direction, normal);
+    away.y = abs(away.y) + 0.001;
+    return normalize(away);
+}
+
+fn shift_of(pixel: vec2f) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715))));
+}
+
+// Finds what the water mirrors, at half the size of the picture.
+@fragment
+fn fs_mirror(in: VertexOutput) -> @location(0) vec4f {
+    let from_camera = in.position - frame.camera_position.xyz;
+    let distance = length(from_camera);
+    let direction = from_camera / distance;
+    // Seen from below, it mirrors nothing. Something in front of it hides it.
+    if direction.y >= 0.0 || distance_below(in.clip_position.xy / vec2f(half_size())) < in.now.z * 0.98 {
+        discard;
+    }
+    let normal = direction_of_waves(waters[in.water], in.position, distance, direction).xyz;
+    return mirrored(in.position, mirrored_way(direction, normal), shift_of(in.clip_position.xy));
+}
+
+// The size of what `fs_mirror` draws on. Must match water.rs.
+fn half_size() -> vec2u {
+    return (vec2u(frame.size.xy) + 1u) / 2u;
+}
+
+// Reads what `fs_mirror` found, between the pixels that have some water.
+fn known_mirror(uv: vec2f) -> vec4f {
+    let size = vec2i(textureDimensions(mirror));
+    let place = uv * vec2f(size) - 0.5;
+    let first = vec2i(floor(place));
+    let part = fract(place);
+    var sum = vec4f(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2i(i & 1, i >> 1u);
+        let found = textureLoad(mirror, clamp(first + corner, vec2i(0), size - 1), 0);
+        // Less than 0 where there is no water.
+        if found.a >= 0.0 {
+            let side = mix(1.0 - part, part, vec2f(corner));
+            let own = side.x * side.y + 1e-4;
+            // Where nothing is known, the color counts for nothing.
+            sum += vec4f(found.rgb * found.a, found.a) * own;
+            weight += own;
+        }
+    }
+    if sum.a <= 0.0 {
+        return vec4f(0.0);
+    }
+    return vec4f(sum.rgb / sum.a, sum.a / weight);
+}
+
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     let water = waters[in.water];
@@ -178,12 +245,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
     let distance = length(from_camera);
     let direction = from_camera / distance;
 
-    let pixel = 2.0 * frame.slopes.y * frame.size.w * distance / max(abs(direction.y), 0.03);
-    let steep = waves(in.position.xz, frame.jitter.z, wave_strength(water), pixel);
-    var normal = normalize(vec3f(-steep.x, 1.0, -steep.y));
-    // Waves that are seen from behind would mirror what is below.
+    let steep = direction_of_waves(water, in.position, distance, direction);
+    let normal = steep.xyz;
     let toward = -direction * sign(-direction.y);
-    normal = normalize(normal + toward * max(0.0, 0.02 - dot(normal, toward)));
     let cosine = saturate(dot(normal, toward));
 
     // What is seen through it.
@@ -227,16 +291,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         // Rough where waves are too small to be seen.
         let roughness = clamp(sqrt(sqrt(material.roughness * material.roughness
             * material.roughness * material.roughness + 2.0 * steep.w)), 0.03, 1.0);
-        var away = reflect(direction, normal);
-        away.y = abs(away.y) + 0.001;
-        away = normalize(away);
+        let away = mirrored_way(direction, normal);
         var seen = vec3f(0.0);
         if uses(USE_SKY) {
             seen = sky_reflection(away, roughness);
         }
-        let shift = fract(52.9829189
-            * fract(dot(floor(in.clip_position.xy), vec2f(0.06711056, 0.00583715))));
-        let known = mirrored(in.position, away, shift);
+        var known: vec4f;
+        if textureDimensions(mirror).x > 1u {
+            known = known_mirror(uv);
+        } else {
+            known = mirrored(in.position, away, shift_of(in.clip_position.xy));
+        }
         own += mix(seen, known.rgb, known.a) * mirrors;
 
         var surface: Surface;
