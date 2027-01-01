@@ -1075,7 +1075,7 @@ impl Renderer {
         } else if self.targets.many_lights.is_some() && self.is_windy(frame) {
             12
         } else if self.targets.many_lights.is_some()
-            && !self.scene.is_same_at(previous.time, frame.time)
+            && !(self.shared.data).is_same_at(&self.scene, previous.time, frame.time)
         {
             // While something moves, old shadows have to go soon.
             12
@@ -1429,7 +1429,7 @@ impl Renderer {
         self.update_tiles(false);
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         let still = (self.previous)
-            .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
+            .is_some_and(|last| (self.shared.data).is_same_at(&self.scene, last.time, frame.time));
         let uniform = self.prepare(frame);
         self.stream_meshes(frame);
         if uses_tiles && reset && !self.loads_in_background {

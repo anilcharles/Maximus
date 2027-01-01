@@ -513,7 +513,20 @@ impl Scene {
     }
 
     /// True if nothing in the scene, or its sky, is different at the two times.
+    #[cfg(test)]
     pub fn is_same_at(&self, a: f32, b: f32) -> bool {
+        self.is_same_with(&self.moving(), a, b)
+    }
+
+    /// The places of the objects that move. Going through all objects takes milliseconds in a large
+    /// scene, so `SceneData` remembers them.
+    pub fn moving(&self) -> Vec<usize> {
+        let moves = |index: &usize| self.objects[*index].motion.is_some();
+        (0..self.objects.len()).filter(moves).collect()
+    }
+
+    /// `is_same_at`, for those who know what `moving` returned.
+    pub fn is_same_with(&self, moving: &[usize], a: f32, b: f32) -> bool {
         // Physics only knows the last frames, so before them, only what rests is known.
         let known = |motion: &Option<Motion>| match motion {
             Some(Motion::Placed(placed)) => placed.knows(a) && placed.knows(b),
@@ -528,7 +541,7 @@ impl Scene {
             known(&light.motion) && (a.position, a.color, a.range) == (b.position, b.color, b.range)
         };
         a == b
-            || self.objects.iter().all(same_object)
+            || (moving.iter()).all(|index| same_object(&self.objects[*index]))
                 && self.decals.iter().all(same_object)
                 && self.waters.iter().all(same_object)
                 && self.lights.iter().all(same_light)

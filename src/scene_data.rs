@@ -322,12 +322,6 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
         .collect()
 }
 
-fn moving(scene: &Scene) -> Vec<usize> {
-    (0..scene.objects.len())
-        .filter(|&index| scene.objects[index].motion.is_some())
-        .collect()
-}
-
 fn batches(scene: &Scene, meshes: &[MeshRange]) -> Vec<Batch> {
     let mut batches = Vec::new();
     let cutout = |object: &Object| scene.materials[object.material].is_cut_out();
@@ -444,7 +438,7 @@ impl SceneData {
             streams: false,
             object_count: scene.solid_count() as u32,
             light_count: scene.lights.len() as u32,
-            moving: moving(scene),
+            moving: scene.moving(),
             material_count: scene.materials.len(),
             parameter_count: scene.graphs.parameters.len(),
             sources: scene.meshes.clone(),
@@ -551,7 +545,7 @@ impl SceneData {
         scene: &Scene,
         time: f32,
     ) -> Edit {
-        self.moving = moving(scene);
+        self.moving = scene.moving();
         self.lights_move = scene.lights.iter().any(Light::changes);
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
@@ -631,6 +625,16 @@ impl SceneData {
         let waters = water_data(scene, time, time);
         queue.write_buffer(&self.waters, 0, bytemuck::cast_slice(&waters));
         Edit::Kept
+    }
+
+    /// True if nothing in the scene looks different at these times.
+    pub fn is_same_at(&self, scene: &Scene, a: f32, b: f32) -> bool {
+        scene.is_same_with(&self.moving, a, b)
+    }
+
+    /// True if some objects are somewhere else at another time.
+    pub fn has_moving(&self) -> bool {
+        !self.moving.is_empty()
     }
 
     /// True if only some meshes are whole.

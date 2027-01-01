@@ -214,10 +214,7 @@ impl World {
         if self.placed.is_none() {
             self.around = camera;
         }
-        let moves = || {
-            !scene.changing_materials.is_empty()
-                || scene.objects.iter().any(|object| object.motion.is_some())
-        };
+        let moves = || !scene.changing_materials.is_empty() || data.has_moving();
         if bends || self.placed.is_none_or(|placed| placed != time && moves()) {
             let only_moving = self.placed.is_some();
             self.place(encoder, scene, data, time, only_moving);

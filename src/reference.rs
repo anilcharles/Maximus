@@ -556,7 +556,9 @@ impl Live {
         // Or lamps, or the sun.
         let mut objects_move = false;
         let frame = match self.shown {
-            Some((known, _)) if renderer.scene.is_same_at(known.time, frame.time) => {
+            Some((known, _))
+                if (renderer.data()).is_same_at(&renderer.scene, known.time, frame.time) =>
+            {
                 longest = history * ONLY_CAMERA;
                 Frame {
                     time: known.time,
@@ -595,10 +597,7 @@ impl Live {
             None => {
                 let uniform = renderer.prepare(&frame);
                 let scene = &renderer.scene;
-                let moves = || {
-                    !scene.changing_materials.is_empty()
-                        || scene.objects.iter().any(|object| object.motion.is_some())
-                };
+                let moves = || !scene.changing_materials.is_empty() || renderer.data().has_moving();
                 let bends = (self.reference.world).bend(renderer.data());
                 if bends || self.placed.is_none_or(|time| time != frame.time && moves()) {
                     let only_moving = self.placed.is_some();
