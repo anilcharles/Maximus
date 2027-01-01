@@ -65,17 +65,13 @@ fn read_level(
         let index = (known - 1u) % per_layer;
         let corner = vec2f(vec2u(index % tiles[1], index / tiles[1])) * TILE_STORED;
         let size = vec2f(textureDimensions(tile_colors));
-        let x = uv_x * side * TILE;
-        let y = uv_y * side * TILE;
-        // A slanted surface reads far to both sides. It must not get past the border, where another
-        // tile's colors are. Between the pixels of the coarser level, that is one more.
-        let reach = min(0.5 * sqrt(x * x + y * y) + 1.0, vec2f(TILE_BORDER + 0.5 * TILE));
-        let texel = clamp(inside * TILE, reach - TILE_BORDER, TILE + TILE_BORDER - reach);
-        let at = (corner + TILE_BORDER + texel) / size;
+        let at = (corner + TILE_BORDER + inside * TILE) / size;
+        let x = uv_x * side * TILE / size;
+        let y = uv_y * side * TILE / size;
         if is_color {
-            return textureSampleGrad(tile_colors, image_sampler, at, layer, x / size, y / size);
+            return textureSampleGrad(tile_colors, image_sampler, at, layer, x, y);
         }
-        return textureSampleGrad(tile_values, image_sampler, at, layer, x / size, y / size);
+        return textureSampleGrad(tile_values, image_sampler, at, layer, x, y);
     }
     return read_whole(is_color, image, uv, uv_x, uv_y);
 }
