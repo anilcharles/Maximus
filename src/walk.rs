@@ -385,6 +385,34 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_always_finds_a_way_forward() {
+        let mut test = Test::new();
+        for distance in [5.0, 500.0] {
+            test.editor.look_from(Vec3::ZERO, Vec3::NEG_Z * distance);
+            let mut steps = Vec::new();
+            for _ in 0..60 {
+                let before = test.editor.camera.position;
+                test.editor.zoom(0.12f32.exp());
+                steps.push(before.distance(test.editor.camera.position));
+            }
+            // It gets slower close to what was looked at, but never stops.
+            assert!(steps[59] < steps[0] * 0.2, "{steps:?}");
+            assert!(steps[59] > distance * 0.01, "{steps:?}");
+            assert!(-test.editor.camera.position.z > distance * 1.3);
+        }
+        // Another point to turn around starts over.
+        test.editor.look_at(Vec3::ZERO, 0.1);
+        let before = test.editor.camera.position;
+        test.editor.zoom(0.12f32.exp());
+        assert!(before.distance(test.editor.camera.position) < 0.05);
+        // Further away and back again ends at the same place.
+        let before = test.editor.camera.position;
+        test.editor.zoom(0.01);
+        test.editor.zoom(100.0);
+        assert!(before.distance(test.editor.camera.position) < 1e-3);
+    }
+
+    #[test]
     fn it_is_as_fast_at_any_frame_rate() {
         let went = |frames: usize| {
             let mut editor = Editor::new(None, None);

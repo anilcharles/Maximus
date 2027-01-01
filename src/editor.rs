@@ -442,6 +442,10 @@ impl Viewport {
     }
 }
 
+/// How close the view comes to the point that it turns around before that point moves along, as a part
+/// of how far away it was at first.
+const NEAREST: f32 = 0.1;
+
 pub struct Editor {
     pub document: Document,
     /// The document as it is in its file.
@@ -480,6 +484,9 @@ pub struct Editor {
     pub view: View,
     /// From the camera to the point it turns around.
     pub distance: f32,
+    /// How far away the point to turn around was when the view started to come closer, and where
+    /// that left `distance`.
+    came_from: [f32; 2],
     /// How the view moves with the keys and the mouse wheel.
     pub walk: Walk,
     pub pilot: Pilot,
@@ -636,6 +643,7 @@ impl Editor {
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
+            came_from: [camera.position.length(); 2],
             walk: Walk::new(preferences.camera_speed),
             pilot: Pilot::default(),
             preview_cameras: true,
@@ -2012,10 +2020,21 @@ impl Editor {
         self.camera.position += (up * moved.y - right * moved.x) * size;
     }
 
+    /// Goes closer, or further away for factors below 1. Close to the point that the view turns
+    /// around, that point moves along, so that there is always a way forward.
     pub fn zoom(&mut self, factor: f32) {
-        let center = self.camera.position + self.camera.forward() * self.distance;
-        self.distance = (self.distance / factor).clamp(0.2, 200_000.0);
-        self.camera.position = center - self.camera.forward() * self.distance;
+        let [start, left] = self.came_from;
+        // Something else chose another point.
+        let start = if self.distance == left {
+            start
+        } else {
+            self.distance
+        };
+        let nearest = (start * NEAREST).min(self.distance).max(0.2);
+        let wanted = (self.distance / factor).min(200_000.0);
+        self.camera.position += self.camera.forward() * (self.distance - wanted);
+        self.distance = wanted.max(nearest);
+        self.came_from = [start, self.distance];
     }
 
     /// The object at a point in the window that is closest to the camera.
