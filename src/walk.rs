@@ -10,12 +10,14 @@ use crate::{
 
 /// In meters per second.
 pub const USUAL_SPEED: f32 = 4.0;
+/// The speeds that can be chosen.
 pub const SLOWEST: f32 = 0.25;
 pub const FASTEST: f32 = 5000.0;
 /// The speeds in the menus.
 pub const SPEEDS: [f32; 7] = [1.0, 4.0, 15.0, 60.0, 250.0, 1000.0, 4000.0];
 /// How much scrolling does, compared with what is usual.
 pub const USUAL_SCROLLING: f32 = 1.0;
+/// The limits of what can be chosen.
 pub const LEAST_SCROLLING: f32 = 0.1;
 pub const MOST_SCROLLING: f32 = 10.0;
 /// The choices in the menus.
