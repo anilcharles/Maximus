@@ -2163,7 +2163,18 @@ pub mod camera {
     /// `height` meters above the middle of the object. A distance of 0 sees with the eyes of the
     /// object. Once is enough.
     pub fn follow(object: Object, distance: f32, height: f32) {
-        unsafe { host::follow(object.0, distance, height) }
+        unsafe { host::follow(object.0, distance, height, 0.0) }
+    }
+
+    /// The same, but it looks past the object, `side` meters to the right of it, or to the left with
+    /// less than 0. That is good for aiming. Call it in every `update` with other numbers to go softly
+    /// from one view to another.
+    ///
+    /// ```
+    /// camera::follow_beside(me, 2.0, 0.6, 0.6);
+    /// ```
+    pub fn follow_beside(object: Object, distance: f32, height: f32, side: f32) {
+        unsafe { host::follow(object.0, distance, height, side) }
     }
 
     /// Stands in a place and looks at another one.
@@ -2476,7 +2487,7 @@ mod host {
         pub fn ray(given: *const f32, without: u32, out: *mut f32) -> u32;
         pub fn key(key: u32, pressed: u32) -> u32;
         pub fn mouse(out: *mut f32);
-        pub fn follow(object: u32, distance: f32, height: f32);
+        pub fn follow(object: u32, distance: f32, height: f32, side: f32);
         pub fn camera(x: f32, y: f32, z: f32, at_x: f32, at_y: f32, at_z: f32);
         pub fn seen(what: u32, out: *mut f32);
         pub fn say(level: u32, text: *const u8, length: u32);

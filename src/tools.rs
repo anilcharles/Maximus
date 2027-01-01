@@ -4,6 +4,7 @@
 //! there is a new `Command`, the other when an object, the world or path tracing has a new property.
 //! What a call changes in the scene is one step to undo, and is written in the console.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -2251,6 +2252,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             json!({ "open": false, "note": editable.err() }),
         ));
     }
+    let idle: BTreeMap<_, _> = (editor.idle.iter().map(|(name, _)| *name))
+        .filter_map(|name| Some((name, editor.why_idle(name)?)))
+        .collect();
     let mut answer = json!({
         "name": editor.name(),
         "file": editor.path(),
@@ -2267,6 +2271,8 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
+            // Techniques that can't change the picture of this scene, and why.
+            "idle_techniques": idle,
             "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
             "grid": editor.show_grid,
             "snapping": editor.snapping,
