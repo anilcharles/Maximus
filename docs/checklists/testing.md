@@ -104,11 +104,11 @@ Do these by hand:
    once. Click one of its trees: the box gets selected. Look at it Path Traced. Turn it into objects,
    undo that, save the scene and open it again.
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
-   smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and clouds and
+   smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and Clouds and
    Wind. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
-   shadows sway. Switch on Depth of field, Motion blur, Contact shadows and Automatic exposure, one at a
+   shadows sway. Switch on Depth of Field, Motion Blur, Contact Shadows and Automatic Exposure, one at a
    time, and play: the first blurs what is far from the middle of the picture, the second what moves.
-   Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic exposure
+   Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic Exposure
    on, look from a dark place to a bright one: it gets used to it within a second or so.
    Drag a value by its bar, also with Shift, type one with a comma, and leave one with Esc. Search the Inspector,
    the World tab and the Render tab. Find an object, a command and a technique with Cmd K or Ctrl K, and fold the bottom panel.
@@ -200,7 +200,7 @@ Do these by hand:
    Right click a sound in Assets and make a Sound Cue with it. Double click the cue: it opens in a tab. Add more sounds and a
    Random from the list at the right. Press Play a few times: another one plays each time, and its nodes and wires light up.
    Add a Switch and a Parameter with two choices by dragging wires into the empty space, and change the choice in the Preview
-   while Again and Again is on. Drag a number in a node, pull a wire off with Cmd, copy and paste nodes, put a comment around
+   while Loop is on. Drag a number in a node, pull a wire off with Cmd, copy and paste nodes, put a comment around
    some with C, and undo it all. Give the cue to an object, and change the parameter in a script with `set`. Try to delete a
    sound that the cue plays: it says why not.
    In Sounds, choose New and then New Synth, and double click it. Press Play: a tone is heard, and the waveform and the frequencies

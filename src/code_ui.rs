@@ -929,7 +929,7 @@ impl Editor {
                 ui.label(soft(
                     "The whole game. It runs by itself, without an object.",
                 ));
-                property(ui, "This scene", false, |ui| {
+                property(ui, "This Scene", false, |ui| {
                     let mut runs = self.document.runs_rules(id);
                     let hint = "These rules run in this scene. Each scene can have its own";
                     check(ui, &mut runs, "").on_hover_text(hint);

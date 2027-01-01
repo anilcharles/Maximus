@@ -91,8 +91,8 @@ fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
         "upscaling" => (
             "Saves time",
             GO,
-            "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Drawn \
-             at is below 100%.",
+            "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Resolution \
+             is below 100%.",
         ),
         "demandprobes" => (
             "Same speed",

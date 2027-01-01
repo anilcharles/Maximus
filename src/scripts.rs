@@ -256,7 +256,7 @@ impl Outcome {
                 lines.collect::<Vec<_>>().join("\n")
             }
             Self::NoRust => {
-                "Code files need Rust, which is not on this computer. It is free: install it from \
+                "Scripts need Rust, which is not on this computer. It is free: install it from \
                  rustup.rs, then try again."
                     .into()
             }

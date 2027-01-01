@@ -2766,7 +2766,7 @@ pub const EXPLAINED: [Technique; 29] = [
         name: "sky",
         title: "Sky",
         about: "Light from the sky.",
-        more: "Fills the shadows. Without Bounced light, not even a roof blocks it.",
+        more: "Fills the shadows. Without Bounced Light, not even a roof blocks it.",
     },
     Technique {
         name: "gi",
@@ -2779,7 +2779,7 @@ pub const EXPLAINED: [Technique; 29] = [
         name: "demandprobes",
         title: "Demand-Driven Probes",
         about: "Spends the rays of bounced light where the picture needs them.",
-        more: "Needs Bounced light. More accurate indoors, with a quarter of the rays. Little to see \
+        more: "Needs Bounced Light. More accurate indoors, with a quarter of the rays. Little to see \
                in the open. Older light may show after a quick turn.",
     },
     Technique {
@@ -2793,7 +2793,7 @@ pub const EXPLAINED: [Technique; 29] = [
         title: "Shadows for Every Lamp",
         about: "Every lamp casts shadows, however many there are.",
         more: "Each pixel looks for one lamp whether something is in the way, and earlier frames \
-               smooth the result. Replaces Lamp shadows. Needs a graphics card with ray queries.",
+               smooth the result. Replaces Lamp Shadows. Needs a graphics card with ray queries.",
     },
     Technique {
         name: "shadows",
@@ -2825,7 +2825,7 @@ pub const EXPLAINED: [Technique; 29] = [
         name: "showclusters",
         title: "Show Clusters",
         about: "Gives each cluster of virtualized geometry a color of its own.",
-        more: "Only does something while Virtualized geometry is on.",
+        more: "Only does something while Virtualized Geometry is on.",
     },
     Technique {
         name: "virtualtexturing",
@@ -2859,7 +2859,7 @@ pub const EXPLAINED: [Technique; 29] = [
         title: "Virtual Shadows",
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
-               something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
+               something moves. Replaces the usual shadow map of Sun Shadows, which has to be on, except \
                on water, smoke and dust, and in fog that light shines through. \
                Needs a graphics card with clip distances.",
     },
@@ -2883,21 +2883,21 @@ pub const EXPLAINED: [Technique; 29] = [
         title: "Occlusion Culling",
         about: "Skips objects that are hidden behind others.",
         more: "Draws what the last frame showed, then compares everything else with that. The \
-               picture stays the same. Virtualized geometry doesn't use it.",
+               picture stays the same. Virtualized Geometry doesn't use it.",
     },
     Technique {
         name: "contactshadows",
         title: "Contact Shadows",
         about: "Fine shadows where things touch.",
         more: "Looks for small things next to each point that are too fine for the other shadows. \
-               For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
+               For the sun with Sun Shadows on, and for the lamps of Lamp Shadows. Only sees what is in \
                the picture.",
     },
     Technique {
         name: "subsurface",
         title: "Subsurface Scattering",
         about: "Light gets into skin and wax, which makes them soft.",
-        more: "For objects whose Subsurface is above 0, and materials with the Shading Model \
+        more: "For objects whose Scatter Radius is above 0, and materials with the Shading Model \
                Subsurface. Light comes out next to where it went in, red light the furthest. Only \
                sees what is in the picture. Path tracing always shows it.",
     },

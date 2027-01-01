@@ -235,7 +235,7 @@ impl Editor {
         section(ui, "Reusable Object", |ui| {
             let base = known.base.and_then(|base| self.document.reusable(base));
             if let Some(base) = base.cloned() {
-                property(ui, "Variant of", false, |ui| {
+                property(ui, "Variant Of", false, |ui| {
                     if ui.button(&base.name).clicked() {
                         self.show_reusable(base.id);
                     }

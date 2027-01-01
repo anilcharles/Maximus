@@ -93,7 +93,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Delete",
                 "Delete the selected faces, or those at the selected points and edges",
             ),
-            ("F", "Look at what is selected"),
+            ("F", "Focus on what is selected"),
             ("Esc", "Select nothing, then stop"),
         ],
     ),
@@ -118,7 +118,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "The speed above the viewport",
                 "How fast W A S D and scrolling move the view",
             ),
-            ("F", "Look at what is selected, or at everything"),
+            ("F", "Focus on what is selected, or on everything"),
         ],
     ),
     (
@@ -894,7 +894,7 @@ fn first_keys(ui: &mut Ui, size: Vec2) {
     let keys = [
         ("Move around", "W A S D, right mouse"),
         ("Move, rotate, scale", "W  E  R"),
-        ("Look at selected", "F"),
+        ("Focus on selected", "F"),
         ("Find anything", &find),
         ("Play and stop", "F5, Esc"),
     ];
