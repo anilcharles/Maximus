@@ -16,6 +16,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
+    character_tools::{ChangeCharacters, change_characters, shown_character},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
@@ -64,17 +65,21 @@ that a person does with the mouse, and add_mesh makes one from points. Places ar
 moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
 whatever its shape says. Setting its shape again throws the mesh away.
 
-Things move in four ways. The simple motions of an object, such as turning, are properties of it. \
+Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
 Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Scripts: see below. Physics: while the scene \
+at a time. A property with keys follows them instead of its own value. Characters and scripts: see below. Physics: while the scene \
 plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
 for location, rotation and scale say. get_scene and get_objects always give the places from before \
 playing, so take a picture to see where things fell.
 
+Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
+it plays, or add more from other files, with change_characters. Scripts can play, blend and mix them.
+
 Code: Rust files in the scene hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
 change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
-figure that can be walked around, with its code.
+figure that can be walked around, with its code, or an enemy that hunts it. Rules of the game, such as \
+points and waves of enemies, are a file with game! in it. They run by themselves and go on no object.
 
 An object with the shape generator is Procedural Generation: a box in which rules place many things on \
 the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
@@ -237,7 +242,8 @@ const TOOLS: &[Tool] = &[
         ImportModel,
         import_model,
         "Adds a 3D model from a glTF or FBX file, with its textures. A file with several things in it, such \
-         as a set of plants, becomes several objects. The scene only remembers where the file is, so \
+         as a set of plants, becomes several objects. A model with a skeleton can play its animations: see change_characters, which also \
+         takes files that only have animations. The scene only remembers where the file is, so \
          it has to stay there."
     ),
     tool!(
@@ -279,6 +285,16 @@ const TOOLS: &[Tool] = &[
         "Changes an object with the shape volume: a box with its own fog, exposure and look while the \
          camera is in it. Its place and size are changed with change_objects. What isn't named stays as \
          it is. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_characters",
+        "Change what characters play",
+        Changes,
+        ChangeCharacters,
+        change_characters,
+        "Changes which animation models with a skeleton play, adds animations from other files, and \
+         previews them in the viewport. get_objects says which animations an object has. What isn't named \
+         stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
         "get_mesh",
@@ -510,7 +526,7 @@ const TOOLS: &[Tool] = &[
         ChangeCode,
         change_code,
         "Writes a Rust code file, renames it or deletes it, and compiles. The answer has the \
-         problems with their lines. Give the script to objects with change_scripts."
+         problems with their lines. Give the script to objects with change_scripts. Rules of the game need none."
     ),
     tool!(
         "change_scripts",
@@ -523,12 +539,13 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "add_player",
-        "Add a player",
+        "Add a player or an enemy",
         Changes,
         AddPlayer,
         add_player,
         "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
-         camera that follows it. Its code is a file of the scene, player.rs, that can be changed."
+         camera that follows it, or makes an imported character that player. Its code is a file of the \
+         scene, player.rs, that can be changed. With enemy, adds a figure that sees, chases and attacks the player instead."
     ),
     tool!(
         "try_game",
@@ -2270,6 +2287,10 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
             value.remove("sky");
+            value.remove("animator");
+            if let Some(character) = shown_character(editor, object) {
+                value.insert("character".into(), character);
+            }
             for name in ["terrain", "volume"] {
                 value.remove(name);
             }
@@ -2419,7 +2440,8 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
                     let physics = ahead.physics.as_ref();
                     let library = &editor.library;
                     let played = ahead.document(editor);
-                    let mut scene = library.scene_in_play(played, Moves::Game, physics);
+                    let characters = ahead.game.as_ref().map(Game::characters);
+                    let mut scene = library.scene_in_play(played, Moves::Game, physics, characters);
                     if let Some(physics) = physics {
                         physics.place(&mut scene, time);
                         let game = ahead.game.as_ref().filter(|game| game.moves_camera());
@@ -2649,9 +2671,15 @@ fn import_model(editor: &mut Editor, given: ImportModel) -> Result<Outcome, Stri
     let place = given.position.map(point).transpose()?;
     let (objects, notes) = editor.read_model(&path, place)?;
     let names = add(editor, objects);
+    let objects = editor.document.objects.iter().rev().take(names.len());
+    let characters = objects.filter_map(|object| {
+        let character = shown_character(editor, object)?;
+        Some((object.name.clone(), character["animations"].clone()))
+    });
+    let characters: JsonObject = characters.collect();
     Ok(Outcome::Done(
         format!("Added {}", named(&names)),
-        json!({ "added": names, "not_shown": notes }),
+        json!({ "added": names, "not_shown": notes, "characters": characters }),
     ))
 }
 
@@ -3512,6 +3540,8 @@ pub mod tests {
         Command::Redo => "redo",
         Command::Add(..) => "add_objects",
         Command::Import | Command::ImportFile(_) => "import_model",
+        Command::ChooseAnimations | Command::AddAnimations(_) => "change_characters",
+        Command::PreviewCharacters => "change_characters",
         Command::ChooseHdri | Command::SetHdri(_) | Command::MatchSun => "change_world",
         Command::Mesh(MeshCommand::Toggle) => "",
         Command::Mesh(MeshCommand::Choose(_) | MeshCommand::SelectAll) => "edit_mesh",
@@ -3529,10 +3559,11 @@ pub mod tests {
         Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
         Command::AddSelected(_) | Command::SelectAll => "select_objects",
         Command::Focus | Command::Look(_) => "move_camera",
-        Command::Code(CodeAct::New(_) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
+        Command::Code(CodeAct::New(..) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
         Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
         Command::Code(CodeAct::Attach(..)) => "change_scripts",
-        Command::Code(CodeAct::AddPlayer) => "add_player",
+        Command::Code(CodeAct::AddPlayer | CodeAct::AddEnemy) => "add_player",
+        Command::Code(CodeAct::MakePlayer(_)) => "add_player",
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
@@ -3665,6 +3696,8 @@ pub mod tests {
             volume: _,
             // For the tools in script_tools.rs.
             scripts: _,
+            // For change_characters.
+            animator: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));

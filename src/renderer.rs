@@ -1281,7 +1281,7 @@ impl Renderer {
         }
         if many_lights && let Some(world) = &mut self.shared.world {
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            world.follow(&mut encoder, &self.scene, frame.time);
+            world.follow(&mut encoder, &self.scene, &self.shared.data, frame.time);
             self.queue.submit([encoder.finish()]);
         }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
@@ -1650,7 +1650,7 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         probes.follow(frame.settings, frame.time);
-        world.follow(&mut encoder, &self.scene, frame.time);
+        world.follow(&mut encoder, &self.scene, &shared.data, frame.time);
         self.queue.submit([encoder.finish()]);
         let write = |uniform: &FrameUniform| {
             let bytes = bytemuck::bytes_of(uniform);
@@ -1729,6 +1729,10 @@ impl Renderer {
         let virtualized = self.shared.virtualized.as_ref();
         if let Some(virtualized) = virtualized.filter(|_| self.clustered && !from_behind) {
             virtualized.draw(&mut pass);
+        }
+        // Clusters can't bend, so characters are drawn as whole meshes.
+        let only_posed = virtualized.is_some() && self.clustered && !from_behind;
+        if only_posed && self.scene.characters.is_empty() {
             return;
         }
         let view = if late {
@@ -1749,7 +1753,7 @@ impl Renderer {
                         (true, _) => 2,
                         (false, two_sided) => usize::from(two_sided),
                     };
-                    batch_kind == kind
+                    batch_kind == kind && (batch.is_posed || !only_posed)
                 });
         }
     }
@@ -2144,6 +2148,7 @@ fn bind_gbuffer(
             (3, shared.visibility.visible()),
             (4, shared.data.uvs.as_entire_binding()),
             (8, shared.data.parameters.as_entire_binding()),
+            (9, shared.data.vertices.as_entire_binding()),
         ];
         resources.extend(shared.data.image_bindings([5, 6, 7]));
         gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
@@ -3976,6 +3981,93 @@ mod tests {
         renderer.known_shadows = None;
         renderer.draw(&canvas.view, &frame, None);
         assert!(still == canvas.read(&gpu).unwrap());
+    }
+
+    /// The same scene with meshes that were bent by the processor, which stay as they are.
+    fn bent(mut scene: Scene, time: f32) -> Scene {
+        for character in std::mem::take(&mut scene.characters) {
+            let joints = character.joints_at(time);
+            for mesh in character.meshes {
+                let own = scene.meshes[mesh].bent(&joints);
+                scene.meshes[mesh] = Arc::new(own);
+            }
+        }
+        scene
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn characters_bend_like_on_the_processor() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        let file = crate::model::tests::write_pillar("bent");
+        let mut pillar = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        pillar.animator.as_mut().unwrap().clip = "Lean".into();
+        pillar.position = Vec3::new(0.5, 0.0, 0.5);
+        let mut document = Document::default();
+        document.objects.push(pillar.clone());
+        // Another one is at another moment, and larger.
+        let other = pillar.animator.as_mut().unwrap();
+        (other.start, other.in_place) = (0.5, false);
+        pillar.position = Vec3::new(-1.0, 0.0, -1.5);
+        pillar.scale = Vec3::splat(1.3);
+        document.objects.push(pillar);
+        let scene = || library.scene(&document, Moves::Game);
+        let draw = |renderer: &mut Renderer, settings: &str, time: f32| {
+            let mut frame = Frame {
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            // It also shows what was there before.
+            frame.settings.switch("gi", false);
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        const TIMES: [f32; 2] = [0.0, 0.45];
+        // Simpler meshes, which high has, bend a little differently.
+        for (settings, most) in [
+            ("none+sun+sky+culling+shadows", 0.1),
+            ("none+sun+sky+culling+shadows+virtualshadows", 0.3),
+            ("none+sun+sky+virtualizedgeometry+shadows+occlusion", 0.3),
+            ("none+lights+clusters+lampshadows", 0.1),
+            ("none+lights+clusters+manylights", 0.3),
+            ("high", 1.5),
+        ] {
+            let mut renderer = Renderer::new(&gpu, scene(), picture::FORMAT, size);
+            let mut before = None;
+            for time in TIMES {
+                let picture = draw(&mut renderer, settings, time);
+                save_for_a_look(&picture, &format!("bent-{settings}-{time}"));
+                let mut expected = Renderer::new(&gpu, bent(scene(), time), picture::FORMAT, size);
+                let expected = draw(&mut expected, settings, time);
+                save_for_a_look(&expected, &format!("bent-{settings}-{time}-expected"));
+                let difference = picture.difference(&expected);
+                let change = before.map_or(9.0, |before| picture.difference(&before));
+                println!("{settings} {time}: {change} changed, {difference} off");
+                assert!(change > 1.0, "{settings} {time}: {change}");
+                assert!(difference < most, "{settings} {time}: {difference}");
+                before = Some(picture);
+            }
+        }
+        if !Live::is_possible(&gpu) {
+            return;
+        }
+        let mut renderer = Renderer::new(&gpu, scene(), picture::FORMAT, SIZE);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        for time in TIMES {
+            let picture = trace(&gpu, &mut renderer, &mut live, time);
+            let mut expected = Renderer::new(&gpu, bent(scene(), time), picture::FORMAT, SIZE);
+            let mut expected_live = Live::new(&gpu, &expected).unwrap();
+            let expected = trace(&gpu, &mut expected, &mut expected_live, time);
+            save_for_a_look(&picture, &format!("bent-traced-{time}"));
+            save_for_a_look(&expected, &format!("bent-traced-{time}-expected"));
+            let difference = picture.difference(&expected);
+            println!("path traced {time}: {difference} off");
+            assert!(difference < 0.5, "path traced {time}: {difference}");
+        }
     }
 
     #[test]

@@ -164,7 +164,8 @@ struct Object {
     sway: f32,
     // How many meters one can see into water.
     clear: f32,
-    padding_1: u32,
+    // How many vertices after each one it is as it was in the previous frame. 0 if it doesn't bend.
+    before: u32,
     padding_2: u32,
 }
 
