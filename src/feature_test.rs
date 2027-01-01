@@ -30,6 +30,12 @@ const SPEED: f32 = 60.0;
 const TURN: f32 = 2.0;
 /// After techniques: upscaling without MetalFX.
 const OWN: &str = "~own";
+/// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
+/// for much longer, and nothing else on the screen moves until then.
+const TOO_LONG: f64 = 1.0;
+const TOO_SLOW: &str = "a frame took too long";
+/// Frames that may take longer, because something is prepared in them.
+const FIRST: u32 = 8;
 /// Rays in each direction, to see if there is anything that they can hit.
 const RAYS: u32 = 16;
 
@@ -164,9 +170,15 @@ impl Test<'_> {
             self.renderer.draw(&self.canvas.view, &frame, profiler);
             let sent = before.elapsed();
             self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let took = before.elapsed().as_secs_f64();
+            if number >= FIRST && took > TOO_LONG {
+                let _ = self.profiler.read(self.gpu)?;
+                let result = json!({"wall": round(took * 1000.0), "wrong": [TOO_SLOW]});
+                return Ok((result, self.canvas.read(self.gpu)?));
+            }
             if is_timed {
                 cpu.push(sent.as_secs_f64() * 1000.0);
-                wall.push(before.elapsed().as_secs_f64() * 1000.0);
+                wall.push(took * 1000.0);
             }
         }
         let frames = self.profiler.read(self.gpu)?;
@@ -250,6 +262,10 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                     let (mut result, picture) = test.run(camera, moves, *settings)?;
                     let is_good = result["wrong"].as_array().is_some_and(Vec::is_empty);
                     good[place] += usize::from(is_good);
+                    if result["wrong"][0] == TOO_SLOW {
+                        // Once is enough.
+                        good[place] = RUNS;
+                    }
                     let difference = first.as_ref().map_or(0.0, |base| picture.difference(base));
                     result["picture"] = json!(round(difference.into()));
                     result["view"] = json!(view);
