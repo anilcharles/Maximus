@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use glam::{Quat, Vec3, vec3};
+use glam::{Mat4, Quat, Vec3, vec3};
 use wasmi::{
     Caller, Config, Engine, Extern, Instance, Linker, Memory, Store, StoreLimits,
     StoreLimitsBuilder, TypedFunc,
@@ -14,10 +14,11 @@ use wasmi::{
 use winit::keyboard::KeyCode;
 
 use crate::{
+    attached::{Place as BonePlace, bone_in_scene, inward, outward},
     camera::Camera,
     characters::{Characters, Order},
     cues::{CueKind, Value as CueValue, word},
-    document::{Document, Library, Object, Shape},
+    document::{Document, Library, Object, Shape, angles_of, turn_of},
     editor::Level,
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
@@ -183,6 +184,8 @@ struct Host {
     physics: Option<Physics>,
     document: Document,
     characters: Characters,
+    /// What was just put into a hand, until physics knows.
+    taken: Vec<usize>,
     /// The objects that were taken out of the game.
     removed: HashSet<usize>,
     /// Places in the list whose copy is gone, for the next ones. Without that, a game in which
@@ -260,6 +263,7 @@ impl Module {
             physics: None,
             document,
             characters: Characters::default(),
+            taken: Vec::new(),
             removed: HashSet::new(),
             free: Vec::new(),
             gone: Vec::new(),
@@ -390,6 +394,12 @@ impl Game {
         let mut running = built.module.start(document.clone(), camera)?;
         let host = running.store.data_mut();
         host.characters = Characters::new(document, library);
+        host.taken = host
+            .characters
+            .all_held()
+            .iter()
+            .map(|held| held.0)
+            .collect();
         host.models = *first..document.objects.len();
         host.memories = stage.memories.clone();
         host.stage = stage;
@@ -586,6 +596,7 @@ impl Game {
             running.call::<f32, ()>("maximus_step", STEP)
         });
         self.host_mut().time += STEP;
+        self.host_mut().carry(physics);
     }
 
     /// Call after each step of physics.
@@ -599,6 +610,11 @@ impl Game {
             running.store.set_fuel(FUEL).map_err(|e| e.to_string())?;
             for (one, other) in touched {
                 let host = running.store.data();
+                // A sword in a hand touches its owner all the time.
+                let owner = |index| host.characters.hold(index).map_or(index, |hold| hold.owner);
+                if owner(one) == owner(other) {
+                    continue;
+                }
                 let pair = (host.number(one), host.number(other));
                 running.call::<(u32, u32), ()>("maximus_touched", pair)?;
             }
@@ -1074,16 +1090,100 @@ impl Host {
         ));
     }
 
-    /// Where a bone of an object is in the scene.
-    fn bone(&self, object: u32, name: &str) -> Option<Vec3> {
-        let index = self.object(object)?;
-        let bone = self.characters.bone(index, name, self.time)?;
+    /// Moves what characters hold to where their hands are after a step.
+    fn carry(&mut self, physics: &mut Option<Physics>) {
+        let Some(physics) = physics else {
+            return;
+        };
+        for index in std::mem::take(&mut self.taken) {
+            if self.characters.hold(index).is_some() {
+                physics.hold(index, true, self.document.objects[index].body);
+            }
+        }
+        for (index, hold) in self.characters.all_held() {
+            if self.removed.contains(&hold.owner) {
+                // What nobody holds any more isn't seen either.
+                self.characters.detach(index);
+                self.document.objects[index].hidden = true;
+                physics.set_hidden(index, true);
+                self.changed = true;
+                continue;
+            }
+            let Some(actor) = self.characters.get(hold.owner) else {
+                continue;
+            };
+            let bone = actor.places(self.time)[hold.bone];
+            let from = bone_in_scene(self.transform_of(hold.owner, Some(physics)), bone);
+            physics.put(index, outward(from, hold.place));
+        }
+    }
+
+    /// Where an object is after the last step, with its size.
+    fn transform_of(&self, index: usize, physics: Option<&Physics>) -> Mat4 {
         let object = &self.document.objects[index];
-        let physics = self.physics.as_ref();
         let place = physics.and_then(|physics| physics.place_now(index));
         let (position, turn) = place.unwrap_or((object.position, object.turn()));
         let scale = physics.map_or(object.scale, |physics| physics.scale(index));
-        Some(position + turn * (bone.w_axis.truncate() * scale))
+        Mat4::from_scale_rotation_translation(scale, turn, position)
+    }
+
+    /// Lets a character hold an object, where it is or at a place as seen from the bone.
+    fn attach(&mut self, object: u32, to: u32, bone: &str, at: Option<BonePlace>) -> bool {
+        let (Some(index), Some(owner)) = (self.changeable(object), self.object(to)) else {
+            return false;
+        };
+        let name = self.document.objects[index].name.clone();
+        if !self.document.objects[index].can_be_attached() {
+            self.complain(format!("{name} can't be attached to anything."));
+            return false;
+        }
+        let own = self.transform_of(index, self.physics.as_ref());
+        let (_, turn, position) = own.to_scale_rotation_translation();
+        let owners = self.transform_of(owner, self.physics.as_ref());
+        // What holds it now lets go of it first.
+        let before = self.characters.hold(index);
+        self.characters.detach(index);
+        let time = self.time;
+        let done = self.characters.attach(index, owner, bone, |actor, bone| {
+            let from = bone_in_scene(owners, actor.places(time)[bone]);
+            at.unwrap_or_else(|| inward(from, (position, turn)))
+        });
+        match done {
+            Ok(()) => {
+                self.taken.push(index);
+                self.changed = true;
+                true
+            }
+            Err(error) => {
+                if let Some(hold) = before {
+                    self.characters.put_back(index, hold);
+                }
+                let holder = &self.document.objects[owner].name;
+                self.complain(format!("{name} can't be attached to {holder}: {error}."));
+                false
+            }
+        }
+    }
+
+    fn detach(&mut self, index: usize) {
+        if !self.characters.detach(index) {
+            return;
+        }
+        let body = self.document.objects[index].body;
+        if let Some(physics) = &mut self.physics {
+            physics.hold(index, false, body);
+        }
+        self.changed = true;
+    }
+
+    /// Where a bone of an object is in the scene, and how it is turned.
+    fn bone(&self, object: u32, name: &str) -> Option<BonePlace> {
+        let index = self.object(object)?;
+        let bone = self.characters.bone(index, name, self.time)?;
+        Some(bone_in_scene(
+            self.transform_of(index, self.physics.as_ref()),
+            bone,
+        ))
     }
 
     fn hide(&mut self, index: usize, hidden: bool) {
@@ -1112,6 +1212,13 @@ impl Host {
         object.hidden = false;
         let animator = object.animator.clone().unwrap_or_default();
         self.characters.copy(index, new, &animator, self.time);
+        // A copy of an arrow in a hand is free.
+        object.attached = None;
+        if self.characters.hold(index).is_some()
+            && let Some(physics) = &mut self.physics
+        {
+            physics.hold(new, false, object.body);
+        }
         if new == count {
             self.document.objects.push(object);
         } else {
@@ -1270,13 +1377,46 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         "bone",
         |mut caller: Of, object: u32, name: u32, length: u32, out: u32| {
             let name = read_text(&mut caller, name, length)?;
-            let Some(place) = caller.data().bone(object, &name) else {
+            let Some((place, turn)) = caller.data().bone(object, &name) else {
                 return Ok(0);
             };
-            write(&mut caller, out, &place.to_array())?;
+            let turn = angles_of(turn);
+            write(
+                &mut caller,
+                out,
+                &[place.x, place.y, place.z, turn.x, turn.y, turn.z],
+            )?;
             Ok(1)
         },
     )?;
+    linker.func_wrap(
+        M,
+        "attach",
+        |mut caller: Of, object: u32, to: u32, name: u32, length: u32, given: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let (memory, host) = memory(&mut caller)?;
+            let mut at = None;
+            if given != 0 {
+                let given = memory.get(given as usize..given as usize + 24);
+                let numbers = given.ok_or_else(bad_place)?.as_chunks::<4>().0.iter();
+                let mut numbers = numbers.map(|part| f32::from_le_bytes(*part));
+                let mut next = || numbers.next().unwrap_or_default();
+                let place = vec3(next(), next(), next());
+                let rotation = vec3(next(), next(), next());
+                if !place.is_finite() || !rotation.is_finite() {
+                    return Ok(0);
+                }
+                at = Some((place, turn_of(rotation)));
+            }
+            Ok(u32::from(host.attach(object, to, &name, at)))
+        },
+    )?;
+    linker.func_wrap(M, "detach", |mut caller: Of, object: u32| {
+        let host = caller.data_mut();
+        if let Some(index) = host.changeable(object) {
+            host.detach(index);
+        }
+    })?;
     linker.func_wrap(M, "hide", |mut caller: Of, object: u32, hidden: u32| {
         let host = caller.data_mut();
         if let Some(index) = host.changeable(object) {
@@ -1975,6 +2115,96 @@ impl Script for Test {{
                 "Lean"
             ]
         );
+    }
+
+    #[test]
+    fn a_character_holds_and_lets_go() {
+        let (library, mut hero) = pillar("lets-go");
+        (hero.name, hero.position) = ("Hero".into(), Vec3::ZERO);
+        let sword = Object {
+            scale: Vec3::splat(0.2),
+            mass: 1.0,
+            ..object("Sword", Body::Moving, vec3(0.5, 1.5, 0.0))
+        };
+        // The script is on something else, so that the copy doesn't run it too.
+        let other = object("Other", Body::Fixed, vec3(-9.0, 1.5, 0.0));
+        let start = r#"
+            let hero = Object::find("Hero").unwrap();
+            let me = Object::find("Sword").unwrap();
+            log(me.attach(hero, "Tail"));
+            log(me.attach(hero, "Spine"));
+            log(hero.attach(me, "Spine"));
+            log(hero.bone_rotation("Spine").unwrap().length() < 0.1);"#;
+        let update = r#"
+            let hero = Object::find("Hero").unwrap();
+            let me = Object::find("Sword").unwrap();
+            if self.count == 0 && time() > 0.5 {
+                self.count = 1;
+                // It doesn't fall.
+                log((me.position() - vec3(0.5, 1.5, 0.0)).length() < 0.01);
+                let copy = me.copy();
+                copy.set_position(vec3(5.0, 1.5, 0.0));
+                hero.play_and_stay("Lean", 0.0);
+            }
+            if self.count == 1 && time() > 2.0 {
+                self.count = 2;
+                log(me.position().x < 0.2);
+                me.attach_at(hero, "Spine", vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 0.0));
+            }
+            if self.count == 2 && time() > 2.1 {
+                self.count = 3;
+                log((me.position() - hero.bone("Spine").unwrap()).length() < 0.01);
+                me.attach_at(hero, "Spine", vec3(0.0, 0.0, 1.5), vec3(0.0, 0.0, 0.0));
+            }
+            if self.count == 3 && time() > 2.2 {
+                self.count = 4;
+                me.detach();
+            }"#;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend([hero, sword, other]);
+        let id = document.add_script("test", Some(&script(start, update, "")));
+        document.attach(&[3], id).unwrap();
+        let mut test = Test::with(document, &library);
+        test.play(4.0);
+        let said = test.said();
+        let held = "Sword can't be attached to Hero: it has no bone \"Tail\".";
+        let holds =
+            "Hero can't be attached to Sword: nothing can be attached to what is attached itself.";
+        assert_eq!(
+            said,
+            [
+                held, "false", "true", holds, "false", "true", "true", "true", "true"
+            ]
+        );
+        // Both fell: the copy at once, and the sword when nobody held it any more.
+        assert!(test.at(2).y < 0.3, "{}", test.at(2));
+        assert!(test.at(4).y < 0.3, "{}", test.at(4));
+    }
+
+    #[test]
+    fn what_is_held_touches_others_but_not_who_holds_it() {
+        let (library, mut hero) = pillar("touches");
+        (hero.name, hero.position) = ("Hero".into(), Vec3::ZERO);
+        // It is inside both the hero and the crate.
+        let sword = Object {
+            scale: vec3(2.0, 0.2, 0.2),
+            ..object("Sword", Body::Fixed, vec3(0.9, 1.5, 0.0))
+        };
+        let crate_ = object("Crate", Body::Moving, vec3(1.6, 0.5, 0.0));
+        let start = r#"me.attach(Object::find("Hero").unwrap(), "Spine");"#;
+        let touched = "if other.name() != \"Ground\" { log(other.name()); }";
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend([hero, sword, crate_]);
+        document.objects[3].position.y = 1.5;
+        let id = document.add_script("test", Some(&script(start, "", touched)));
+        document.attach(&[2], id).unwrap();
+        let mut test = Test::with(document, &library);
+        test.play(2.0);
+        assert_eq!(test.said(), ["Crate"]);
+        // It stopped nothing: the crate fell through it.
+        assert!(test.at(3).y < 0.6, "{}", test.at(3));
     }
 
     #[test]

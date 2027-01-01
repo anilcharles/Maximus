@@ -1360,6 +1360,7 @@ impl Editor {
         }
         self.reuse_section(ui, index);
         self.character_section(ui, index, object);
+        self.attached_section(ui, index, object);
         self.script_sections(ui, object);
         self.add_sound_button(ui, object);
         self.object_sound(ui, object);

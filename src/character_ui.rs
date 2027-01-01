@@ -13,8 +13,8 @@ use crate::{
     file_assets::{FileKind, full_path},
     icons,
     widgets::{
-        Look, drop_button, flag, icon_button, is_searching, menu_item, menu_line, number, property,
-        section, soft, wide_button,
+        Look, Section, drop_button, flag, icon_button, is_searching, menu_item, menu_line, number,
+        property, section, soft, wide_button,
     },
 };
 
@@ -24,6 +24,11 @@ const NONE: &str = "None";
 fn file_name(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default();
     name.to_string_lossy().into_owned()
+}
+
+/// The name of a bone without the prefix that all bones of a file have.
+fn short_bone(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
 }
 
 impl Editor {
@@ -124,6 +129,115 @@ impl Editor {
             }
             Err(error) => self.fail(error),
         }
+    }
+
+    /// The inspector's section for what holds an object. Nothing if there is no character, and nothing
+    /// holds it.
+    pub fn attached_section(&mut self, ui: &mut Ui, index: usize, object: &mut Object) {
+        if !object.can_be_attached() {
+            return;
+        }
+        let others = self.document.objects.iter().enumerate();
+        let characters = others.filter(|(other, character)| {
+            let has_bones = || (self.library.cast(character)).is_some_and(|cast| cast.rig.bends);
+            *other != index && character.attached.is_none() && has_bones()
+        });
+        let characters: Vec<_> = characters.map(|(_, other)| other.name.clone()).collect();
+        if characters.is_empty() && object.attached.is_none() {
+            return;
+        }
+        // To which bone of whom, and if it goes there.
+        let mut wanted: Option<(String, String, bool)> = None;
+        let attached = object.attached.clone();
+        let summary = attached.as_ref().map(|own| own.to.clone());
+        let section = Section {
+            summary: summary.as_deref().unwrap_or(NONE),
+            quiet: attached.is_none(),
+            owner: index,
+            ..Section::new("Attached")
+        };
+        section.show(ui, |ui| {
+            property(ui, "To", false, |ui| {
+                let name = attached.as_ref().map_or(NONE, |own| &own.to);
+                let button = drop_button(ui, name).on_hover_text(
+                    "A character that holds or wears this. It stays with one of its bones, whatever \
+                     the character does",
+                );
+                Popup::menu(&button).show(|ui| {
+                    if menu_item(ui, NONE, "", attached.is_none(), true) {
+                        object.attached = None;
+                    }
+                    menu_line(ui);
+                    for name in &characters {
+                        let chosen = attached.as_ref().is_some_and(|own| own.to == *name);
+                        if menu_item(ui, name, "", chosen, true) && !chosen {
+                            let bone = self.usual_bone(name);
+                            wanted = Some((name.clone(), bone, false));
+                        }
+                    }
+                });
+            });
+            let Some(own) = &attached else {
+                return;
+            };
+            let mut owners = self.document.objects.iter();
+            let owner = owners.find(|other| other.name == own.to);
+            let Some(cast) = owner.and_then(|owner| self.library.cast(owner)) else {
+                ui.label(soft(format!("There is no character {:?} any more.", own.to)));
+                return;
+            };
+            property(ui, "Bone", false, |ui| {
+                let button = drop_button(ui, short_bone(&own.bone));
+                Popup::menu(&button).show(|ui| {
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for bone in &cast.rig.bones {
+                            let chosen = bone.name == own.bone;
+                            if menu_item(ui, short_bone(&bone.name), "", chosen, true) {
+                                wanted = Some((own.to.clone(), bone.name.clone(), false));
+                            }
+                        }
+                    });
+                });
+            });
+            if cast.rig.find(&own.bone).is_none() {
+                ui.label(soft("The character has no such bone.".to_owned()));
+            }
+            let width = ui.available_width();
+            let button = wide_button(ui, icons::PIN, "Move to the Bone", false, width);
+            let button = button.on_hover_text(
+                "Puts it right where the bone is. Then move and turn it until it fits",
+            );
+            if button.clicked() {
+                wanted = Some((own.to.clone(), own.bone.clone(), true));
+            }
+        });
+        if let Some((to, bone, at_bone)) = wanted {
+            // The object here has changes that the document doesn't know yet.
+            let mut document = self.document.clone();
+            document.objects[index] = object.clone();
+            match self
+                .library
+                .attach(&mut document, index, &to, &bone, at_bone)
+            {
+                Ok(()) => *object = document.objects.swap_remove(index),
+                Err(error) => self.fail(error),
+            }
+        }
+    }
+
+    /// The bone that most things are attached to.
+    fn usual_bone(&self, character: &str) -> String {
+        let mut objects = self.document.objects.iter();
+        let cast = objects
+            .find(|object| object.name == character)
+            .and_then(|object| self.library.cast(object));
+        let Some(cast) = cast else {
+            return String::new();
+        };
+        let hand = ["RightHand", "Hand_R", "hand.R"];
+        let hand = hand.iter().find_map(|name| cast.rig.find(name));
+        let bone = cast.rig.bones.get(hand.unwrap_or(0));
+        bone.map_or(String::new(), |bone| bone.name.clone())
     }
 
     /// The inspector's section for what a character plays. Nothing for other objects.

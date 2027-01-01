@@ -17,7 +17,7 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
-    character_tools::{ChangeCharacters, change_characters, shown_character},
+    character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
@@ -2445,6 +2445,10 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             value.remove("sky");
             value.remove("animator");
             value.remove("sound");
+            value.remove("attached");
+            if let Some(attached) = shown_attached(object) {
+                value.insert("attached".into(), attached);
+            }
             if let Some(sound) = shown_object_sound(&editor.document, object) {
                 value.insert("sound".into(), sound);
             }
@@ -3977,6 +3981,7 @@ pub mod tests {
             scripts: _,
             // For change_characters.
             animator: _,
+            attached: _,
             // For change_sounds.
             sound: _,
         } = Object::default();

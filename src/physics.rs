@@ -106,6 +106,7 @@ impl Physics {
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
             object.body == Body::Moving
+                && object.attached.is_none()
                 && !object.hidden
                 && !matches!(
                     object.shape,
@@ -154,7 +155,8 @@ impl Physics {
             falling.push(None);
             // A script can find, move and touch everything that has a place in the list.
             let is_scripted = index < count;
-            let is_missing = object.hidden || object.body == Body::None;
+            let is_missing =
+                object.hidden || object.body == Body::None || object.attached.is_some();
             if is_missing && !is_scripted {
                 continue;
             }
@@ -239,6 +241,29 @@ impl Physics {
             number: STARTS.fetch_add(1, Ordering::Relaxed),
             surfaces,
         })
+    }
+
+    /// Something is in a hand now, or no longer, and then it is solid again and falls if it should.
+    /// While it is held, it goes through others, but scripts hear whom it touches.
+    pub fn hold(&mut self, index: usize, is_held: bool, body: Body) {
+        let Some(handle) = self.handle(index) else {
+            return;
+        };
+        if is_held {
+            self.take_over(index);
+        }
+        let falls = body == Body::Moving && !is_held;
+        let own = &mut self.world.bodies[handle];
+        own.set_body_type(
+            match falls {
+                true => RigidBodyType::Dynamic,
+                false => RigidBodyType::KinematicPositionBased,
+            },
+            true,
+        );
+        for collider in own.colliders().to_vec() {
+            self.world.colliders[collider].set_sensor(is_held || body == Body::None);
+        }
     }
 
     /// Goes on until `time`, in seconds since the start.
@@ -718,7 +743,7 @@ impl Physics {
         let objects = scene.objects.iter_mut().map(|object| &mut object.motion);
         let lights = scene.lights.iter_mut().map(|light| &mut light.motion);
         for motion in objects.chain(lights) {
-            let Some(Motion::Placed(placed)) = motion else {
+            let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };
             let (Some((position, turn)), Some(falling)) = (
