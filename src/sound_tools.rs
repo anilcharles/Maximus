@@ -374,8 +374,7 @@ fn change_object(editor: &mut Editor, change: ObjectChange) -> Result<(), String
     Ok(())
 }
 
-fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, String> {
-    let mut added = Vec::new();
+fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<(), String> {
     for new in given.import {
         let path = match new.file.is_absolute() {
             true => new.file,
@@ -388,7 +387,6 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
             sound.name = name;
             editor.sound_act_quietly(SoundAct::Change(sound.into()))?;
         }
-        added.extend(editor.document.sound(id).map(|sound| sound.name.clone()));
     }
     for mut change in given.attenuations {
         let id = match find_attenuation(&editor.document, &change.name) {
@@ -462,12 +460,21 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
         };
         editor.sound_act_quietly(act)?;
     }
-    Ok(added)
+    Ok(())
 }
 
 pub fn change_sounds(editor: &mut Editor, given: ChangeSounds) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    let added = all_or_nothing(editor, |editor| change_all(editor, given))?;
+    let before: Vec<u32> = editor
+        .document
+        .sounds
+        .iter()
+        .map(|sound| sound.id)
+        .collect();
+    all_or_nothing(editor, |editor| change_all(editor, given))?;
+    let sounds = editor.document.sounds.iter();
+    let new = sounds.filter(|sound| !before.contains(&sound.id));
+    let added: Vec<_> = new.map(|sound| sound.name.clone()).collect();
     editor.materials.check(&editor.document);
     let mut answer = shown_sounds(&editor.document);
     answer["added"] = added.into();
@@ -692,6 +699,7 @@ mod tests {
         ]));
         all["import"] = json!([{ "file": file, "name": "Stone" }]);
         let answer = call(&mut editor, "change_sounds", all.clone()).unwrap();
+        assert_eq!(answer["added"], json!(["Stone", "Steps"]));
         let shown = &answer["sounds"][1];
         assert_eq!(shown["name"], "Steps");
         assert_eq!(shown["cue"][3]["sound"], "Stone");
