@@ -595,7 +595,7 @@ impl Hearing {
     /// Lets the music that the assets play go to a section.
     pub fn try_section(&mut self, name: &str) {
         music::go_to(&mut self.try_values, word(name));
-        self.tried.extend([word(SECTION), hit_word(SECTION)]);
+        self.tried.extend([word(SECTION), music::asked()]);
     }
 
     /// Plays a sound as it is in its file, or stops it.

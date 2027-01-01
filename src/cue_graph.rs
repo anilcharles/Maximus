@@ -6,7 +6,7 @@ use std::{
 };
 
 use egui::{
-    Align2, Color32, Event, Key, Painter, PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke,
+    Align2, Color32, Key, Painter, PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, Vec2, vec2,
 };
 
@@ -1749,7 +1749,7 @@ fn shape_line(kind: &CueKind, area: Rect) -> Vec<Pos2> {
 
 #[cfg(test)]
 pub mod tests {
-    use egui::Modifiers;
+    use egui::{Event, Modifiers};
 
     use super::*;
     use crate::{cues::CueInput, sound_editor::SoundAct};

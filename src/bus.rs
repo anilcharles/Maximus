@@ -35,6 +35,10 @@ const HIGHEST: f32 = 20_000.0;
 pub struct Number(AtomicU32);
 
 impl Number {
+    pub fn of(value: f32) -> Self {
+        Self(AtomicU32::new(value.to_bits()))
+    }
+
     pub fn get(&self) -> f32 {
         f32::from_bits(self.0.load(Ordering::Relaxed))
     }
