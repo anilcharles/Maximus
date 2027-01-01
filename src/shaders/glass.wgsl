@@ -24,6 +24,8 @@
 @group(0) @binding(23) var<storage, read> boxes: array<MeshBox>;
 // All vertices, with 6 numbers each, to find out where they were.
 @group(0) @binding(26) var<storage, read> vertices: array<f32>;
+// How air.wgsl added up the fog.
+@group(0) @binding(27) var fog_cells: texture_3d<f32>;
 
 // The box around a mesh. Must match `MeshBox` in glass.rs.
 struct MeshBox {
@@ -33,7 +35,9 @@ struct MeshBox {
 }
 
 const STEPS = 40u;
-const BLUR_SAMPLES = 16u;
+// How many rays rough glass follows, and in how many places around each it looks.
+const ROUGH_RAYS = 6u;
+const ROUGH_PLACES = 4u;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -128,6 +132,22 @@ fn sun_reaches(position: vec3f) -> f32 {
     return 1.0;
 }
 
+// Must match `NEAREST` and `FARTHEST` in air.wgsl.
+const FOG_NEAREST = 0.5;
+const FOG_FARTHEST = 400.0;
+
+// As in particles.wgsl: the light of the fog before something, and how much shines through that.
+fn fog_before(uv: vec2f, direction: vec3f, distance: f32) -> vec4f {
+    if !uses(USE_VOLUMETRICS) {
+        let light = fog(vec3f(0.0), direction, distance);
+        return vec4f(light, saturate(fog(vec3f(1.0), direction, distance).g - light.g));
+    }
+    let deep = f32(textureDimensions(fog_cells).z);
+    let slice = log(max(distance, FOG_NEAREST) / FOG_NEAREST) / log(FOG_FARTHEST / FOG_NEAREST);
+    let place = clamp(slice, 0.0, 1.0) - 0.5 / deep;
+    return textureSampleLevel(fog_cells, linear_sampler, vec3f(uv, max(place, 0.5 / deep)), 0.0);
+}
+
 // Further than anything where there is only sky.
 fn distance_below(uv: vec2f) -> f32 {
     let size = vec2f(textureDimensions(depth_below));
@@ -188,6 +208,56 @@ fn meet(position: vec3f, direction: vec3f) -> Met {
         next *= 1.25;
     }
     return Met();
+}
+
+// Or the sky, if the ray goes there.
+fn meet_or_sky(position: vec3f, direction: vec3f) -> Met {
+    let met = meet(position, direction);
+    if met.known > 0.0 {
+        return met;
+    }
+    let end = on_picture(position + direction * 1000.0);
+    if end.z > 0.0 && is_inside(end.xy) && distance_below(end.xy) > 5000.0 {
+        return Met(end.xy, 1000.0, 1.0);
+    }
+    return Met();
+}
+
+// If the picture shows something there that can be behind what is `distance` away.
+fn is_behind(uv: vec2f, distance: f32) -> bool {
+    let there = distance_below(uv);
+    // Previews have no sky, but glass should look like glass in them.
+    return there >= distance && (frame.jitter.w == 0.0 || there < 5000.0);
+}
+
+// What is seen through rough glass: the average of a few rays, and of a few places around each of them.
+// `far` is what comes from there otherwise.
+fn spread_out(way: Way, spread: f32, far: vec3f, distance: f32, shift: f32) -> vec3f {
+    let axes = basis(way.direction);
+    var sum = vec3f(0.0);
+    for (var ray = 0u; ray < ROUGH_RAYS; ray++) {
+        let aside = disc(ray, ROUGH_RAYS, shift) * spread;
+        let direction = normalize(axes * vec3f(aside, 1.0));
+        let met = meet_or_sky(way.start, direction);
+        let wide = 0.5 * spread * met.distance / min(max(distance_below(met.uv), 0.01), 1000.0);
+        for (var i = 0u; i < ROUGH_PLACES; i++) {
+            let at = met.uv + disc(i, ROUGH_PLACES, fract(shift + f32(ray) * 0.618)) * wide
+                / (2.0 * frame.slopes.xy);
+            var found = far;
+            if met.known > 0.0 && is_inside(at) && is_behind(at, distance) {
+                found = mix(far, textureSampleLevel(below, linear_sampler, at, 0.0).rgb, met.known);
+            }
+            sum += found;
+        }
+    }
+    return sum / f32(ROUGH_RAYS * ROUGH_PLACES);
+}
+
+// One of `count` places around the middle, more of them near it, as rough glass spreads light.
+fn disc(index: u32, count: u32, shift: f32) -> vec2f {
+    let part = (f32(index) + 0.5) / f32(count) * 0.92;
+    let angle = f32(index) * 2.399963 + shift * 2.0 * PI;
+    return vec2f(cos(angle), sin(angle)) * sqrt(part / (1.0 - part));
 }
 
 // What comes from a direction, if it isn't in the picture.
@@ -349,50 +419,27 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
                 there.uv = seen.xy;
             }
         } else {
-            there = meet(way.start, way.direction);
-            if there.known <= 0.0 {
-                // Perhaps it goes to the sky.
-                let end = on_picture(way.start + way.direction * 1000.0);
-                if end.z > 0.0 && is_inside(end.xy) && distance_below(end.xy) > 5000.0
-                    && frame.jitter.w == 0.0 {
-                    there = Met(end.xy, 1000.0, 1.0);
-                }
-            }
+            there = meet_or_sky(way.start, way.direction);
         }
-        // What is nearer than the glass isn't behind it.
-        if distance_below(there.uv) < in.now.z {
+        if !is_behind(there.uv, in.now.z) {
             there.known = 0.0;
         }
+        // Rough glass spreads it.
+        let spread = ggx_alpha(surface.roughness) * (bends - 1.0) * 1.5;
+        let is_rough = surface.roughness > 0.05 && spread * there.distance
+            > frame.slopes.y * frame.size.w * min(distance_below(there.uv), 1000.0);
         var far = vec3f(0.0);
-        if there.known < 1.0 {
+        if there.known < 1.0 || is_rough {
             far = from_afar(in.position, -flat, direction, way.direction,
                 surface.roughness * saturate((bends - 1.0) * 2.0));
         }
-        var found = vec3f(0.0);
-        if there.known > 0.0 {
-            // Rough glass spreads it.
-            let spread = ggx_alpha(surface.roughness) * (bends - 1.0) * 1.5 * there.distance
-                / max(distance_below(there.uv), 0.01);
-            if surface.roughness > 0.05 && spread > frame.slopes.y * frame.size.w {
-                var count = 0.0;
-                for (var i = 0u; i < BLUR_SAMPLES; i++) {
-                    let part = (f32(i) + 0.5) / f32(BLUR_SAMPLES) * 0.96;
-                    let angle = f32(i) * 2.399963 + shift * 2.0 * PI;
-                    let at = there.uv + vec2f(cos(angle), sin(angle)) * sqrt(part / (1.0 - part))
-                        * spread / (2.0 * frame.slopes.xy);
-                    if is_inside(at) && distance_below(at) >= in.now.z {
-                        found += textureSampleLevel(below, linear_sampler, at, 0.0).rgb;
-                        count += 1.0;
-                    }
-                }
-                found = select(far, found / max(count, 1.0), count > 0.0);
-            } else {
-                found = textureSampleLevel(below, linear_sampler, there.uv, 0.0).rgb;
-            }
+        if is_rough {
+            behind = spread_out(way, spread, far, in.now.z, shift);
+        } else {
+            let found = textureSampleLevel(below, linear_sampler, there.uv, 0.0).rgb;
+            behind = mix(far, found, there.known);
         }
-        behind = mix(far, found, there.known);
-    } else if frame.jitter.w > 0.0 && distance_below(uv) > 5000.0 {
-        // Nothing is drawn there in a preview, but glass should look like glass.
+    } else if !is_behind(uv, in.now.z) {
         behind = from_afar(in.position, -flat, direction, direction, 0.5);
     }
 
@@ -446,14 +493,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         }
         own += (matte * diffuse * opacity + specular * mirrored) * (1.0 - surface.occluded);
     }
-    if !uses(USE_VOLUMETRICS) {
-        // Otherwise air.wgsl adds it. What is behind has its fog already.
-        let all = fog(vec3f(1.0), direction, distance);
-        let nothing = fog(vec3f(0.0), direction, distance);
-        own *= all - nothing;
-        if !made.adds {
-            own += nothing * (1.0 - kept);
-        }
+    // What is behind has its fog already.
+    let air = fog_before(uv, direction, distance);
+    own *= air.a;
+    if !made.adds {
+        own += air.rgb * (1.0 - kept);
     }
     var out: FragmentOutput;
     out.light = vec4f(behind * kept + own, 1.0);

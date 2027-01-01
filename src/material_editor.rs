@@ -95,7 +95,7 @@ pub enum Edit {
     Reroute(Pin, [f32; 2]),
     /// How the displacement moves the surface.
     Displace(Displacement),
-    /// Whether there are holes, and from which value of the mask on.
+    /// What happens to what is behind it, and from which value of the mask on it has no hole.
     Blend(Blend, f32),
     TwoSided(bool),
     /// How light acts on it.

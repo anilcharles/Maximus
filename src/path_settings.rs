@@ -384,7 +384,7 @@ pub const OPTIONS: [PathOption; 21] = [
     PathOption {
         group: GROUPS[2],
         name: "Caustics",
-        about: "Bright patterns where shiny things reflect light onto matte ones.",
+        about: "Bright patterns where shiny things and glass reflect light onto matte ones.",
         more: "They cause a lot of noise. Without them the picture is a little too dark.",
         value: |paths| Value::Switch(&mut paths.caustics),
         used: |_| true,

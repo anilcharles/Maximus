@@ -878,6 +878,11 @@ impl Renderer {
             let water = Water::new(device, pipeline.clone(), &self.water_inputs());
             self.targets.water = Some(water);
         }
+        // It may have been away as a `Side` too, when tiles came or went.
+        let tiles = self.shared.data.has_tiles();
+        if (self.targets.glass.as_ref()).is_some_and(|glass| glass.has_tiles != tiles) {
+            self.targets.glass = None;
+        }
         if self.targets.glass.is_none() && self.scene.solid_count() < self.scene.objects.len() {
             let (device, graphs) = (&self.device, &self.scene.graphs);
             let pipelines = self.glass_pipelines.get_or_insert_with(|| {
@@ -923,7 +928,8 @@ impl Renderer {
             reflection_table: &shared.reflection_table,
             clusters: &shared.clusters,
             probes: (shared.probes.as_ref()).map_or(&shared.no_probes, |probes| &probes.textures),
-            lit: (targets.air.as_ref()).map_or(&targets.hdr, |air| &air.lit),
+            fog: (targets.air.as_ref()).map_or(&shared.cloud_noise.texture, |air| air.fog()),
+            lit: &targets.hdr,
             depth: &targets.depth,
             motion: &targets.gbuffer[2],
         }
@@ -1480,16 +1486,24 @@ impl Renderer {
             let lit = (self.targets.air.as_ref()).map_or(&self.targets.hdr, |air| &air.lit);
             subsurface.draw(encoder, lit, &mut profiler);
         }
+        let glass = self.targets.glass.as_ref();
+        let from = glass::View {
+            position: frame.camera.position,
+            view: uniform.view,
+            slopes: [uniform.slopes.x, uniform.slopes.y],
+            time: frame.time,
+        };
+        if let (Some(glass), Some(_)) = (glass, &self.targets.water) {
+            // Before there is fog.
+            let inputs = glass::Inputs {
+                lit: self.water_inputs().lit,
+                ..self.glass_inputs()
+            };
+            let place = glass::Place::BehindWater;
+            glass.draw(encoder, &inputs, &from, place, &mut None);
+        }
         if let Some(water) = &self.targets.water {
             water.draw(encoder, &self.water_inputs(), &mut profiler);
-        }
-        if let Some(glass) = &self.targets.glass {
-            let camera = (
-                uniform.view,
-                [uniform.slopes.x, uniform.slopes.y],
-                frame.time,
-            );
-            glass.draw(encoder, &self.glass_inputs(), camera, &mut profiler);
         }
         if let Some((air, pipelines)) = self.targets.air.as_ref().zip(shared.air.as_ref()) {
             let inputs = air::Inputs {
@@ -1551,6 +1565,11 @@ impl Renderer {
                 ),
                 &mut profiler,
             );
+        }
+        // After everything that can be seen through it.
+        if let Some(glass) = glass {
+            let place = glass::Place::BeforeWater;
+            glass.draw(encoder, &self.glass_inputs(), &from, place, &mut profiler);
         }
         if let Some((upscaler, output)) = &self.targets.upscaler {
             // Its commands don't go through `wgpu`, so they need an encoder of their own.
@@ -5447,6 +5466,74 @@ mod tests {
         picture(&mut renderer, tiles, 0.0);
         renderer.swap(&mut side);
         assert!(picture(&mut renderer, tiles, 5.0).difference(&expected) < 0.1);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_can_be_traced_after_another_picture_used_tiles() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let glass = Graph {
+            blend: Blend::Translucent,
+            ..Graph::default()
+        };
+        let scene = Library::new().scene(&with_graph(glass), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let [plain, tiles] = ["none+sun", "none+sun+virtualtexturing"];
+        let frames = [plain, tiles].map(|settings| Frame {
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(&renderer, 0.0)
+        });
+        let find_surfaces = |renderer: &mut Renderer| {
+            renderer.fit(frames[0].settings);
+            renderer.prepare(&frames[0]);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            renderer.draw_surfaces(&mut encoder);
+            gpu.queue.submit([encoder.finish()]);
+        };
+        find_surfaces(&mut renderer);
+        let mut side = renderer.side(SIZE, frames[1].settings);
+        renderer.swap(&mut side);
+        renderer.draw(&canvas.view, &frames[1], None);
+        renderer.swap(&mut side);
+        find_surfaces(&mut renderer);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn glass_is_seen_through_water() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let draw = |height: f32, settings: &str| {
+            let graph = Graph {
+                blend: Blend::Additive,
+                ..Graph::default()
+            };
+            let mut document = with_graph(graph);
+            document.objects[1].position.y = height;
+            let mut water = Object::new(Shape::Water);
+            water.scale = Vec3::new(30.0, 1.0, 30.0);
+            water.position = Vec3::Y * 1.5;
+            document.objects.push(water);
+            let [with, without] = [true, false].map(|there| {
+                document.objects[1].hidden = !there;
+                let scene = Library::new().scene(&document, Moves::Game);
+                let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+                let mut frame = Frame {
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                frame.camera = Camera::new(Vec3::new(0.0, 5.0, 4.0), Vec3::Y);
+                renderer.draw(&canvas.view, &frame, None);
+                canvas.read(&gpu).unwrap()
+            });
+            with.difference(&without)
+        };
+        for settings in ["none+sun+sky", "none+sun+sky+volumetrics"] {
+            let [below, above] = [0.6, 2.5].map(|height| draw(height, settings));
+            println!("{settings}: {below} below, {above} above");
+            assert!(below > 0.3 && above > 0.3, "{settings}");
+        }
     }
 
     /// Such a material needs another picture for its light, next to the one for what pixels ask for.

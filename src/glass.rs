@@ -43,6 +43,8 @@ pub struct Glass {
     /// Copies of the picture and its depths without what is drawn next.
     below: TextureView,
     depth_below: TextureView,
+    /// If the G-buffer also has a texture for the tiles that it asks for.
+    pub has_tiles: bool,
 }
 
 pub struct Inputs<'a> {
@@ -59,6 +61,9 @@ pub struct Inputs<'a> {
     pub reflection_table: &'a TextureView,
     pub clusters: &'a wgpu::Buffer,
     pub probes: &'a probes::Textures,
+    /// How air.wgsl added up the fog, or any other texture without `volumetrics`.
+    pub fog: &'a TextureView,
+    /// The finished picture, or the one without fog for what is under water.
     pub lit: &'a TextureView,
     pub depth: &'a TextureView,
     pub motion: &'a TextureView,
@@ -164,14 +169,54 @@ fn boxes(scene: &Scene) -> Vec<MeshBox> {
     boxes
 }
 
-/// What of it the camera can see, the furthest first. `slopes` is how far the edges of the picture are
-/// from its center at a distance of 1.
-fn panes(scene: &Scene, data: &SceneData, view: Mat4, slopes: [f32; 2], time: f32) -> Vec<Pane> {
+/// From where it is seen.
+pub struct View {
+    pub position: Vec3,
+    /// From the world to the camera.
+    pub view: Mat4,
+    /// How far the edges of the picture are from its center at a distance of 1.
+    pub slopes: [f32; 2],
+    pub time: f32,
+}
+
+/// Water is drawn in between, because it hides everything that is behind it from what comes later.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    BehindWater,
+    BeforeWater,
+}
+
+/// On which side of all water something is, by its center.
+fn place_of(scene: &Scene, camera: &View, center: Vec3) -> Place {
+    let is_behind = scene.waters.iter().any(|water| {
+        // Water is a square with sides of length 1, and level.
+        let around = water.transform_at(camera.time).inverse();
+        let [own, seen] = [center, camera.position].map(|place| around.transform_point3(place));
+        // Where the line between both goes through it.
+        let crossing = own.lerp(seen, own.y / (own.y - seen.y));
+        own.y * seen.y < 0.0 && crossing.x.abs() < 0.5 && crossing.z.abs() < 0.5
+    });
+    if is_behind {
+        Place::BehindWater
+    } else {
+        Place::BeforeWater
+    }
+}
+
+/// What the camera can see in one of both places, the furthest first.
+fn panes(scene: &Scene, data: &SceneData, camera: &View, place: Place) -> Vec<Pane> {
+    let View {
+        view, slopes, time, ..
+    } = *camera;
     let mut found = Vec::new();
     for (index, object) in scene.objects.iter().enumerate().skip(scene.solid_count()) {
         let mesh = &data.meshes[object.mesh];
         let transform = object.transform_at(time);
-        let center = view.transform_point3(transform.transform_point3(mesh.center));
+        let center = transform.transform_point3(mesh.center);
+        if place_of(scene, camera, center) != place {
+            continue;
+        }
+        let center = view.transform_point3(center);
         let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
         let scale = axes.map(|axis| axis.truncate().length());
         // Some more for what the wind bends.
@@ -275,6 +320,7 @@ impl Glass {
             (24, view(&inputs.cloud_noise.texture)),
             (25, sampler(&inputs.cloud_noise.sampler)),
             (26, data.vertices.as_entire_binding()),
+            (27, view(inputs.fog)),
         ];
         let bindings = (pipelines.lit)
             .each_ref()
@@ -295,6 +341,7 @@ impl Glass {
             surface_bindings,
             below,
             depth_below,
+            has_tiles: data.has_tiles(),
         }
     }
 
@@ -302,10 +349,11 @@ impl Glass {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         inputs: &Inputs,
-        (view, slopes, time): (Mat4, [f32; 2], f32),
+        camera: &View,
+        place: Place,
         profiler: &mut Option<&mut Profiler>,
     ) {
-        let panes = panes(inputs.scene, inputs.data, view, slopes, time);
+        let panes = panes(inputs.scene, inputs.data, camera, place);
         let groups = groups(panes.len());
         let count = groups.len();
         for (number, group) in groups.into_iter().enumerate() {

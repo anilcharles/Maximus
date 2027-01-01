@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp, contact shadows, subsurface scattering, demand-driven light probes and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
@@ -451,9 +451,13 @@ first, and looks up what is behind them in the picture (`src/shaders/glass.wgsl`
 
 - what isn't in the picture, for which it takes the sky and the light probes,
 - shadows: see-through things cast none, and lamps shine on them through walls,
-- the eight nearest sides see each other, but of those further away only what is solid.
+- the eight nearest sides see each other, but of those further away only what is solid,
+- light of their own on other things: only path tracing finds their **Emissive Color**,
+- the part on the other side of the surface, if something is half in **Water**,
+- that smoke, dust and sparks can be before it: it takes all of them for being behind.
 
-Bounced light goes through them as through air, and so does `manylights`. Each of the eight needs a copy of the picture
+Bounced light goes through them as through air, and so does `manylights`. They are drawn after fog, clouds and
+particles, or before water if they are on its other side. Each of the eight needs a copy of the picture
 and its depths, about 24 MB to read and write at 1920×1080. Without such a material in the scene it costs nothing. **The
 speed on the M1 Max is not measured yet.**
 
@@ -677,8 +681,8 @@ Built and left out: path guiding, which learns from which sides light comes. Wit
 `indoor` from 14.5 to 13.1, but each sample took about 28% longer, so it was no better for the same time. In
 `night` and `outdoor` it also gained less than it cost.
 
-Not built, because they don't fit: bidirectional path tracing and photon mapping are for caustics through
-glass, which Maximus doesn't have yet. Metropolis light transport follows each path from the last one,
+Not built, because they don't fit: bidirectional path tracing and photon mapping are for caustics, such
+as the bright spot behind a glass ball. Here, see-through things only color and weaken the light of lamps and the sun. Metropolis light transport follows each path from the last one,
 which a graphics card with thousands of paths at once is bad at, and its noise comes in blotches.
 
 To measure it again, with `SCENE` as indoor, night, outdoor or sky:
@@ -872,7 +876,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Objects with **Glow** are seen but light nothing. The lamp inside them does that, in the reference too.
-  Materials with an **Emissive Color** do light other things, with bounced light and with path tracing, which
+  Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which
   finds small ones only by chance: they give noise, and a lamp is better there.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and
   new ones in the editor do.

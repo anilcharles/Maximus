@@ -466,9 +466,9 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         {
             let material = editor.document.material(id).ok_or("It is gone.")?;
             let was_waiting = material.is_waiting();
-            let graph = material
-                .draft()
-                .ok_or("Only its parent can be masked, shaded another way or displaced.")?;
+            let graph = material.draft().ok_or(
+                "Only its parent can be blended or shaded another way, be two-sided or displaced.",
+            )?;
             let known = graph.displacement;
             let blending = given.blend.unwrap_or(graph.blend);
             let clip = given.clip.unwrap_or(graph.clip);
