@@ -4,7 +4,9 @@
 use egui::{
     Align, Align2, CentralPanel, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Layout,
     Margin, Modifiers, Panel, PointerButton, Popup, Pos2, Rect, Response, ScrollArea, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2,
+    Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    cache::{ComputerMut, FrameCache},
+    pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
     text_edit::TextEditState,
     vec2,
@@ -297,6 +299,17 @@ fn short(name: &str) -> String {
     }
 }
 
+/// Colors the code again only when it changed. A file can have thousands of lines, and its tab is drawn
+/// in every frame.
+#[derive(Default)]
+struct Colors;
+
+impl ComputerMut<&str, LayoutJob> for Colors {
+    fn compute(&mut self, code: &str) -> LayoutJob {
+        code_job(code)
+    }
+}
+
 fn code_job(code: &str) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
@@ -501,7 +514,7 @@ impl Editor {
             ui.label(soft("Rules of the game"));
             return;
         }
-        let has_it = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        let has_it = |object: &Object| object.has_script(id);
         let mut users = self.document.objects.iter().filter(|object| has_it(object));
         let text = match (users.next(), users.count()) {
             (None, _) => "Choose Object".into(),
@@ -543,7 +556,7 @@ impl Editor {
 
     /// What to do next, so that the code does something in the game.
     fn next_step(&self, id: u32) -> (String, Color32) {
-        let uses = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        let uses = |object: &Object| object.has_script(id);
         if self.play != Play::Stopped {
             let text = "The game is running. Stop it to change the code.";
             return (text.into(), SOFT);
@@ -686,7 +699,11 @@ impl Editor {
         area.show(ui, |ui| {
             let seen = ui.clip_rect();
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
-                ui.fonts_mut(|fonts| fonts.layout_job(code_job(text.as_str())))
+                let job = ui.memory_mut(|memory| {
+                    let known = memory.caches.cache::<FrameCache<LayoutJob, Colors>>();
+                    known.get(text.as_str()).clone()
+                });
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
             let room = ui.available_size();
             let output = TextEdit::multiline(&mut code)
@@ -710,7 +727,7 @@ impl Editor {
             };
             let line_of = |place: Pos2| pos2(seen.left(), place.y);
             for index in 0..output.galley.rows.len() {
-                let Some(rect) = row(index).filter(|rect| rect.intersects(seen.expand(4e3))) else {
+                let Some(rect) = row(index) else {
                     continue;
                 };
                 if rect.bottom() < seen.top() || rect.top() > seen.bottom() {
@@ -881,8 +898,7 @@ impl Editor {
                 Popup::menu(&button).show(|ui| {
                     ui.set_width(width.max(180.0));
                     for script in self.document.scripts.clone() {
-                        let mut given = object.scripts.iter();
-                        let has_it = given.any(|given| given.script == script.id);
+                        let has_it = object.has_script(script.id);
                         if script.is_game() {
                             continue;
                         }
@@ -935,11 +951,7 @@ impl Editor {
             }
             ui.horizontal(|ui| self.build_state(ui));
         });
-        if self
-            .document
-            .script(id)
-            .is_some_and(|script| script.is_game())
-        {
+        if script.is_game() {
             section(ui, "Used By", |ui| {
                 ui.label(soft(
                     "The whole game. It runs by itself, without an object.",
@@ -957,8 +969,7 @@ impl Editor {
         }
         section(ui, "Used By", |ui| {
             let objects = self.document.all_objects();
-            let uses = |object: &&Object| object.scripts.iter().any(|given| given.script == id);
-            let users = objects.filter(uses).count();
+            let users = objects.filter(|object| object.has_script(id)).count();
             ui.label(soft(count(users, "object")));
             if users == 0 {
                 ui.label(soft(

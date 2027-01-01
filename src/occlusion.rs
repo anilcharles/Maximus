@@ -6,7 +6,7 @@
 //! Rendering Pipelines" (Haar and Aaltonen, 2015).
 
 use glam::UVec2;
-use wgpu::{TextureUsages as Usage, TextureView};
+use wgpu::TextureView;
 
 use crate::{
     gfx::{self, view},
@@ -51,43 +51,26 @@ impl Pyramid {
     ) -> Self {
         let first = first_size(size);
         let count = first.max_element().ilog2() + 1;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth pyramid"),
-            size: wgpu::Extent3d {
-                width: first.x,
-                height: first.y,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Float,
-            usage: Usage::TEXTURE_BINDING | Usage::STORAGE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let levels: Vec<_> = (0..count)
-            .map(|level| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    base_mip_level: level,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                })
-            })
-            .collect();
-        let steps = (0..count as usize)
-            .map(|level| {
+        let sizes = gfx::levels(
+            device,
+            "depth pyramid",
+            first.into(),
+            wgpu::TextureFormat::R32Float,
+            count,
+        );
+        let steps = (sizes.each.iter().enumerate())
+            .map(|(level, (output, size))| {
                 let (pipeline, source) = match level {
                     0 => (&pipelines.first, (0, view(depth))),
-                    _ => (&pipelines.next, (1, view(&levels[level - 1]))),
+                    _ => (&pipelines.next, (1, view(&sizes.each[level - 1].0))),
                 };
                 let layout = pipeline.get_bind_group_layout(0);
-                let bindings = gfx::bind(device, &layout, &[source, (2, view(&levels[level]))]);
-                (bindings, (first >> level as u32).max(UVec2::ONE))
+                let bindings = gfx::bind(device, &layout, &[source, (2, view(output))]);
+                (bindings, UVec2::from(*size))
             })
             .collect();
         Self {
-            all: texture.create_view(&Default::default()),
+            all: sizes.all,
             steps,
         }
     }
@@ -98,11 +81,7 @@ impl Pyramid {
         pipelines: &Pipelines,
         profiler: &mut Option<&mut Profiler>,
     ) {
-        let name = "depth pyramid";
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(name),
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute(name)),
-        });
+        let mut pass = gfx::compute_pass(encoder, profiler, "depth pyramid");
         for (step, (bindings, size)) in self.steps.iter().enumerate() {
             let pipeline = if step == 0 {
                 &pipelines.first

@@ -17,7 +17,7 @@ use crate::{
     mixer::{PRIORITY, USUAL_PRIORITY},
     mixer_ui::{GroupRow, Users},
     sound_editor::SoundAct,
-    sound_ui::{bar_row, check_row, length_text, paint_wave},
+    sound_ui::{bar_row, check_row, length_text, paint_wave, play_button, play_tool},
     sounds::SoundAsset,
     synth::SynthKind,
     widgets::*,
@@ -159,11 +159,7 @@ impl Editor {
                 }
                 let length = self.sound_length(id);
                 ui.horizontal(|ui| {
-                    let (icon, text) = match plays {
-                        true => (icons::STOP, "Stop"),
-                        false => (icons::PLAY, "Play"),
-                    };
-                    if wide_button(ui, icon, text, false, 78.0).clicked() {
+                    if play_button(ui, plays, 78.0).clicked() {
                         self.listen_to_cue();
                     }
                     let on = self.cues.again;
@@ -228,7 +224,7 @@ impl Editor {
             // Too many would be wider than the panel.
             let letters: usize = names.iter().map(|name| name.chars().count() + 3).sum();
             if letters as f32 * 7.0 < ui.available_width() {
-                if let Some(new) = self::choices_of(ui, &names, chosen) {
+                if let Some(new) = crate::widgets::choices(ui, &names, Some(chosen)) {
                     value = new as f32;
                 }
                 return;
@@ -741,12 +737,7 @@ impl Editor {
         let plays = self.hearing.previews(id);
         let editable = self.can_edit();
         bar(ui, 32.0, PANEL, 6.0, |ui| {
-            let (icon, text) = match plays {
-                true => (icons::STOP, "Stop"),
-                false => (icons::PLAY, "Play"),
-            };
-            let play = wide_button(ui, icon, text, plays, 78.0);
-            if play.on_hover_text(format!("{text}  Enter")).clicked() {
+            if play_tool(ui, plays) {
                 self.listen_to_cue();
             }
             ui.add_enabled_ui(editable, |ui| {
@@ -944,11 +935,7 @@ impl Editor {
                 self.sound_act(SoundAct::OpenCue(id));
             }
             ui.add_space(4.0);
-            let (icon, text) = match plays {
-                true => (icons::STOP, "Stop"),
-                false => (icons::PLAY, "Play"),
-            };
-            if wide_button(ui, icon, text, false, width).clicked() {
+            if play_button(ui, plays, width).clicked() {
                 self.sound_act(SoundAct::Listen(id));
             }
             ui.add_space(4.0);
@@ -996,10 +983,6 @@ impl Editor {
             self.sound_act(SoundAct::Change(new.into()));
         }
     }
-}
-
-fn choices_of(ui: &mut Ui, names: &[&str], chosen: usize) -> Option<usize> {
-    choices(ui, names, Some(chosen))
 }
 
 fn rename_node(cue: &mut Cue, id: u32, name: &str) -> Result<(), String> {

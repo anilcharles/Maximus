@@ -448,25 +448,25 @@ impl Editor {
         for edit in edits {
             self.edit_nodes(edit);
         }
+        let Some(facts) = self.shown_facts() else {
+            return;
+        };
         section(ui, "Parameters", |ui| {
-            let parameters = graph.parameters();
-            let owners = graph.flat().owners;
-            if parameters.is_empty() {
+            if facts.parameters.is_empty() {
                 let text = "None yet. A parameter is a value that Material Instances can change.";
                 ui.label(soft(text));
             }
-            for node in parameters {
+            for (node, name) in &facts.parameters {
                 let row = Row {
                     icon: None,
-                    text: &node.title(),
+                    text: name,
                     right: "",
                     selected: false,
                     dim: false,
                     indent: 0.0,
                 };
                 if row.show(ui, 22.0, 0.0).clicked() {
-                    // One in a function leads to the node that uses that.
-                    self.go_to_node(owners.get(&node.id).copied().unwrap_or(node.id));
+                    self.go_to_node(*node);
                 }
             }
         });
@@ -864,14 +864,11 @@ impl Editor {
         if !self.materials.show_code {
             return;
         }
-        let Some((_, graph)) = self.shown_graph() else {
+        let Some(facts) = self.shown_facts() else {
             return;
         };
-        let compiled = graph.compile(None);
+        let (compiled, images) = (&facts.compiled, &facts.images);
         let cost = compiled.cost();
-        let mut images: Vec<_> = graph.images().collect();
-        images.sort_unstable();
-        images.dedup();
         let code = compiled.code.replace('#', "1");
         let mut open = true;
         egui::Window::new("Shader Code")
@@ -907,11 +904,11 @@ impl Editor {
     }
 
     fn graph_toolbar(&mut self, ui: &mut Ui) {
-        let Some((id, graph)) = self.shown_graph() else {
+        let (Some(id), Some(facts)) = (self.materials.shown, self.shown_facts()) else {
             return;
         };
         let editable = self.can_edit();
-        let unused = !graph.unused().is_empty();
+        let unused = facts.has_unused;
         let is_waiting = (self.document.material(id)).is_some_and(|known| known.is_waiting());
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let hint = format!("Save, and apply  {COMMAND}S");
@@ -980,10 +977,8 @@ impl Editor {
     }
 
     fn messages_height(&self) -> f32 {
-        let open = match self.shown_graph() {
-            Some((_, graph)) if self.materials.show_problems => {
-                graph.compile(None).problems.len().min(5)
-            }
+        let open = match self.shown_facts() {
+            Some(facts) if self.materials.show_problems => facts.compiled.problems.len().min(5),
             _ => 0,
         };
         26.0 + 22.0 * open as f32
@@ -991,13 +986,10 @@ impl Editor {
 
     /// Below the nodes: what is wrong with them, and what they use.
     fn graph_messages(&mut self, ui: &mut Ui) {
-        let Some((_, graph)) = self.shown_graph() else {
+        let Some(facts) = self.shown_facts() else {
             return;
         };
-        let compiled = graph.compile(None);
-        let mut images: Vec<_> = graph.images().collect();
-        images.sort_unstable();
-        images.dedup();
+        let (compiled, images) = (&facts.compiled, &facts.images);
         let errors = compiled.problems.iter().filter(|p| p.is_error).count();
         if self.materials.show_problems {
             for problem in compiled.problems.iter().take(5) {
@@ -1141,9 +1133,7 @@ impl Editor {
         let enabled = editable && in_graph && !nodes.is_empty();
         let collapse = Act::Collapse(id, nodes);
         act(self, ui, "Collapse to Function", "", enabled, collapse);
-        let unused = self
-            .shown_graph()
-            .is_some_and(|(_, graph)| !graph.unused().is_empty());
+        let unused = self.shown_facts().is_some_and(|facts| facts.has_unused);
         let clean = Act::Edit(id, Edit::Clean);
         act(self, ui, "Clean Graph", "", in_graph && unused, clean);
         menu_line(ui);

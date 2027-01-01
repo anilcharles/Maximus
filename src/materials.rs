@@ -25,18 +25,22 @@ pub struct ImageAsset {
 const HEIGHTS: [&str; 5] = ["height", "heightmap", "disp", "displacement", "bump"];
 
 impl ImageAsset {
+    /// Its name and that of its file, to look for words in them.
+    fn all_names(&self) -> String {
+        let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
+        format!("{} {file}", self.name).to_lowercase()
+    }
+
     /// Whether it says how high a surface is, going by its name.
     pub fn is_height(&self) -> bool {
-        let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
-        let name = format!("{} {file}", self.name).to_lowercase();
+        let name = self.all_names();
         let mut words = name.split(|letter: char| !letter.is_alphanumeric());
         words.any(|word| HEIGHTS.contains(&word))
     }
 
     /// How it is most likely meant, going by its name.
     pub fn reading(&self) -> &'static str {
-        let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
-        let name = format!("{} {file}", self.name).to_lowercase();
+        let name = self.all_names();
         let words = name.split(|letter: char| !letter.is_alphanumeric());
         let has = |known: &[&str]| words.clone().any(|word| known.contains(&word));
         if has(&HEIGHTS) {

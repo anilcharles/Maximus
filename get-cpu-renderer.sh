@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fetches what lets the processor follow paths of light, into target/cpu-renderer: lavapipe for a
 # Mac, and Microsoft's shader compiler for Windows. Linux has lavapipe as a package. Maximus also
-# works without it. Give a Rust target to get the files for another computer:
+# works without it, but on Windows, graphics cards without Vulkan then can't trace rays. Give a Rust
+# target to get the files for another computer:
 #   ./get-cpu-renderer.sh x86_64-pc-windows-msvc
 # The files for a Mac can only be prepared on a Mac.
 set -eu

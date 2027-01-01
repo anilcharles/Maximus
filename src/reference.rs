@@ -4,11 +4,7 @@
 //! This uses ray queries. On a Mac without ray tracing hardware they run in software, which is
 //! slow but gives the same picture.
 
-use std::{
-    error::Error,
-    ops::Range,
-    sync::mpsc::{self, TryRecvError},
-};
+use std::{error::Error, ops::Range, task::Poll};
 
 use bytemuck::{Pod, Zeroable};
 use glam::UVec2;
@@ -21,6 +17,7 @@ use crate::{
     materials::Graphs,
     path_methods::{self, Memory, Recalled},
     path_settings::{Guides, Method, PathSettings, PathUniform},
+    profiler::Reading,
     rays::World,
     renderer::{Frame, FrameUniform, Renderer},
     scene_data::Edit,
@@ -60,6 +57,7 @@ impl Part {
     }
 }
 
+/// Makes one path traced picture at a time, with as many samples as it is told.
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
     /// The code of the materials that `pipeline` knows.
@@ -99,7 +97,7 @@ impl Reference {
         // The pictures to compare with always use these. Others change them.
         let usual = Part::everything(paths);
         let part = gfx::buffer(device, "part", &[usual], part);
-        let total = create_total(device, renderer, false);
+        let total = create_total(gpu, renderer, false);
         let spread = create_spread(device, renderer);
         let for_denoiser = denoiser::create_samples(device, (1, 1));
         Ok(Self {
@@ -132,8 +130,9 @@ impl Reference {
     /// Call when the renderer has new textures or buffers.
     fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
         let graphs = &renderer.scene.graphs;
-        if self.graphs != graphs.path_code() {
-            self.graphs = graphs.path_code();
+        let code = graphs.path_code();
+        if self.graphs != code {
+            self.graphs = code;
             self.pipeline = create_pipeline(device, graphs, self.memory.method());
         }
         self.images = renderer.data().colors.clone();
@@ -203,11 +202,16 @@ impl Reference {
             self.memory.finish(1, uniform.screen());
             gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         }
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        renderer.tonemap(&mut encoder, output, &mut None);
-        gpu.queue.submit([encoder.finish()]);
+        show(gpu, renderer, output);
         Ok(())
     }
+}
+
+/// Shows the light that the renderer has, as it is.
+fn show(gpu: &Gpu, renderer: &Renderer, output: &wgpu::TextureView) {
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.tonemap(&mut encoder, output, &mut None);
+    gpu.queue.submit([encoder.finish()]);
 }
 
 fn create_pipeline(
@@ -226,16 +230,14 @@ fn create_pipeline(
 }
 
 /// With `guides`, there is also room for the color and the normal of every pixel, if so much fits.
-fn create_total(device: &wgpu::Device, renderer: &Renderer, guides: bool) -> wgpu::Buffer {
+fn create_total(gpu: &Gpu, renderer: &Renderer, guides: bool) -> wgpu::Buffer {
     let light = u64::from(renderer.size().element_product()) * 16;
-    let limits = device.limits();
-    let largest = (limits.max_buffer_size).min(limits.max_storage_buffer_binding_size);
-    let size = if guides && light * 3 <= largest {
+    let size = if guides && light * 3 <= gpu.largest_buffer() {
         light * 3
     } else {
         light
     };
-    device.create_buffer(&wgpu::BufferDescriptor {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("total light"),
         size,
         usage: Usage::STORAGE,
@@ -342,8 +344,6 @@ pub struct Live {
     timed: (Range<usize>, f32),
     /// What the picture shows. `None` if the scene itself changed.
     shown: Option<(Frame, FrameUniform)>,
-    /// What the objects were last placed for. `None` if the scene itself changed.
-    placed: Option<f32>,
     /// How the picture is made.
     paths: PathSettings,
     /// Which lights there are in it.
@@ -390,7 +390,6 @@ impl Live {
             full_costs: None,
             timed: (0..0, 0.0),
             shown: None,
-            placed: None,
             paths: PathSettings::default(),
             settings: None,
             denoiser: None,
@@ -417,7 +416,6 @@ impl Live {
             self.reference.bind(&gpu.device, renderer);
         }
         self.shown = None;
-        self.placed = None;
         self.reference.memory.forget();
     }
 
@@ -496,7 +494,7 @@ impl Live {
             let known = &mut self.reference;
             known.hdr = renderer.hdr().clone();
             known.glow = renderer.glow().clone();
-            known.total = create_total(&gpu.device, renderer, self.has_guides);
+            known.total = create_total(gpu, renderer, self.has_guides);
             known.spread = create_spread(&gpu.device, renderer);
             known.memory = Memory::new(&gpu.device, paths.method, renderer.size());
         }
@@ -523,14 +521,7 @@ impl Live {
         {
             self.shown = None;
         }
-        if let Some(time) = self.timer.read(gpu) {
-            let (rows, expected) = self.timed.clone();
-            // Slow down at once, but don't trust one fast time.
-            let change = (time / expected).max(0.7);
-            for cost in &mut self.costs[rows] {
-                *cost *= change;
-            }
-        }
+        self.learn_costs(gpu);
         self.update_still(gpu, renderer, output, paths);
         // Work must not pile up, and `output` still has a whole picture, unless it is new.
         if self.timer.is_busy() && !resized {
@@ -583,19 +574,12 @@ impl Live {
             }
             None => {
                 let uniform = renderer.prepare(&frame);
-                let scene = &renderer.scene;
-                let moves = || {
-                    !scene.changing_materials.is_empty()
-                        || scene.objects.iter().any(|object| object.motion.is_some())
-                };
-                let bends = (self.reference.world).bend(renderer.data());
-                if bends || self.placed.is_none_or(|time| time != frame.time && moves()) {
-                    let only_moving = self.placed.is_some();
-                    self.reference
-                        .world
-                        .place(&mut encoder, scene, frame.time, only_moving);
-                    self.placed = Some(frame.time);
-                }
+                self.reference.world.follow(
+                    &mut encoder,
+                    &renderer.scene,
+                    renderer.data(),
+                    frame.time,
+                );
                 if self.denoiser.is_some() {
                     renderer.draw_surfaces(&mut encoder);
                     self.is_denoiser_ready = true;
@@ -717,6 +701,18 @@ impl Live {
         }
     }
 
+    /// Corrects what paths are expected to cost, once the time of the last pass is known.
+    fn learn_costs(&mut self, gpu: &Gpu) {
+        if let Some(time) = self.timer.read(gpu) {
+            let (rows, expected) = self.timed.clone();
+            // Slow down at once, but don't trust one fast time.
+            let change = (time / expected).max(0.7);
+            for cost in &mut self.costs[rows] {
+                *cost *= change;
+            }
+        }
+    }
+
     /// Turns the denoiser for pictures that stand still on or off, and shows what it has done.
     fn update_still(
         &mut self,
@@ -731,9 +727,7 @@ impl Live {
                 .take()
                 .is_some_and(|still| still.shown().is_some());
             if was_shown && self.shown.is_some() {
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                renderer.tonemap(&mut encoder, output, &mut None);
-                gpu.queue.submit([encoder.finish()]);
+                show(gpu, renderer, output);
             }
             return;
         }
@@ -748,9 +742,7 @@ impl Live {
             && self.shown.is_some()
         {
             still.restart();
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            renderer.tonemap(&mut encoder, output, &mut None);
-            gpu.queue.submit([encoder.finish()]);
+            show(gpu, renderer, output);
         }
         match still.receive(gpu, renderer) {
             Ok(false) => {}
@@ -763,9 +755,7 @@ impl Live {
             }
             Err(error) => {
                 self.problem = Some(format!("The picture can't be cleaned up: {error}"));
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                renderer.tonemap(&mut encoder, output, &mut None);
-                gpu.queue.submit([encoder.finish()]);
+                show(gpu, renderer, output);
             }
         }
     }
@@ -852,8 +842,8 @@ struct Timer {
     queries: wgpu::QuerySet,
     resolved: wgpu::Buffer,
     readback: wgpu::Buffer,
-    /// Tells that the time of the last pass has arrived.
-    running: Option<mpsc::Receiver<bool>>,
+    /// The time of the last pass.
+    running: Option<Reading>,
 }
 
 impl Timer {
@@ -897,30 +887,16 @@ impl Timer {
 
     /// Call after submitting the pass.
     fn start_reading(&mut self) {
-        let (sender, receiver) = mpsc::channel();
-        self.readback
-            .map_async(wgpu::MapMode::Read, .., move |result| {
-                let _ = sender.send(result.is_ok());
-            });
-        self.running = Some(receiver);
+        self.running = Some(Reading::start(&self.readback));
     }
 
     /// The time of the last pass in milliseconds, once it is done.
     fn read(&mut self, gpu: &Gpu) -> Option<f32> {
-        let receiver = self.running.as_ref()?;
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        let arrived = match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            result => result == Ok(true),
+        let Poll::Ready(ticks) = self.running.as_ref()?.ticks(gpu) else {
+            return None;
         };
         self.running = None;
-        if !arrived {
-            return None;
-        }
-        let range = self.readback.get_mapped_range(..).ok()?;
-        let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&range);
-        drop(range);
-        self.readback.unmap();
+        let ticks = ticks?;
         // Some graphics cards now and then give times that make no sense.
         let ticks = ticks[1].checked_sub(ticks[0]).filter(|ticks| *ticks > 0)?;
         Some(ticks as f32 * gpu.queue.get_timestamp_period() / 1e6)

@@ -89,7 +89,7 @@ impl Document {
         }
         for &index in objects {
             let object = self.objects.get_mut(index).ok_or("No such object.")?;
-            if !object.scripts.iter().any(|given| given.script == script) {
+            if !object.has_script(script) {
                 object.scripts.push(AttachedScript::new(script));
             }
         }
@@ -104,7 +104,7 @@ impl Document {
             object.scripts.retain(|given| given.script != id);
         }
         for known in &mut self.reusables {
-            if known.object.scripts.iter().any(|given| given.script == id) {
+            if known.object.has_script(id) {
                 let object = &mut Arc::make_mut(known).object;
                 object.scripts.retain(|given| given.script != id);
             }
@@ -210,6 +210,13 @@ impl Editor {
         }
     }
 
+    /// Deletes a code file, and closes its tab.
+    pub fn delete_code(&mut self, id: u32) {
+        self.document.delete_script(id);
+        self.codes.check(&self.document);
+        self.materials.check(&self.document);
+    }
+
     fn code_act_now(&mut self, act: CodeAct) -> Result<(), String> {
         match act {
             CodeAct::New(objects, start) => {
@@ -217,12 +224,11 @@ impl Editor {
                 let id = (self.document).add_script_from(start.name(), Err(start));
                 self.document.script_mut(id)?.folder = folder;
                 // The rules of the game are on no object.
-                if !objects.is_empty() {
-                    self.document.attach(&objects, id)?;
-                }
-                // Its tab opens when it is double clicked, as with any file.
                 if objects.is_empty() {
+                    // Its tab opens when it is double clicked, as with any file.
                     self.show_code_file(id);
+                } else {
+                    self.document.attach(&objects, id)?;
                 }
             }
             CodeAct::Import => self.ask_for_file(Purpose::Code),
@@ -243,11 +249,7 @@ impl Editor {
                 self.document.script_mut(copy)?.folder = known.folder;
                 self.show_code_file(copy);
             }
-            CodeAct::Delete(id) => {
-                self.document.delete_script(id);
-                self.codes.check(&self.document);
-                self.materials.check(&self.document);
-            }
+            CodeAct::Delete(id) => self.delete_code(id),
             CodeAct::Open(id) => self.open_code(id)?,
             CodeAct::GoTo(id, line) => {
                 self.open_code(id)?;
