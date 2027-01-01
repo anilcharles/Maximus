@@ -100,7 +100,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
    preset, because only large scenes need them. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
-   is off in every preset, because it takes 3.2 to 5.4 ms longer on the M1 Max.
+   is off in every preset, because it takes about 5 ms longer on the M1 Max.
 6. **GTAO.** Done.
 7. **Temporal upscaling** with MetalFX. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
@@ -280,7 +280,7 @@ in High without demand-driven probes. Below zero, it is faster with it. The last
 | Virtualized geometry | 1.3 | 0.1 | 0.7 | 0.1 | 0.1 |
 | Streaming | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 |
 | Virtual texturing | no images | no images | no images | no images | 0.0 |
-| Many Lights, an earlier version | no lamps | 5.2 | no lamps | 5.4 | 3.2 |
+| Many Lights, instead of lamp shadows | no lamps | 5.0 | no lamps | 5.4, an earlier version | 3.2, an earlier version |
 | Virtual shadow maps | 6.1 | 1.2 | 0.0 | 1.2 | 1.0 |
 | Fog and clouds | 0.5 | 2.3 | 0.4 | no fog | 2.0 |
 | Wind | no wind | no wind | no wind | no wind | 0.0 |
@@ -775,9 +775,21 @@ It needs ray queries. Previews of cameras use shadow maps instead. Where somethi
 Small highlights on smooth floors, and on skin, get blurred where more than 256 lamps overlap. Surfaces right next to a large lamp, such as its post, stay too dark.
 Smoke and glass show the light of lamps without these shadows, and fog has those of **Lamp Shadows**, if that is on too.
 In a scene without lamps it does nothing and costs nothing.
-An earlier version took 3.2 to 5.4 ms longer than lamp shadows on the M1 Max, which follows rays in software, see "What every
-setting costs". This one is not measured there yet. It is off in
-every preset. Switch it on in the Render tab, or with `--with high+manylights`.
+
+On the M1 Max, which follows rays in software, a frame of `night` at 2560×1440 took the graphics card this many ms, on average over
+runs that agreed within 1.5%:
+
+| | High | High with Many Lights |
+|---|---|---|
+| Whole frame | 9.8 | 14.9 |
+| Slowest 1% of frames, at least | 11.5 | 16.3 |
+| Shadow maps of two lamps | 1.6 | not drawn |
+| Rays to lamps | not needed | 2.8 |
+| Smoothing the lamps' light | not needed | 5.4 |
+| Lighting | 3.7 | 1.9 |
+
+Smoothing costs more than the rays, so that is where to save time next. Places with more than 256 lamps are not measured there.
+It is off in every preset, because a frame takes half as long again with it. Switch it on in the Render tab, or with `--with high+manylights`.
 
 ### Methods for path tracing
 
@@ -1043,7 +1055,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 2. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
 3. Make virtual shadow maps draw less while the camera moves: they take 6.1 ms in `outdoor`.
 4. Measure the methods of path tracing, as described in their section, also with an HDRI.
-5. Measure Many Lights again: `--bench --scene night --with high,high+manylights`.
+5. Make the smoothing of Many Lights faster, which takes 5.4 ms on the M1 Max, and measure it with more than 256 lamps in one place.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

@@ -88,7 +88,7 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             "Costs time",
             WARNING,
             text(
-                "with an earlier version, a frame of 2560 × 1440 took 3.2 to 5.4 ms longer than with Lamp Shadows.",
+                "with 160 lamps, a frame of 2560 × 1440 takes about 5 ms longer than with Lamp Shadows.",
             ),
         ),
         "virtualshadows" => ("Costs time", WARNING, costs("0 to 6.1")),
