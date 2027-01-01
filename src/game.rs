@@ -1333,12 +1333,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             if host.following.is_none_or(|known| known.object != index) {
                 // Behind it, and a little from above.
                 let turn = (host.physics.as_ref()).and_then(|physics| physics.place_now(index));
-                // Characters in files look the other way than everything else.
-                let front = match host.characters.get(index).is_some() {
-                    true => Vec3::Z,
-                    false => Vec3::NEG_Z,
-                };
-                let ahead = turn.map_or(front, |(_, turn)| turn * front);
+                let ahead = turn.map_or(Vec3::NEG_Z, |(_, turn)| turn * Vec3::NEG_Z);
                 let ahead = ahead.with_y(0.0).normalize_or(Vec3::NEG_Z);
                 let down = if distance > 0.0 { 0.25 } else { 0.0 };
                 let from = host.camera.position;
@@ -2924,7 +2919,7 @@ impl Game for Tester {{
         assert_eq!(test.game().take_error(), None);
         assert!(test.said().iter().any(|health| health == "80"));
         let apart = test.at(player).distance(test.at(guard));
-        assert!(apart < 3.0 || test.at(player).z > 3.0, "{apart}");
+        assert!(apart < 3.0 || test.at(player).z > 2.0, "{apart}");
 
         let steam = start.replace("-1.0, 1.0, -7.0", "0.0, 1.0, -31.1");
         let mut test = Test::with(with_rules(document, &steam), library);

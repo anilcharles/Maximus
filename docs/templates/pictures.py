@@ -4,7 +4,8 @@
     python3 docs/templates/pictures.py [--samples 100] [empty] [architecture] [third-person] [first-person]
 
 Maximus path traces them, and Blender's denoiser takes out what noise is left. In the two game pictures the people
-and drones stand where they could be while somebody plays. Nothing else is different from the templates.
+and drones stand where they could be while somebody plays. The pistol is where it is held, and the dot that
+shows where it hits is left out. Nothing else is different from the templates.
 """
 
 import argparse

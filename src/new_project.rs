@@ -216,7 +216,11 @@ fn choose_with_keys(ui: &Ui, project: &mut NewProject) {
         project.template = (before + 1).min(last);
     }
     if in_list && project.template != before {
-        ui.memory_mut(|memory| memory.request_focus(tile_id(project.template)));
+        ui.memory_mut(|memory| {
+            memory.request_focus(tile_id(project.template));
+            // Else egui would move on from there by itself.
+            memory.move_focus(egui::FocusDirection::None);
+        });
     }
 }
 
@@ -581,13 +585,14 @@ mod tests {
             (Key::ArrowUp, 0),
             (Key::ArrowDown, 2),
             (Key::ArrowDown, 2),
-            // Left and right move in the name.
-            (Key::ArrowRight, 2),
         ] {
             draw(&mut editor, &context, vec![key(pressed)]);
             assert_eq!(chosen(&editor), then, "{pressed:?}");
         }
         draw(&mut editor, &context, vec![Event::Text("Harbor".into())]);
+        // Left and right move in the name.
+        draw(&mut editor, &context, vec![key(Key::ArrowRight)]);
+        assert_eq!(chosen(&editor), 2);
         draw(&mut editor, &context, vec![key(Key::Enter)]);
         assert!(editor.new_project.is_none());
         assert!(folder.join("Harbor Files").join("soldier.glb").exists());
@@ -603,5 +608,30 @@ mod tests {
         project.template = 1;
         assert!(project.free_file().is_err());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_arrow_keys_stay_in_the_templates() {
+        let context = Context::default();
+        crate::widgets::apply_style(&context);
+        let mut editor = Editor::new(None, None);
+        run(&mut editor, Command::NewProject);
+        for _ in 0..2 {
+            draw(&mut editor, &context, Vec::new());
+        }
+        context.memory_mut(|memory| memory.request_focus(tile_id(0)));
+        draw(&mut editor, &context, Vec::new());
+        for (pressed, then) in [
+            (Key::ArrowRight, 1),
+            (Key::ArrowDown, 3),
+            (Key::ArrowLeft, 2),
+            (Key::ArrowUp, 0),
+        ] {
+            draw(&mut editor, &context, vec![key(pressed)]);
+            draw(&mut editor, &context, Vec::new());
+            assert_eq!(editor.new_project.as_ref().unwrap().template, then);
+            let focus = context.memory(|memory| memory.focused());
+            assert_eq!(focus, Some(tile_id(then)), "{pressed:?}");
+        }
     }
 }

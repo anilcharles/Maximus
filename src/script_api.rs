@@ -1120,7 +1120,8 @@ impl Leaf {
             true => seek(&self.target).filter(|who| who.position().distance(shut) <= self.near),
             false => None,
         };
-        let comes = who.is_some() && !std::mem::replace(&mut self.was_near, who.is_some());
+        let was_near = std::mem::replace(&mut self.was_near, who.is_some());
+        let comes = who.is_some() && !was_near;
         let may = self.needs.is_empty() || recall::<i32>(&self.needs) > 0;
         if who.is_some() && may {
             self.open();

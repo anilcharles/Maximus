@@ -1,7 +1,7 @@
 use maximus::*;
 
 game! {
-    /// Switches all lamps of the building with L. It runs by itself, without an object.
+    /// Switches the lamps with L. The strip under the kitchen cabinets and the discs in the ceiling keep glowing. It runs by itself, without an object.
     pub struct Lamps {
         /// How strong each lamp is when it is on.
         strong: Vec<(Object, f32)> = Vec::new(),

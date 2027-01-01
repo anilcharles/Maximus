@@ -2,7 +2,7 @@ use crate::effects;
 use maximus::*;
 
 projectile! {
-    /// What drones and the pistol shoot. Speed and damage are in the Inspector, so each of them has its own.
+    /// What is shot: it flies straight and hurts what it hits. Speed and damage are in the Inspector, so each of them has its own.
     pub struct Bolt {}
 }
 

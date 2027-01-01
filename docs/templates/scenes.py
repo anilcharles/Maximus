@@ -615,7 +615,7 @@ def first_person():
         scene.put("Medkit", (x, 0.02, z), x * 31 % 360)
 
     scene.folder = "Zones"
-    for x, z in [(-12, 15), (14, 8), (9, -16), (-7, -16.5), (0, -17.5)]:
+    for x, z in [(-9, 14.5), (14, 8), (9, -16), (-8.3, -14.2), (2.3, -17)]:
         scene.add("Drone Gate", at=(x, 2.4, z), size=0.4, hidden=True, body="none")
 
     outside_light(scene, 40, 48, [1.0, 0.8, 0.56], 1.5)

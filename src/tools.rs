@@ -679,7 +679,7 @@ const TOOLS: &[Tool] = &[
         NewScene,
         new_scene,
         "Closes the open project and starts a new one. Without a template, it has one scene with a floor, a cube and a lamp. \
-         It is in no file until save_scene gives it a name. \
+         Without a name, it is in no file until save_scene gives it one. \
          change_scenes adds a scene to the project that is open."
     ),
     tool!(

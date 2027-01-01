@@ -48,7 +48,11 @@ impl Script for Player {
     fn start(&mut self, me: Object) {
         self.home = me.position();
         self.full = self.health;
+        // The camera starts behind the player. Characters in files look the other way than everything else.
+        let back = if me.animations().is_empty() { 0.0 } else { 180.0 };
+        me.turn(vec3(0.0, back, 0.0));
         camera::follow(me, self.camera_distance, self.camera_height);
+        me.turn(vec3(0.0, -back, 0.0));
         let all = me.animations();
         self.idle = animation(&all, "idle");
         self.walk = animation(&all, "walk");
