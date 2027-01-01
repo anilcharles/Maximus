@@ -8,7 +8,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -60,6 +60,9 @@ pub struct Demos {
     folder: Option<PathBuf>,
     loaded: Arc<AtomicU64>,
     given_up: Arc<AtomicBool>,
+    /// Held while a try unpacks. One that was given up can take seconds to notice, and the next must
+    /// not unpack to the same folder before it is done.
+    unpacking: Arc<Mutex<()>>,
     events: Option<mpsc::Receiver<Event>>,
 }
 
@@ -72,6 +75,7 @@ impl Demos {
             folder: folder.map(|folder| folder.join("demos")),
             loaded: Arc::default(),
             given_up: Arc::default(),
+            unpacking: Arc::default(),
             events: None,
         };
         if demos.scene().is_some() {
@@ -106,12 +110,14 @@ impl Demos {
         self.given_up = Arc::default();
         self.loaded = Arc::default();
         let (loaded, given_up) = (self.loaded.clone(), self.given_up.clone());
+        let unpacking = self.unpacking.clone();
         std::thread::spawn(move || {
             let url = update::file_of_release(V8.release, V8.file);
             let file = folder.join(format!("{}.tar.gz", V8.release));
             let result = update::download(&url, &file, V8.size, &loaded, &given_up);
             let result = result.and_then(|()| {
                 let _ = sender.send(Event::Checking);
+                let _only = unpacking.lock().unwrap_or_else(PoisonError::into_inner);
                 unpack(&V8, &file, &folder, &given_up)
             });
             let _ = sender.send(Event::Done(result));
@@ -166,6 +172,10 @@ fn explain(problem: &Problem) -> String {
 /// Puts the demo in its folder, if the download is what it should be.
 fn unpack(demo: &Demo, file: &Path, folder: &Path, given_up: &AtomicBool) -> Result<(), Problem> {
     let failed = |error: io::Error| Problem::of(&error, folder);
+    // It may have been given up while it waited for an earlier try.
+    if given_up.load(Ordering::Relaxed) {
+        return Err(Problem::Stopped);
+    }
     let bytes = fs::read(file).map_err(failed)?;
     if bytes.len() as u64 != demo.size || update::sha256(&bytes) != demo.sha256 {
         let _ = fs::remove_file(file);
@@ -229,7 +239,13 @@ mod tests {
         assert_eq!(result, Err(Problem::NotGenuine));
         assert!(!file.exists() && demos.scene().is_none());
 
+        // One that was given up before its turn leaves everything to the next.
         let (demo, file) = packed(&folder);
+        let part = folder.join(format!("{}.part", demo.release));
+        let result = unpack(&demo, &file, &folder, &AtomicBool::new(true));
+        assert_eq!(result, Err(Problem::Stopped));
+        assert!(file.exists() && !part.exists());
+
         unpack(&demo, &file, &folder, &go_on).unwrap();
         assert!(!file.exists() && demos.scene().is_some());
         demos = Demos::new(Some(&preferences));
