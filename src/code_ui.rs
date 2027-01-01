@@ -683,7 +683,7 @@ impl Editor {
             };
             let line_of = |place: Pos2| pos2(seen.left(), place.y);
             for index in 0..output.galley.rows.len() {
-                let Some(rect) = row(index).filter(|rect| rect.intersects(seen.expand(4e3))) else {
+                let Some(rect) = row(index) else {
                     continue;
                 };
                 if rect.bottom() < seen.top() || rect.top() > seen.bottom() {

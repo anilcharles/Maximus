@@ -1120,7 +1120,8 @@ impl Leaf {
             true => seek(&self.target).filter(|who| who.position().distance(shut) <= self.near),
             false => None,
         };
-        let comes = who.is_some() && !std::mem::replace(&mut self.was_near, who.is_some());
+        let was_near = std::mem::replace(&mut self.was_near, who.is_some());
+        let comes = who.is_some() && !was_near;
         let may = self.needs.is_empty() || recall::<i32>(&self.needs) > 0;
         if who.is_some() && may {
             self.open();
@@ -1249,6 +1250,8 @@ impl Zone {
             return Looking::On;
         }
         let Some(who) = seek(&self.target) else {
+            // Who is gone has left too.
+            self.is_over = self.once && self.inside;
             self.inside = false;
             return Looking::On;
         };
@@ -1975,7 +1978,10 @@ impl Object {
 
     /// Takes it out of the game, with its scripts.
     pub fn remove(self) {
+        // Its number is used again one day.
         FLYING.with_borrow_mut(|all| all.remove(&self.0));
+        ENEMIES.with_borrow_mut(|all| all.remove(&self.0));
+        SHOTS.with_borrow_mut(|shots| shots.remove(&self.0));
         unsafe { host::remove(self.0) }
         let own = OWN.with_borrow_mut(|own| own.remove(&self.0));
         for script in own.iter().flatten() {
@@ -2017,6 +2023,9 @@ impl Object {
     /// copy from: the copy is not hidden.
     pub fn copy(self) -> Self {
         let copy = Self(unsafe { host::copy(self.0) });
+        if copy.0 == NOTHING {
+            return copy;
+        }
         for script in own(self) {
             add(copy, script.kind, script.given.clone());
         }

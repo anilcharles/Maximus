@@ -2183,6 +2183,50 @@ impl Door for Gate {
     }
 
     #[test]
+    fn a_locked_door_says_so_every_time() {
+        use crate::scripts::Start;
+        let gate = "use maximus::*;
+door! { pub struct Gate {} }
+impl Door for Gate {
+    fn leaf() -> Leaf { Leaf::new().needs(\"keys\") }
+    fn refused(&mut self, _me: Object, _who: Object) { log(\"locked\"); }
+}";
+        // There, away and there again.
+        let walks = "let place = if self.count / 60 == 1 { 20.0 } else { 1.0 };
+            me.set_position(vec3(0.0, 0.9, place));";
+        let mut test = Test::of(with_kind(Start::Door, gate, walks));
+        test.play(3.0);
+        assert_eq!(test.said(), ["locked", "locked"]);
+    }
+
+    #[test]
+    fn a_place_that_works_once_is_over_when_who_was_there_is_gone() {
+        use crate::scripts::Start;
+        let goal = "use maximus::*;
+trigger! { pub struct Goal {} }
+impl Trigger for Goal {
+    fn zone() -> Zone { Zone::new().once(true) }
+    fn entered(&mut self, _me: Object, _who: Object) { log(\"entered\"); }
+}";
+        // The one inside is taken away. Another one with its name comes later.
+        let goes = "if self.count == 1 && me.name() == \"Player\" {
+                me.set_position(vec3(0.0, 0.5, 0.0));
+            }
+            if self.count == 30 && me.name() == \"Player\" { me.remove(); }";
+        let mut document = with_kind(Start::Trigger, goal, goes);
+        let makes = "self.count += 1;
+            if self.count == 90 { spawn(\"Player\", vec3(0.0, 0.5, 0.0)); }";
+        let maker = document.add_script("maker", Some(&script("", makes, "")));
+        document.attach(&[1], maker).unwrap();
+        document.save_reusable(0).unwrap();
+        let mut test = Test::of(document);
+        test.play(4.0);
+        let error = test.game().take_error();
+        assert_eq!(error, None);
+        assert_eq!(test.said(), ["entered"]);
+    }
+
+    #[test]
     fn shots_hit_what_is_in_front_and_not_who_shot() {
         use crate::scripts::Start;
         let shoots = "if self.count == 10 {

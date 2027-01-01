@@ -561,6 +561,7 @@ impl Physics {
     pub fn remove(&mut self, index: usize) {
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
+            self.surfaces.remove(&handle);
             self.falling[index] = None;
             self.pushing.retain(|pushing| pushing.handle != handle);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
@@ -1163,6 +1164,20 @@ mod tests {
             height(2)
         );
         assert!((height(3) - 2.0).abs() < 0.1, "flat: {}", height(3));
+    }
+
+    #[test]
+    fn nothing_is_left_of_copies_that_are_gone() {
+        let mut document = Document::default();
+        document.objects = vec![object(Shape::Cube, Body::Moving, Vec3::Y)];
+        let code = document.add_script("test", None);
+        document.attach(&[0], code).unwrap();
+        let mut physics = Physics::new(&document, &Library::new()).unwrap();
+        for _ in 0..5 {
+            physics.copy(0, 1);
+            physics.remove(1);
+        }
+        assert_eq!((physics.surfaces.len(), physics.world.bodies.len()), (1, 1));
     }
 
     #[test]
