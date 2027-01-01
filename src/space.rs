@@ -15,7 +15,7 @@ use kira::{
 use crate::{
     bus::{Cut, Number},
     hearing::ONE_EAR,
-    sound_walls::{FRAMES, Spot},
+    sound_walls::{FRAMES, SECONDS, Spot},
     steam_audio::{Binaural, Head, Reflected, Stand},
 };
 
@@ -231,6 +231,8 @@ pub struct Together {
     spot: Arc<Spot>,
     ears: Arc<Ears>,
     blocks: Blocks,
+    /// For how many seconds nothing came.
+    silent: f32,
 }
 
 impl Together {
@@ -240,6 +242,7 @@ impl Together {
             spot,
             ears,
             blocks: Blocks::new(FRAMES, 0),
+            silent: 0.0,
         }
     }
 }
@@ -253,7 +256,16 @@ impl EffectBuilder for Together {
 }
 
 impl Effect for Together {
-    fn process(&mut self, sound: &mut [Frame], _: f64, _: &Info) {
+    fn process(&mut self, sound: &mut [Frame], dt: f64, _: &Info) {
+        // It is there for as long as Maximus, and mostly has nothing to do.
+        let is_silent = sound.iter().all(|frame| *frame == Frame::ZERO);
+        self.silent = match is_silent {
+            true => self.silent + dt as f32 * sound.len() as f32,
+            false => 0.0,
+        };
+        if self.silent > SECONDS + 0.1 {
+            return;
+        }
         let ears = self.ears.get();
         let (effect, spot) = (&mut self.effect, &self.spot);
         self.blocks.run(sound, |block| {

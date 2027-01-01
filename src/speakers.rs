@@ -384,13 +384,15 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
         sound: &Heard,
         needs: [bool; 2],
         has_room: bool,
+        left: f32,
     ) -> Result<(Space, Spaced), String> {
         let around = self.around.as_mut().map_err(|error| error.clone())?;
         let [is_binaural, is_reflected] = needs;
         let [short, long] = &around.heads;
         let reflections = around.reflections.as_ref();
         let reflections = reflections.filter(|_| is_reflected && around.is_solid);
-        let shared = reflections.filter(|_| !has_room).map(|_| 0.0);
+        let reflected = sound.place.map_or(0.0, |place| place.reflected);
+        let shared = reflections.filter(|_| !has_room).map(|_| reflected * left);
         let back = reflections.filter(|_| has_room).map(|(reflections, _)| {
             let effect = reflections.effect().map(Ok);
             Ok::<_, String>(Back {
@@ -500,7 +502,11 @@ enum Voice {
 
 /// What still comes back from walls after the sound itself is over.
 struct Ringing {
+    since: Instant,
     until: Instant,
+    way: Arc<Way>,
+    /// It makes room for another.
+    fades: bool,
     _track: TrackHandle,
 }
 
@@ -509,13 +515,21 @@ impl Ringing {
         let Voice::Playing(playing) = voice else {
             return None;
         };
-        if !playing.way.has_spot() {
-            return None;
-        }
+        let space = playing.way.space.filter(|space| space.spot.is_some())?;
+        let since = Instant::now();
         Some(Self {
-            until: Instant::now() + Duration::from_secs_f32(sound_walls::SECONDS),
+            since,
+            until: since + Duration::from_secs_f32(sound_walls::SECONDS),
+            way: space.way,
+            fades: false,
             _track: playing.way.track,
         })
+    }
+
+    fn fade(&mut self) {
+        self.way.reflected.set(0.0);
+        self.fades = true;
+        self.until = self.until.min(Instant::now() + Duration::from_millis(100));
     }
 }
 
@@ -702,6 +716,9 @@ where
         around.ears.set(&ear);
         let was_solid = std::mem::replace(&mut around.is_solid, solid.is_some());
         let Some(Solid { physics, without }) = solid else {
+            if was_solid {
+                self.ringing.iter_mut().for_each(Ringing::fade);
+            }
             return;
         };
         if around.reflections.is_none() {
@@ -893,10 +910,24 @@ where
             Voice::Playing(playing) => playing.way.has_spot(),
             _ => false,
         });
-        let has_room = playing.count() + self.ringing.len() < sound_walls::MOST;
+        let mut has_room = true;
+        if needs[1] {
+            let rings = self.ringing.iter().filter(|ringing| !ringing.fades);
+            has_room = playing.count() + rings.count() < sound_walls::MOST;
+            // The oldest is hardly heard any more. What repeats needs its own echo for much longer.
+            let mut rings = self.ringing.iter_mut().filter(|ringing| !ringing.fades);
+            if !has_room
+                && let Some(oldest) = rings.next()
+                && (sound.repeats || oldest.since.elapsed() > Duration::from_millis(500))
+            {
+                oldest.fade();
+                has_room = true;
+            }
+        }
+        let left = device.gain(sound.group);
         let space = match needs
             .contains(&true)
-            .then(|| device.space(sound, needs, has_room))
+            .then(|| device.space(sound, needs, has_room, left))
         {
             Some(Ok(space)) => Some(space),
             Some(Err(problem)) => {
@@ -913,7 +944,7 @@ where
             }
             None => None,
         };
-        let now = sound.now(device.gain(sound.group), space.is_some());
+        let now = sound.now(left, space.is_some());
         macro_rules! set {
             ($data:expr) => {
                 $data
@@ -930,12 +961,11 @@ where
             .persist_until_sounds_finish(true)
             .with_send(&device.echo, decibels(now.place.echo));
         if let Some((_, space)) = &space
-            && space.shared.is_some()
+            && let Some(shared) = space.shared
             && let Ok(around) = &device.around
             && let Some((_, all)) = &around.reflections
         {
-            // How much follows with the next frame.
-            track = track.with_send(all, Decibels::SILENCE);
+            track = track.with_send(all, decibels(shared));
         }
         let [low, high] = sound.cut;
         // A cut has both, so that each can be changed while it plays.
@@ -1838,7 +1868,7 @@ pub mod tests {
         let mut speakers = Speakers::<Recorder>::default();
         let ear = Stand::at(Vec3::ZERO);
         // The second time, the device is open and the file is known.
-        for _ in 0..2 {
+        for stops in [false, true, false] {
             for _ in 0..2000 {
                 speakers.surround(&sounds, ear, solid);
                 speakers.update(&sounds, Echo::NONE);
@@ -1860,14 +1890,15 @@ pub mod tests {
                 speakers.hear();
                 std::thread::sleep(Duration::from_millis(5));
             }
-            // Only those that come back together still ring, beside the others.
-            speakers.surround(&[], ear, None);
+            // What is over still rings, until the scene stops. What starts then needs the room.
+            speakers.surround(&[], ear, solid);
             speakers.update(&[], Echo::NONE);
             assert_eq!(speakers.ringing.len(), sound_walls::MOST);
             assert!(strength(&speakers.hear()) > 0.01);
-            speakers.ringing.clear();
-            speakers.hear();
-            speakers.surround(&[], ear, None);
+            if stops {
+                speakers.surround(&[], ear, None);
+                assert!(speakers.ringing.iter().all(|ringing| ringing.fades));
+            }
         }
         std::fs::remove_file(file).unwrap();
     }
