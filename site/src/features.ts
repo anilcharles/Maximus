@@ -27,7 +27,7 @@ export const FEATURES = [
   { id: 'game-code', group: 'Play', picture: code, name: 'Game code', line: 'Rules in Rust that compile while you type.' },
   { id: 'physics', group: 'Play', picture: physics, name: 'Physics', line: 'Let things fall, roll and crash into each other.' },
   { id: 'animation', group: 'Play', picture: animation, name: 'Animation and characters', line: 'Keys on a timeline, and characters that walk and run.' },
-  { id: 'sound', group: 'Play', picture: sound, name: 'Sound', line: 'Sounds with a place, a Mixer and cues made of nodes.' },
+  { id: 'sound', group: 'Play', picture: sound, name: 'Sound', line: 'Sounds with a place, a Mixer, and music on the beat.' },
   { id: 'large-worlds', group: 'And more', picture: worlds, name: 'Large worlds', line: 'Detail up close, and speed far away.' },
   { id: 'ai-tools', group: 'And more', picture: tools, name: 'AI tools', line: 'Let an AI build in the editor with you.' },
 ] as const;

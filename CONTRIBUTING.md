@@ -108,6 +108,14 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/cue_editor.rs` | What the editor does with cues: their tabs, selecting, copying and listening |
 | `src/cue_graph.rs` | The nodes and wires of a cue, and dragging them |
 | `src/cue_ui.rs` | What is around them: the preview, the details and the list of nodes |
+| `src/synth.rs` | The nodes of synths, which are kept and edited as cues are |
+| `src/synth_player.rs` | Computing a synth, on the thread of the sound device |
+| `src/synth_ui.rs` | What only synths have in their tab: pictures of what is heard, and their details |
+| `src/music.rs` | Music as it is saved: sections, layers, loops and short hits |
+| `src/music_player.rs` | Playing music on the beat, on the thread of the sound device |
+| `src/music_ui.rs` | The tab of music |
+| `src/made.rs` | What synths and music have in common while they play: volume, pitch, pauses and changes |
+| `src/made_tools.rs` | What AI tools can do with synths and music |
 | `src/figures.rs` | What the ready-made objects of a game look like |
 | `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
 | `src/shared.rs` | What all scenes of a project have together: code, sounds, the Mixer, reusable objects, and their materials and models |
