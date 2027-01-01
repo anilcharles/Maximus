@@ -186,7 +186,7 @@ enum Step {
     About { text: String },
     /// Makes a constant, a color or a TextureSample into a parameter, which instances can change.
     MakeParameter { node: NodeName, name: String },
-    /// Removes all nodes that don't reach the Material node.
+    /// Removes all nodes that reach neither the Material node nor a FunctionOutput.
     Clean,
     /// Throws away all changes that were not applied yet.
     Discard,
@@ -333,6 +333,11 @@ pub fn get_material(editor: &mut Editor, given: GetMaterial) -> Result<Outcome, 
         "parameters": parameters.collect::<Vec<_>>(),
         "objects": users.map(|object| object.name.as_str()).take(MOST).collect::<Vec<_>>(),
     });
+    let callers = document.callers(id).map(|known| known.name.as_str());
+    let callers: Vec<_> = callers.take(MOST).collect();
+    if !callers.is_empty() {
+        answer["materials_with_it_as_function"] = callers.into();
+    }
     match &material.source {
         Source::Instance { parent, .. } => {
             answer["instance_of"] = material_name(document, *parent);
@@ -752,7 +757,15 @@ fn do_step(
             editor.act_quietly(Act::Rename(made.ok_or("Nothing was made.")?, name))?;
             return Ok(());
         }
-        Step::Expand { node } => Edit::Expand(find(&node)?.id),
+        Step::Expand { node } => {
+            let node = find(&node)?;
+            let function = node.get("function").number() as u32;
+            let inside = graph.linked.functions.get(&function);
+            if graph.nodes.len() + inside.map_or(0, |inside| inside.nodes.len()) > MOST {
+                return Err(format!("A material can have at most {MOST} nodes."));
+            }
+            Edit::Expand(node.id)
+        }
         Step::About { text } => Edit::About(text),
         Step::Clean => Edit::Clean,
         Step::Discard => {

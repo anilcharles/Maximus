@@ -448,6 +448,7 @@ impl Editor {
         }
         section(ui, "Parameters", |ui| {
             let parameters = graph.parameters();
+            let owners = graph.flat().owners;
             if parameters.is_empty() {
                 let text = "None yet. A parameter is a value that Material Instances can change.";
                 ui.label(soft(text));
@@ -462,7 +463,8 @@ impl Editor {
                     indent: 0.0,
                 };
                 if row.show(ui, 22.0, 0.0).clicked() {
-                    self.go_to_node(node.id);
+                    // One in a function leads to the node that uses that.
+                    self.go_to_node(owners.get(&node.id).copied().unwrap_or(node.id));
                 }
             }
         });
@@ -935,7 +937,8 @@ impl Editor {
                 self.fit_graph();
             }
             ui.add_enabled_ui(unused && editable, |ui| {
-                let hint = "Remove nodes that don't reach the Material node";
+                let hint =
+                    "Remove nodes that change nothing, neither here nor in a result of a function";
                 if flat_button(ui, "Clean Graph").on_hover_text(hint).clicked() {
                     self.edit_nodes(Edit::Clean);
                 }

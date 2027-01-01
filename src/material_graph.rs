@@ -12,7 +12,7 @@ use std::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::material_functions::{INPUTS, OUTPUTS, Signature, TYPES};
+use crate::material_functions::{MOST_NODES, Signature, TYPES, most_pins};
 
 /// What the graphics card can tell apart in one material without getting slow.
 pub const MOST_IMAGES: usize = 16;
@@ -2546,10 +2546,7 @@ impl Graph {
 
     /// The first place of a function that no other input or output has.
     fn free_number(&self, kind: Kind) -> Result<usize, String> {
-        let most = match kind {
-            Kind::FunctionInput => INPUTS.len(),
-            _ => OUTPUTS.len(),
-        };
+        let most = most_pins(kind);
         let nodes = self.nodes.iter().filter(|node| node.kind == kind);
         let taken: Vec<_> = nodes
             .map(|node| node.get("number").number() as usize)
@@ -2669,6 +2666,21 @@ impl Graph {
                 }
                 Value::Text(text)
             }
+            Value::Number(number)
+                if setting == "number"
+                    && matches!(kind, Kind::FunctionInput | Kind::FunctionOutput) =>
+            {
+                let number = Value::Number(number.round().clamp(1.0, most_pins(kind) as f32));
+                let old = self.node_mut(node)?.get("number");
+                // The one that had this place gets the other.
+                let mut others = self.nodes.iter_mut();
+                if let Some(other) =
+                    others.find(|other| other.kind == kind && other.get("number") == number)
+                {
+                    other.settings.insert("number".into(), old);
+                }
+                number
+            }
             value => value,
         };
         let node = self.node_mut(node)?;
@@ -2760,7 +2772,8 @@ impl Graph {
         images.filter(|image| *image != 0)
     }
 
-    /// The nodes that change nothing, because they don't reach the main node.
+    /// The nodes that change nothing, because they reach neither the main node nor a result of a
+    /// function.
     pub fn unused(&self) -> Vec<u32> {
         let mut used = vec![self.main().id];
         let results = self.nodes.iter();
@@ -3105,7 +3118,8 @@ impl Graph {
         Ok(())
     }
 
-    /// The parameters that change the material, in the order of their groups and names.
+    /// The parameters that change the material, in the order of their groups, their Sort Priority and
+    /// their names.
     pub fn parameters(&self) -> Vec<&Node> {
         let graph = self.real();
         let used = graph.compile(None).used;
@@ -3119,7 +3133,8 @@ impl Graph {
             (group.is_empty(), group, priority, node.title())
         });
         // A function that is used twice still has the same parameters.
-        found.dedup_by_key(|node| node.title());
+        let mut names = HashSet::new();
+        found.retain(|node| names.insert(node.title()));
         found
     }
 
@@ -3164,9 +3179,8 @@ impl Graph {
         let shown = shown.map(|id| {
             let output = self.node(id).and_then(|node| node.outputs().next());
             let output = output.map_or("out", |(output, _)| output.id);
-            flat.results
-                .get(&(id, output.into()))
-                .map_or(id, |(id, _)| *id)
+            let own = (id, output.to_string());
+            flat.results.get(&own).cloned().unwrap_or(own)
         });
         let mut compiled = flat.graph.compile_plain(shown, &flat.owners);
         flat.show(&mut compiled.problems, self);
@@ -3174,7 +3188,7 @@ impl Graph {
     }
 
     /// For a function that has nothing in its Material node yet: what gives its first result.
-    fn first_result(&self) -> Option<u32> {
+    fn first_result(&self) -> Option<(u32, String)> {
         let main = self.main().id;
         if self.wires.iter().any(|wire| wire.to == main) {
             return None;
@@ -3185,19 +3199,23 @@ impl Graph {
             let number = |node: &Node| node.get("number").number();
             number(a).total_cmp(&number(b))
         })?;
-        Some(self.wire_to(first.id, "input")?.from)
+        let wire = self.wire_to(first.id, "input")?;
+        Some((wire.from, wire.output.clone()))
     }
 
     /// The same for a graph without functions. `owners` has the nodes that come from some.
-    fn compile_plain(&self, shown: Option<u32>, owners: &HashMap<u32, u32>) -> Compiled {
+    fn compile_plain(&self, shown: Option<(u32, String)>, owners: &HashMap<u32, u32>) -> Compiled {
         let mut builder = Builder::new(self);
         let main = self.main();
         let mut results = Vec::new();
         let shown = shown.or_else(|| self.first_result());
-        let shown = shown.and_then(|id| self.node(id));
-        if let Some(node) = shown {
+        let shown = shown.and_then(|(id, output)| Some((self.node(id)?, output)));
+        if let Some((node, output)) = &shown {
             if let Some(found) = builder.visit(node) {
-                results.push(("shown", found.output(node, 0).cast(3)));
+                let mut outputs = node.kind.info().outputs.iter();
+                let index = outputs.position(|known| known.id == *output);
+                let found = found.output(node, index.unwrap_or(0));
+                results.push(("shown", found.cast(3)));
             }
         } else {
             for input in main.kind.info().inputs {
@@ -3742,7 +3760,9 @@ impl<'a> Builder<'a> {
             Kind::MaterialFunction => {
                 let text = match &node.call {
                     None => "Choose a function for this node in Details.".into(),
-                    Some(call) if call.name.is_empty() => "A function can't use itself.".into(),
+                    Some(call) if call.name.is_empty() => format!(
+                        "A function can't use itself, or have more than {MOST_NODES} nodes in it."
+                    ),
                     Some(call) => {
                         format!("Nothing is connected to that result in {}.", call.name)
                     }

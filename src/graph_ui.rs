@@ -514,6 +514,7 @@ pub fn bounds_of(node: &Node, id: &str) -> [f32; 2] {
         "refraction" => [1.0, 4.0],
         _ if node.kind == Kind::Material => [0.0, 1.0],
         "levels" => [1.0, 8.0],
+        "number" => [1.0, crate::material_functions::most_pins(node.kind) as f32],
         "scale" | "exponent" | "radius" | "red" | "green" | "blue" => [0.0, 1e4],
         "period" => [1e-3, 1e4],
         "temperature" => [0.0, 15000.0],

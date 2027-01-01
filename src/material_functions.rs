@@ -22,7 +22,9 @@ pub const OUTPUTS: [&str; 4] = ["out1", "out2", "out3", "out4"];
 /// What a Function Input can take.
 pub const TYPES: [&str; 4] = ["Scalar", "Vector2", "Vector3", "Vector4"];
 /// More nodes than this are a mistake, such as functions that use each other many times.
-const MOST_NODES: usize = 4000;
+pub const MOST_NODES: usize = 4000;
+/// The ids of nodes that come from functions are higher than this.
+const FIRST_INSIDE: u32 = 1_000_000;
 
 /// What a node that uses a function shows of it.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -37,13 +39,7 @@ impl Signature {
     fn new(name: &str, graph: &Graph) -> Self {
         let pins = |kind: Kind| {
             let nodes = graph.nodes.iter().filter(move |node| node.kind == kind);
-            let most = match kind {
-                Kind::FunctionInput => INPUTS.len(),
-                _ => OUTPUTS.len(),
-            };
-            let mut pins: Vec<_> = nodes
-                .map(|node| (pin_number(node).min(most - 1), node))
-                .collect();
+            let mut pins: Vec<_> = nodes.map(|node| (pin_number(node), node)).collect();
             pins.sort_by_key(|(number, node)| (*number, node.id));
             pins.dedup_by_key(|(number, _)| *number);
             pins
@@ -65,7 +61,20 @@ impl Signature {
 
 /// Which pin a Function Input or Output is for, from 0.
 fn pin_number(node: &Node) -> usize {
-    (node.get("number").number().round() as usize).saturating_sub(1)
+    let number = (node.get("number").number().round() as usize).saturating_sub(1);
+    number.min(most_pins(node.kind) - 1)
+}
+
+fn is_input(node: &Node) -> bool {
+    node.kind == Kind::FunctionInput
+}
+
+/// How many Function Inputs or Outputs a function can have.
+pub fn most_pins(kind: Kind) -> usize {
+    match kind {
+        Kind::FunctionInput => INPUTS.len(),
+        _ => OUTPUTS.len(),
+    }
 }
 
 /// Where a result of a node that is gone comes from: a node and its output.
@@ -130,11 +139,6 @@ impl Graph {
         self.nodes
             .iter()
             .any(|node| node.kind == Kind::FunctionOutput)
-    }
-
-    /// What it has to be connected to, if it is a function.
-    pub fn signature(&self) -> Signature {
-        Signature::new("", self)
     }
 
     /// Makes a Reroute, or what is connected to it, known by a name.
@@ -272,21 +276,19 @@ impl Graph {
         let Some(function) = self.linked.functions.get(&id) else {
             return;
         };
-        if above.contains(&id) {
+        if above.contains(&id) || graph.nodes.len() + function.nodes.len() > MOST_NODES {
             if let Some(node) = graph.nodes.iter_mut().find(|node| node.id == call) {
-                // One without a name uses itself.
+                // One without a name is refused.
                 node.call = Some(Arc::default());
             }
-            return;
-        }
-        if graph.nodes.len() + function.nodes.len() > MOST_NODES {
             return;
         }
         above.push(id);
         let owner = flat.owners.get(&call).copied().unwrap_or(call);
         let mut part = (**function).clone();
         join_names(&mut part, None);
-        let mut next = graph.highest_id();
+        // Far from the nodes of the graph itself, so that one more there changes no names in the code.
+        let mut next = graph.highest_id().max(FIRST_INSIDE);
         let mut ids = HashMap::new();
         for node in &part.nodes {
             if matches!(
@@ -551,8 +553,43 @@ impl Graph {
             }
         }
         part.remove(&gone);
-        let ids = next.paste_all(&part, [0.0; 2]);
+        // Their places are free again at the end, so they need none of their own.
+        for node in &mut part.nodes {
+            if node.kind == Kind::FunctionInput {
+                *node = Node::new(node.id, Kind::Reroute, node.place);
+            }
+        }
+        for wire in &mut part.wires {
+            if wire.input == "preview" && function.node(wire.to).is_some_and(is_input) {
+                wire.input = "input".into();
+            }
+        }
+        // A parameter that is there already stays one, so that instances change both.
+        let known: Vec<(u32, u32)> = part
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let is_free = |graph: &Self, id| graph.wires.iter().all(|wire| wire.to != id);
+                let mut own = next.nodes.iter();
+                let own = own.find(|own| {
+                    node.kind.is_parameter()
+                        && (own.kind, own.title(), &own.settings)
+                            == (node.kind, node.title(), &node.settings)
+                })?;
+                (is_free(&part, node.id) && is_free(&next, own.id)).then_some((node.id, own.id))
+            })
+            .collect();
+        let mut ids = next.paste_all(&part, [0.0; 2]);
+        for (inside, own) in known {
+            if let Some(copy) = ids.insert(inside, own) {
+                for wire in next.wires.iter_mut().filter(|wire| wire.from == copy) {
+                    wire.from = own;
+                }
+                next.remove(&[copy]);
+            }
+        }
         let mut added: Vec<u32> = ids.values().copied().collect();
+        added.retain(|id| self.node(*id).is_none());
         for wire in next.wires.iter_mut().filter(|wire| wire.from == call) {
             if let Some((from, output)) = given.get(wire.output.as_str())
                 && let Some(from) = ids.get(from)
@@ -560,13 +597,18 @@ impl Graph {
                 (wire.from, wire.output) = (*from, output.clone());
             }
         }
-        for node in part.nodes.iter().filter(|n| n.kind == Kind::FunctionInput) {
+        let checked = next.check();
+        for node in function.nodes.iter().filter(|node| is_input(node)) {
             let own = ids[&node.id];
             let pin = INPUTS.get(pin_number(node)).copied().unwrap_or_default();
             let wire = next.wire_to(call, pin).cloned();
-            let wire = wire.or_else(|| next.wire_to(own, "preview").cloned());
+            let wire = wire.or_else(|| next.wire_to(own, "input").cloned());
             let (from, output) = match wire {
-                Some(wire) => (wire.from, wire.output),
+                Some(wire) => {
+                    let has = checked.width(wire.from, &wire.output);
+                    let wanted = node.choice("type") as u8 + 1;
+                    next.convert((wire.from, wire.output), has, wanted, &mut added)?
+                }
                 None => {
                     // What it is without a connection.
                     let values = ["x", "y", "z", "w"].map(|id| node.get(id));
@@ -608,6 +650,50 @@ impl Graph {
         *self = next;
         added.sort_unstable();
         Ok(added)
+    }
+
+    /// Adds the nodes that do what a Function Input does with a value of another length.
+    fn convert(
+        &mut self,
+        source: (u32, String),
+        has: u8,
+        wanted: u8,
+        added: &mut Vec<u32>,
+    ) -> Result<(u32, String), String> {
+        let mut made = |graph: &mut Self, kind| {
+            let id = graph.add(kind, [0.0; 2])?;
+            added.push(id);
+            Ok::<_, String>(id)
+        };
+        match (has, wanted) {
+            (1, 2..) => {
+                let mut last = source.clone();
+                for _ in 1..wanted {
+                    let both = made(self, Kind::Append)?;
+                    self.connect(last.0, &last.1, both, "a")?;
+                    self.connect(source.0, &source.1, both, "b")?;
+                    last = (both, "out".into());
+                }
+                Ok(last)
+            }
+            (4, 3) => {
+                let mask = made(self, Kind::ComponentMask)?;
+                for (part, is_on) in [("r", true), ("g", true), ("b", true), ("a", false)] {
+                    self.set(mask, part, Value::Flag(is_on))?;
+                }
+                self.connect(source.0, &source.1, mask, "input")?;
+                Ok((mask, "out".into()))
+            }
+            (3, 4) => {
+                let one = made(self, Kind::Constant)?;
+                self.set(one, "value", Value::Number(1.0))?;
+                let both = made(self, Kind::Append)?;
+                self.connect(source.0, &source.1, both, "a")?;
+                self.connect(one, "out", both, "b")?;
+                Ok((both, "out".into()))
+            }
+            _ => Ok(source),
+        }
     }
 
     /// Lays out nodes from left to right, each before those that it leads to.
@@ -890,6 +976,152 @@ mod tests {
         assert!(graph.collapse(&[1], 8).is_err());
         let pin = Pin::output(value, "out");
         assert_eq!(graph.wires.iter().filter(|wire| pin.has(wire)).count(), 2);
+    }
+
+    /// The one node of a kind.
+    fn only(graph: &Graph, kind: Kind) -> u32 {
+        let mut nodes = graph.nodes.iter().filter(|node| node.kind == kind);
+        let node = nodes.next().unwrap().id;
+        assert!(nodes.next().is_none());
+        node
+    }
+
+    #[test]
+    fn an_expanded_function_gives_the_same() {
+        // In a function that has nearly all the inputs it can have.
+        let mut graph = Graph::new_function();
+        for _ in 1..INPUTS.len() {
+            graph.add(Kind::FunctionInput, [0.0; 2]).unwrap();
+        }
+        assert!(graph.add(Kind::FunctionInput, [0.0; 2]).is_err());
+        // One value becomes three, of which one is taken, and the alpha of a color is 1.
+        for (kind, part) in [("Vector3", "g"), ("Vector4", "a")] {
+            let mut function = Graph::new_function();
+            let (input, output) = (
+                only(&function, Kind::FunctionInput),
+                only(&function, Kind::FunctionOutput),
+            );
+            let text = Value::Text(kind.into());
+            function.set(input, "type", text).unwrap();
+            let mask = function.add(Kind::ComponentMask, [0.0; 2]).unwrap();
+            for name in ["r", "g", "b", "a"] {
+                let is_on = Value::Flag(name == part);
+                function.set(mask, name, is_on).unwrap();
+            }
+            function.connect(input, "out", mask, "input").unwrap();
+            function.connect(mask, "out", output, "input").unwrap();
+            let functions = [(7, function)];
+            let source = match part {
+                "g" => Kind::Constant,
+                _ => Kind::Constant3Vector,
+            };
+            let value = graph.add(source, [0.0; 2]).unwrap();
+            let node = call(&mut graph, 7, &functions);
+            graph.connect(value, "out", node, "in1").unwrap();
+            graph.connect(node, "out1", 1, "roughness").unwrap();
+            link(&mut graph, &functions);
+            let before = roughness(&graph);
+            graph.expand(node).unwrap();
+            link(&mut graph, &functions);
+            let problems = graph.compile(None).problems;
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(roughness(&graph), before, "{kind}");
+        }
+    }
+
+    #[test]
+    fn expanding_twice_keeps_one_parameter() {
+        let functions = [(7, doubled())];
+        let mut graph = Graph::default();
+        let first = call(&mut graph, 7, &functions);
+        let second = call(&mut graph, 7, &functions);
+        graph.connect(first, "out1", second, "in1").unwrap();
+        graph.connect(second, "out1", 1, "roughness").unwrap();
+        link(&mut graph, &functions);
+        let before = roughness(&graph);
+        for node in [first, second] {
+            graph.expand(node).unwrap();
+            link(&mut graph, &functions);
+        }
+        assert_eq!(
+            graph
+                .node(only(&graph, Kind::ScalarParameter))
+                .unwrap()
+                .title(),
+            "More"
+        );
+        assert_eq!(roughness(&graph), before);
+    }
+
+    #[test]
+    fn places_are_on_the_node() {
+        let mut graph = Graph::new_function();
+        let first = only(&graph, Kind::FunctionInput);
+        let second = graph.add(Kind::FunctionInput, [0.0; 2]).unwrap();
+        let place = |graph: &Graph, id| graph.node(id).unwrap().get("number").number();
+        graph.set(second, "number", Value::Number(1.2)).unwrap();
+        assert_eq!((place(&graph, first), place(&graph, second)), (2.0, 1.0));
+        graph.set(second, "number", Value::Number(99.0)).unwrap();
+        assert_eq!(place(&graph, second), 8.0);
+    }
+
+    #[test]
+    fn a_node_more_changes_nothing() {
+        let functions = [(7, doubled())];
+        let mut graph = Graph::default();
+        let node = call(&mut graph, 7, &functions);
+        graph.connect(node, "out1", 1, "roughness").unwrap();
+        link(&mut graph, &functions);
+        let mut other = graph.clone();
+        other.add(Kind::Constant, [0.0; 2]).unwrap();
+        link(&mut other, &functions);
+        assert!(graph.looks_like(&other));
+    }
+
+    #[test]
+    fn a_change_waits_behind_every_result() {
+        use crate::{
+            editor::{Command, Editor},
+            material_editor::{Act, Edit},
+        };
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let id = editor.act_now(Act::New(vec![1])).unwrap().unwrap();
+        let add = |kind, input: &str| Edit::Add {
+            kind,
+            place: [-300.0, 0.0],
+            settings: Vec::new(),
+            wire: Some(Pin::input(1, input)),
+        };
+        let mut act = |act| editor.act_now(act).unwrap();
+        let inside = act(Act::Edit(id, add(Kind::ScalarParameter, "roughness"))).unwrap();
+        let other = act(Act::Edit(id, add(Kind::Constant, "metallic"))).unwrap();
+        // Named as the one in the function is going to be.
+        let function = act(Act::Collapse(id, vec![inside, other])).unwrap();
+        act(Act::Edit(id, add(Kind::ScalarParameter, "specular")));
+        act(Act::Apply(id));
+        let instance = act(Act::Instance(id, vec![])).unwrap();
+        let value = Some(Value::Number(0.9));
+        act(Act::SetValue(instance, "Value".into(), value));
+        let graph = editor.document.material(function).unwrap().draft().unwrap();
+        let (number, shared) = (
+            only(graph, Kind::Constant),
+            only(graph, Kind::ScalarParameter),
+        );
+        let change = Edit::Set(number, "value".into(), Value::Number(0.7));
+        editor.act_now(Act::Edit(function, change)).unwrap();
+        assert!(editor.document.material(function).unwrap().is_waiting());
+        editor.act_now(Act::Discard(function)).unwrap();
+        // The other parameter of that name keeps its value.
+        let rename = Edit::Rename(shared, "Shine".into());
+        editor.act_now(Act::Edit(function, rename)).unwrap();
+        editor.act_now(Act::Apply(function)).unwrap();
+        let parameters = editor.document.parameters(instance).into_iter();
+        let values: Vec<_> = parameters
+            .map(|known| (known.name.clone(), known.value.number()))
+            .collect();
+        let expected = ["Shine", "Value"].map(|name| (name.to_string(), 0.9));
+        assert_eq!(values, expected);
     }
 
     #[test]

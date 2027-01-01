@@ -885,10 +885,10 @@ impl Editor {
         let Source::Nodes { graph, draft } = &mut self.document.material_mut(id)?.source else {
             return Ok(());
         };
-        // Nothing has to be applied if the scene looks the same. What a function gets and gives
+        // Nothing has to be applied if the scene looks the same. What the results of a function are
         // can't be seen in it.
-        let is_same = graph.signature() == next.signature();
-        if graph.differs_only_in_layout(&next) || is_same && graph.looks_like(&next) {
+        let is_function = graph.is_function() || next.is_function();
+        if graph.differs_only_in_layout(&next) || !is_function && graph.looks_like(&next) {
             let renamed = next.renamed(graph);
             *graph = next;
             *draft = None;
@@ -911,8 +911,27 @@ impl Editor {
         };
         let users = self.document.materials.iter().filter(uses);
         let users: Vec<u32> = users.map(|material| material.id).collect();
-        for user in std::iter::once(id).chain(users) {
-            self.document.rename_values(user, renamed);
+        self.document.rename_values(id, renamed);
+        self.document.link_functions();
+        for user in users {
+            let Some(Source::Nodes { graph, .. }) =
+                self.document.material(user).map(|known| &known.source)
+            else {
+                continue;
+            };
+            // It can have a parameter of its own with the old name.
+            let names: Vec<String> = graph
+                .parameters()
+                .into_iter()
+                .map(|node| node.title())
+                .collect();
+            let renamed: Vec<_> = renamed
+                .iter()
+                .map(|(old, new, is_left)| {
+                    (old.clone(), new.clone(), *is_left || names.contains(old))
+                })
+                .collect();
+            self.document.rename_values(user, &renamed);
         }
     }
 
