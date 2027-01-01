@@ -88,7 +88,7 @@ nothing else moves it, also not physics. get_scene and get_objects always give t
 playing, so take a picture to see where things fell.
 
 Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
-it plays, or add more from other files that were imported, with change_characters. The same tool attaches things to its bones, such as a sword to its hand. Scripts can play, blend and mix them.
+it plays, or add more from other files that were imported, with change_characters. The same tool attaches things to its bones, such as a sword to its hand, and lets cloaks, skirts and hair swing, if they are parts of their own. Scripts can play, blend and mix them.
 
 Code: Rust files in the project hold scripts, which make objects react to keys, to the mouse and to \
 touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
@@ -354,8 +354,8 @@ const TOOLS: &[Tool] = &[
         ChangeCharacters,
         change_characters,
         "Changes which animation models with a skeleton play, adds animations from other files, \
-         previews them in the viewport, and attaches objects to a character's bones, such as a sword to \
-         its hand. get_objects says which animations and bones an object has. What isn't named \
+         previews them in the viewport, lets parts such as a cloak or hair swing, and attaches objects to a character's bones, such as a sword to \
+         its hand. get_objects says which animations, parts and bones an object has. What isn't named \
          stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -1269,7 +1269,7 @@ const WORLD: &[Field] = &[
         "wind",
         Kind::Number(0.0, 40.0),
         "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, dust and sparks along, makes the waves of water, \
-         and moves plants with the technique wind.",
+         moves cloaks and hair, and moves plants with the technique wind.",
     ),
     field(
         "wind_direction",

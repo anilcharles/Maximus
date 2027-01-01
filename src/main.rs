@@ -15,6 +15,7 @@ mod cameras;
 mod character_tools;
 mod character_ui;
 mod characters;
+mod cloth;
 mod code_editor;
 mod code_ui;
 mod cue_editor;
@@ -653,7 +654,6 @@ impl ApplicationHandler for App {
             None,
             Some(target.largest_texture() as usize),
         ));
-        self.editor.can_upscale = target.renderer.can_upscale();
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
         self.editor.set_largest_buffer(target.largest_buffer());
