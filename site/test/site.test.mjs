@@ -55,7 +55,9 @@ test('every feature has a page, which the list of features shows', () => {
   }
 });
 
-test('the Assets page offers every file of every model, and has what the viewer loads', () => {
+// The page is off as long as its file is called _assets.astro.
+const off = !fs.existsSync(path.join(root, 'src/pages/assets.astro')) && 'the Assets page is off';
+test('the Assets page offers every file of every model, and has what the viewer loads', { skip: off }, () => {
   const { tag, viewer, models } = JSON.parse(read('site/src/models.json'));
   assert.equal(read('site/public/shade/version.txt'), viewer, 'run models/shade.mjs: the shadows belong to another version of the models');
   const page = pages.get(BASE + 'assets/');

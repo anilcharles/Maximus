@@ -264,7 +264,7 @@ impl Music {
         Some(id)
     }
 
-    /// The first section and the last layer stay.
+    /// Takes away a section, a layer or a short hit. The last section and the last layer stay.
     pub fn remove(&mut self, id: u32) {
         if self.sections.len() > 1 {
             self.sections.retain(|known| known.id != id);
@@ -515,10 +515,16 @@ pub fn hit(values: &mut Values, name: u64) {
     values.insert(name, Value::Number(next));
 }
 
+/// Where values count how often a section was asked for. No short hit has this number, also not one that is called
+/// Section.
+pub fn asked() -> u64 {
+    !hit_word(SECTION)
+}
+
 /// Asks for a section. The same one can be asked for again later.
 pub fn go_to(values: &mut Values, section: u64) {
     values.insert(word(SECTION), Value::Word(section));
-    hit(values, hit_word(SECTION));
+    hit(values, asked());
 }
 
 #[cfg(test)]

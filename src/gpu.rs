@@ -4,7 +4,7 @@ use std::{error::Error, fmt::Write};
 
 use wgpu::Features;
 
-use crate::processor;
+use crate::{processor, virtualized_geometry::small};
 
 /// Features the engine or a planned technique uses, and what for. Only the indirect draws are
 /// needed to run.
@@ -45,17 +45,17 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::TEXTURE_ATOMIC,
         "32-bit texture atomics",
-        "software rasterizing",
+        "not used yet",
     ),
     (
         Features::TEXTURE_INT64_ATOMIC,
         "64-bit texture atomics",
-        "Nanite-style software rasterizing",
+        "not used yet",
     ),
     (
         Features::SHADER_INT64_ATOMIC_MIN_MAX,
         "64-bit buffer atomics",
-        "Nanite-style software rasterizing",
+        "tiny triangles of virtualized geometry",
     ),
     (
         Features::EXPERIMENTAL_MESH_SHADER,
@@ -123,13 +123,23 @@ impl Gpu {
             // The clusters of a large scene take more than usual.
             max_buffer_size: adapter.limits().max_buffer_size,
             max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+            max_storage_buffers_per_shader_stage: match small::fits(&adapter) {
+                true => small::BUFFERS,
+                false => wgpu::Limits::default().max_storage_buffers_per_shader_stage,
+            },
             ..wgpu::Limits::default()
+        };
+        // All or nothing: a part of it is of no use.
+        let tiny = match small::fits(&adapter) {
+            true => small::NEEDED,
+            false => Features::empty(),
         };
         let plain = wgpu::DeviceDescriptor {
             required_features: adapter.features()
                 & (Features::TIMESTAMP_QUERY
                     | Features::TEXTURE_COMPRESSION_BC
                     | Features::CLIP_DISTANCES
+                    | tiny
                     | needed),
             required_limits: limits.clone(),
             ..Default::default()
@@ -189,12 +199,35 @@ impl Gpu {
     }
 
     pub fn instance() -> wgpu::Instance {
-        #[allow(unused_mut, reason = "only a Mac changes it")]
+        #[allow(unused_mut, reason = "Linux changes nothing")]
         let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         // Vulkan is only there for the processor. Some Macs have it for the graphics card too, which
         // would be slower.
         #[cfg(target_os = "macos")]
         wanted.backends.remove(wgpu::Backends::VULKAN);
+        // For graphics cards without Vulkan. The compiler that comes with Windows knows no ray queries.
+        #[cfg(windows)]
+        if let Some(compiler) = processor::shader_compiler()
+            && std::env::var_os("WGPU_DX12_COMPILER").is_none()
+        {
+            // It can't be used with old graphics cards, and not if Windows blocks the file.
+            let cards = |options: &wgpu::BackendOptions| {
+                let found = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::DX12,
+                    backend_options: options.clone(),
+                    ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+                });
+                let found = pollster::block_on(found.enumerate_adapters(wgpu::Backends::DX12));
+                let is_real =
+                    |card: &&wgpu::Adapter| card.get_info().device_type != wgpu::DeviceType::Cpu;
+                (found.iter().filter(is_real).count(), found.len())
+            };
+            let mut newer = wanted.backend_options.clone();
+            newer.dx12.shader_compiler = compiler;
+            if cards(&newer) >= cards(&wanted.backend_options) {
+                wanted.backend_options = newer;
+            }
+        }
         wgpu::Instance::new(wanted)
     }
 
@@ -270,6 +303,13 @@ impl Gpu {
             };
             line(format!("| {name} | {supported} | {purpose} |"));
         }
+        line(String::new());
+        let how = if small::fits(&self.adapter) {
+            "a compute shader where they are tiny, and by the card's own triangle drawing elsewhere"
+        } else {
+            "the card's own triangle drawing. Drawing tiny ones faster needs 64-bit buffer atomics and 9 buffers per shader"
+        };
+        line(format!("Virtualized geometry draws triangles with {how}."));
         out
     }
 }

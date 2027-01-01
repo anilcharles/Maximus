@@ -1082,6 +1082,10 @@ impl Editor {
     ) {
         let size = vec2(ui.available_width(), ROW);
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+        // Each row copies its object, and there can be thousands.
+        if !ui.is_rect_visible(row) {
+            return;
+        }
         let (left, right) = row.split_left_right_at_x(row.left() + NAMES);
         let object = &self.document.objects[index];
         let selected = self.selected.contains(&index);

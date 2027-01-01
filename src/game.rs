@@ -492,6 +492,7 @@ impl Game {
         &self.host().stage
     }
 
+    /// A script wants the game to start from the beginning.
     pub fn restarts(&self) -> bool {
         self.host().restarts
     }
@@ -504,6 +505,7 @@ impl Game {
         })
     }
 
+    /// If scripts changed how the scene looks since this was asked last.
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.host_mut().changed)
     }
@@ -554,6 +556,7 @@ impl Game {
         self.host().following.is_some() || self.host().uses_mouse
     }
 
+    /// If the picture is seen from where a script put the camera, or from behind an object.
     pub fn moves_camera(&self) -> bool {
         self.host().following.is_some() || self.host().placed_camera
     }
@@ -668,8 +671,7 @@ impl Host {
                 if object.hidden {
                     continue;
                 }
-                let place = (self.physics.as_ref()).and_then(|physics| physics.place_now(index));
-                let at = place.map_or(object.position, |(at, _)| at);
+                let (at, _) = self.place(index);
                 let square = crowd.squares.entry(Crowd::square(at)).or_default();
                 square.push((index, apart, at));
             }
@@ -735,9 +737,7 @@ impl Host {
             "There is no scene called {name}. There is: {}.",
             scenes.join(", ")
         );
-        if self.complained.insert(text.clone()) {
-            self.say(Level::Warning, &text);
-        }
+        self.complain(text);
     }
 
     fn remember(&mut self, name: String, value: String) -> Result<(), wasmi::Error> {
@@ -826,14 +826,20 @@ impl Host {
         }
     }
 
+    /// Where an object is now, and how it is turned. Physics knows better than the document.
+    fn place(&self, index: usize) -> (Vec3, Quat) {
+        let place = (self.physics.as_ref()).and_then(|physics| physics.place_now(index));
+        let object = &self.document.objects[index];
+        place.unwrap_or_else(|| (object.position, object.turn()))
+    }
+
     fn get(&self, object: u32, what: u32) -> Vec3 {
         let Some(index) = self.object(object) else {
             return Vec3::ZERO;
         };
         let object = &self.document.objects[index];
         let physics = self.physics.as_ref();
-        let place = physics.and_then(|physics| physics.place_now(index));
-        let (position, turn) = place.unwrap_or((object.position, object.turn()));
+        let (position, turn) = self.place(index);
         match what {
             0 => position,
             // As the script said it, because the same turn can be written in many ways.
@@ -863,12 +869,8 @@ impl Host {
             );
             return;
         }
-        let place = self
-            .physics
-            .as_ref()
-            .and_then(|physics| physics.place_now(index));
+        let (position, turn) = self.place(index);
         let object = &mut self.document.objects[index];
-        let (position, turn) = place.unwrap_or((object.position, object.turn()));
         match what {
             0 => self.put(index, (value, turn)),
             1 => {
@@ -1317,6 +1319,13 @@ fn write(caller: &mut Of, place: u32, numbers: &[f32]) -> Result<(), wasmi::Erro
     Ok(())
 }
 
+fn put(memory: &mut [u8], place: u32, bytes: &[u8]) -> Result<(), wasmi::Error> {
+    let place = place as usize;
+    let room = memory.get_mut(place..place + bytes.len());
+    room.ok_or_else(bad_place)?.copy_from_slice(bytes);
+    Ok(())
+}
+
 fn read_text(caller: &mut Of, place: u32, length: u32) -> Result<String, wasmi::Error> {
     let (memory, _) = memory(caller)?;
     let place = place as usize;
@@ -1394,8 +1403,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             };
             let text = text.unwrap_or_default();
             if text.len() <= most as usize {
-                let room = memory.get_mut(out as usize..out as usize + text.len());
-                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+                put(memory, out, text.as_bytes())?;
             }
             Ok(text.len() as u32)
         },
@@ -1496,9 +1504,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let (memory, host) = memory(&mut caller)?;
             let name = (host.object(object)).map_or("", |index| &host.document.objects[index].name);
             let length = name.len().min(most as usize);
-            let room = memory.get_mut(out as usize..out as usize + length);
-            let room = room.ok_or_else(bad_place)?;
-            room.copy_from_slice(&name.as_bytes()[..length]);
+            put(memory, out, &name.as_bytes()[..length])?;
             Ok(length as u32)
         },
     )?;
@@ -1783,8 +1789,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 return Ok(NOTHING);
             };
             if text.len() <= most as usize {
-                let room = memory.get_mut(out as usize..out as usize + text.len());
-                room.ok_or_else(bad_place)?.copy_from_slice(text.as_bytes());
+                put(memory, out, text.as_bytes())?;
             }
             Ok(text.len() as u32)
         },
@@ -2581,6 +2586,50 @@ impl Door for Gate {
     }
 
     #[test]
+    fn a_locked_door_says_so_every_time() {
+        use crate::scripts::Start;
+        let gate = "use maximus::*;
+door! { pub struct Gate {} }
+impl Door for Gate {
+    fn leaf() -> Leaf { Leaf::new().needs(\"keys\") }
+    fn refused(&mut self, _me: Object, _who: Object) { log(\"locked\"); }
+}";
+        // There, away and there again.
+        let walks = "let place = if self.count / 60 == 1 { 20.0 } else { 1.0 };
+            me.set_position(vec3(0.0, 0.9, place));";
+        let mut test = Test::of(with_kind(Start::Door, gate, walks));
+        test.play(3.0);
+        assert_eq!(test.said(), ["locked", "locked"]);
+    }
+
+    #[test]
+    fn a_place_that_works_once_is_over_when_who_was_there_is_gone() {
+        use crate::scripts::Start;
+        let goal = "use maximus::*;
+trigger! { pub struct Goal {} }
+impl Trigger for Goal {
+    fn zone() -> Zone { Zone::new().once(true) }
+    fn entered(&mut self, _me: Object, _who: Object) { log(\"entered\"); }
+}";
+        // The one inside is taken away. Another one with its name comes later.
+        let goes = "if self.count == 1 && me.name() == \"Player\" {
+                me.set_position(vec3(0.0, 0.5, 0.0));
+            }
+            if self.count == 30 && me.name() == \"Player\" { me.remove(); }";
+        let mut document = with_kind(Start::Trigger, goal, goes);
+        let makes = "self.count += 1;
+            if self.count == 90 { spawn(\"Player\", vec3(0.0, 0.5, 0.0)); }";
+        let maker = document.add_script("maker", Some(&script("", makes, "")));
+        document.attach(&[1], maker).unwrap();
+        document.save_reusable(0).unwrap();
+        let mut test = Test::of(document);
+        test.play(4.0);
+        let error = test.game().take_error();
+        assert_eq!(error, None);
+        assert_eq!(test.said(), ["entered"]);
+    }
+
+    #[test]
     fn shots_hit_what_is_in_front_and_not_who_shot() {
         use crate::scripts::Start;
         let shoots = "if self.count == 10 {
@@ -3046,22 +3095,10 @@ impl Script for Horn {
         let own = horn.sound.as_mut().unwrap();
         (own.starts, own.sound) = (false, Some(7));
         document.objects.push(horn);
-        document.sounds.push(Arc::new(SoundAsset {
-            id: 7,
-            name: "Hum".into(),
-            file: "hum.ogg".into(),
-            cue: None,
-            music: None,
-            volume: 1.0,
-            pitch: 1.0,
-            repeats: false,
-            streams: false,
-            plays_in_pause: false,
-            group: None,
-            priority: crate::mixer::USUAL_PRIORITY,
-            attenuation: None,
-            folder: None,
-        }));
+        let mut hum = SoundAsset::of_file("Hum".into(), "hum.ogg".into(), None);
+        hum.id = 7;
+        document.sounds.push(Arc::new(hum));
+
         let parameter = |name: &str, choices: &[&str]| CueKind::Parameter {
             name: name.into(),
             choices: choices.iter().map(|name| name.to_string()).collect(),
@@ -3304,5 +3341,209 @@ impl Script for Pilot {
     #[ignore = "takes long"]
     fn a_game_with_many_levels_can_be_played_to_its_end() {
         play_outposts(6);
+    }
+
+    /// A template of the New Project window, with its models.
+    fn template(name: &str) -> (Document, Library) {
+        let file = format!("assets/templates/{name}.json");
+        let mut document = Document::open(std::path::Path::new(&file)).unwrap();
+        // Nothing here looks at the surfaces, and reading them takes long.
+        document.images.clear();
+        let mut library = Library::new();
+        let problems = library.load_with_steps(&document, &[]);
+        assert_eq!(problems, Vec::<String>::new());
+        (document, library)
+    }
+
+    fn named(document: &Document, name: &str) -> usize {
+        let mut objects = document.objects.iter();
+        objects.position(|object| object.name == name).unwrap()
+    }
+
+    /// Adds the rules of a test, which can move the player and look at what happens.
+    fn with_rules(mut document: Document, update: &str) -> Document {
+        let rules = format!(
+            "use maximus::*;
+game! {{ pub struct Tester {{ step: i32 = 0, left: f32 = 0.0, }} }}
+impl Game for Tester {{
+    fn update(&mut self, dt: f32) {{
+        self.left -= dt;
+        let player = Object::find(\"Player\").unwrap();
+        {update}
+    }}
+}}"
+        );
+        document.add_script("tester", Some(&rules));
+        document
+    }
+
+    #[test]
+    fn a_visitor_walks_through_the_house() {
+        let (document, library) = template("architecture");
+        let visitor = named(&document, "Visitor");
+        let mut test = Test::with(document, &library);
+        let start = test.play(1.0).at(visitor);
+        assert!((start.y - 0.9).abs() < 0.05, "{start}");
+        test.press(KeyCode::KeyW, true);
+        let end = test.play(3.0).at(visitor);
+        assert_eq!(test.game().take_error(), None);
+        assert!(start.distance(end) > 0.5, "{start} {end}");
+        assert!((end.y - 0.9).abs() < 0.3, "{end}");
+        assert_eq!(test.said(), Vec::<String>::new());
+    }
+
+    /// One test, because reading the models takes the longest.
+    #[test]
+    fn the_third_person_template_can_be_played() {
+        let (document, library) = template("third-person");
+        reaches_the_end(document.clone(), &library);
+        rides_the_platform(document.clone(), &library);
+        is_seen_and_hurt(document, &library);
+    }
+
+    fn reaches_the_end(document: Document, library: &Library) {
+        let places = "
+        if self.left > 0.0 { return; }
+        let places = [
+            (vec3(0.0, 1.0, 2.4), 1.0, \"start\"), (vec3(0.0, 1.0, -24.0), 1.0, \"canal\"),
+            (vec3(-7.4, 2.8, -40.2), 0.5, \"deck\"), (vec3(-7.4, 2.8, -41.0), 0.5, \"card\"),
+            (vec3(0.0, 1.0, -42.4), 2.0, \"door\"), (vec3(0.0, 1.0, -47.0), 1.0, \"end\"),
+        ];
+        let Some((place, wait, name)) = places.get(self.step as usize) else { return; };
+        if self.step > 0 { log(format!(\"{} {}\", places[self.step as usize - 1].2, recall::<i32>(\"key card\"))); }
+        player.set_position(*place);
+        log(name);
+        self.step += 1;
+        self.left = *wait;";
+        let door = named(&document, "Steel Door");
+        let mut test = Test::with(with_rules(document, places), library);
+        let shut = test.play(0.5).at(door);
+        // The camera starts behind the player, who looks at the level.
+        let physics = test.physics.take().unwrap();
+        assert!(test.game().camera(&physics, 0.5).forward().z < -0.9);
+        test.physics = Some(physics);
+        let mut shown = Vec::new();
+        let mut open: f32 = 0.0;
+        for tick in 1..60 {
+            test.play(0.5 + tick as f32 * 0.1);
+            assert_eq!(test.game().take_error(), None);
+            open = open.max(test.at(door).y - shut.y);
+            let now = test.game().shown().to_string();
+            if shown.last() != Some(&now) {
+                shown.push(now);
+            }
+        }
+        let said = test.said().join(", ");
+        assert!(said.contains("card 1"), "{said}");
+        assert!(open > 2.0, "{open}");
+        let all = shown.join("\n");
+        for text in ["Checkpoint", "You have the key card.", "You made it in"] {
+            assert!(all.contains(text), "{text}: {all}");
+        }
+        // After some seconds it starts again.
+        test.play(14.0);
+        assert!(test.game().restarts());
+    }
+
+    fn rides_the_platform(document: Document, library: &Library) {
+        let (player, platform) = (named(&document, "Player"), named(&document, "Platform"));
+        let start =
+            "if self.step == 0 { self.step = 1; player.set_position(vec3(0.0, 1.05, -17.4)); }";
+        let mut test = Test::with(with_rules(document, start), library);
+        let mut farthest: f32 = 0.0;
+        for tick in 1..50 {
+            test.play(tick as f32 * 0.1);
+            let (rides, moves) = (test.at(player), test.at(platform));
+            assert!(rides.distance(moves) < 1.5, "{rides} {moves}");
+            farthest = farthest.min(rides.z);
+        }
+        assert!(farthest < -21.0, "{farthest}");
+    }
+
+    fn is_seen_and_hurt(document: Document, library: &Library) {
+        let (player, guard) = (named(&document, "Player"), named(&document, "Guard"));
+        let start =
+            "if self.step == 0 { self.step = 1; player.set_position(vec3(-1.0, 1.0, -7.0)); }
+            log(format!(\"{}\", recall::<f32>(\"health\") as i32));";
+        let mut test = Test::with(with_rules(document.clone(), start), library);
+        test.play(5.0);
+        assert_eq!(test.game().take_error(), None);
+        assert!(test.said().iter().any(|health| health == "80"));
+        let apart = test.at(player).distance(test.at(guard));
+        assert!(apart < 3.0 || test.at(player).z > 2.0, "{apart}");
+
+        let steam = start.replace("-1.0, 1.0, -7.0", "0.0, 1.0, -31.1");
+        let mut test = Test::with(with_rules(document, &steam), library);
+        test.play(1.0);
+        let low = test
+            .said()
+            .iter()
+            .map(|health| health.parse::<i32>().unwrap())
+            .min();
+        assert!(low < Some(75), "{low:?}");
+    }
+
+    #[test]
+    fn the_first_person_template_can_be_played() {
+        let (document, library) = template("first-person");
+        drones_come_and_are_shot(document.clone(), &library);
+        barrels_explode(document, &library);
+    }
+
+    fn drones_come_and_are_shot(document: Document, library: &Library) {
+        let tester = "
+        let Some(drone) = Object::find(\"Drone\") else { return; };
+        if self.step == 0 { self.step = 1; log(\"comes\"); }
+        if time() > 12.0 && self.left <= 0.0 {
+            self.left = 0.2;
+            shoot(\"Bullet\", player, drone.position() + vec3(0.0, 3.0, 0.0), vec3(0.0, -1.0, 0.0));
+        }";
+        let mut test = Test::with(with_rules(document, tester), library);
+        test.play(1.0);
+        assert!(
+            test.game().shown().contains("Ammo 12 / 48"),
+            "{}",
+            test.game().shown()
+        );
+        test.press(KeyCode::KeyE, true);
+        test.play(1.5);
+        test.press(KeyCode::KeyE, false);
+        test.play(3.0);
+        let shown = test.game().shown().to_string();
+        assert!(
+            !shown.contains("Ammo 12") && !shown.contains("Ammo 0"),
+            "{shown}"
+        );
+        test.press(KeyCode::KeyR, true);
+        test.play(4.5);
+        assert!(
+            test.game().shown().contains("Ammo 12 / 4"),
+            "{}",
+            test.game().shown()
+        );
+        test.play(20.0);
+        assert_eq!(test.game().take_error(), None);
+        let shown = test.game().shown().to_string();
+        assert!(!shown.contains("Points 0"), "{shown}");
+        assert_eq!(test.said(), ["comes"]);
+    }
+
+    /// Each sets off the one beside it.
+    fn barrels_explode(document: Document, library: &Library) {
+        let shoots = "if self.step == 0 && time() > 0.5 {
+            self.step = 1;
+            shoot(\"Bullet\", player, vec3(2.1, 3.0, -5.7), vec3(0.0, -1.0, 0.0));
+        }";
+        let count = |document: &Document| {
+            let objects = document.objects.iter();
+            objects
+                .filter(|object| object.name == "Barrel" && !object.hidden)
+                .count()
+        };
+        let before = count(&document);
+        let mut test = Test::with(with_rules(document, shoots), library);
+        test.play(2.0);
+        assert_eq!(test.game().take_error(), None);
+        assert_eq!(count(test.game().document()), before - 2);
     }
 }

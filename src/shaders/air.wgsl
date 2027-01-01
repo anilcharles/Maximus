@@ -1,4 +1,5 @@
 //#use clouds
+//#use sun_reaches
 // Fog that light shines through, and clouds. The fog around the camera is cut into cells. The first
 // step finds the light that each sends to the camera, and the second adds up what is in front of each.
 // After "Physically-based & Unified Volumetric Rendering in Frostbite" (Hillaire, 2015).
@@ -32,20 +33,6 @@ fn ray_direction(uv: vec2f) -> vec3f {
 fn spread(c: f32, g: f32) -> f32 {
     let d = 1.0 + g * g - 2.0 * g * c;
     return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));
-}
-
-fn sun_reaches(position: vec3f) -> f32 {
-    if !uses(USE_SHADOWS) {
-        return 1.0;
-    }
-    for (var i = 0u; i < CASCADES; i++) {
-        let clip = (views[i + 1u].view_projection * vec4f(position, 1.0)).xyz;
-        let place = clip.xy * vec2f(0.5, -0.5) + 0.5;
-        if all(place > vec2f(0.004)) && all(place < vec2f(0.996)) && clip.z < 1.0 {
-            return textureSampleCompareLevel(shadow_map, shadow_sampler, place, i, clip.z);
-        }
-    }
-    return 1.0;
 }
 
 fn lamp_reaches(index: u32, light: Light, position: vec3f) -> f32 {
@@ -146,7 +133,7 @@ fn light_cells(@builtin(global_invocation_id) id: vec3u) {
         let thick = fog_density(position.y);
         var here = sky_light(direction);
         if uses(USE_SUN) {
-            here += sun * sun_reaches(position)
+            here += sun * sun_reaches(position, 0.0)
                 * spread(dot(direction, frame.sun_direction.xyz), 0.6);
         }
         if uses(USE_LIGHTS) {

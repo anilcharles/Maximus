@@ -1,4 +1,6 @@
 //#use clouds
+//#use sun_reaches
+//#use fog_before
 // Draws smoke, dust and sparks on the lit picture. particles.rs finds where they are.
 
 // Must match `Particle` in particles.rs.
@@ -48,41 +50,11 @@ struct VertexOutput {
     @location(7) @interpolate(flat) fog: vec4f,
 }
 
-fn sun_reaches(position: vec3f) -> f32 {
-    if !uses(USE_SHADOWS) {
-        return 1.0;
-    }
-    for (var i = 0u; i < CASCADES; i++) {
-        let clip = (views[i + 1u].view_projection * vec4f(position, 1.0)).xyz;
-        let place = clip.xy * vec2f(0.5, -0.5) + 0.5;
-        if all(place > vec2f(0.004)) && all(place < vec2f(0.996)) && clip.z < 1.0 {
-            return textureSampleCompareLevel(shadow_map, shadow_sampler, place, i, clip.z + 0.0005);
-        }
-    }
-    return 1.0;
-}
-
 // How much light goes on in a direction, for light that arrives with this cosine. 1 is as much as all
 // around.
 fn onward(cosine: f32, g: f32) -> f32 {
     let g2 = g * g;
     return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * cosine, 1.5);
-}
-
-// Must match `NEAREST` and `FARTHEST` in air.wgsl.
-const FOG_NEAREST = 0.5;
-const FOG_FARTHEST = 400.0;
-
-fn fog_before(uv: vec2f, direction: vec3f, distance: f32) -> vec4f {
-    if !uses(USE_VOLUMETRICS) {
-        let light = fog(vec3f(0.0), direction, distance);
-        return vec4f(light, saturate(fog(vec3f(1.0), direction, distance).g - light.g));
-    }
-    let deep = f32(textureDimensions(fog_cells).z);
-    let slice = log(max(distance, FOG_NEAREST) / FOG_NEAREST) / log(FOG_FARTHEST / FOG_NEAREST);
-    let place = clamp(slice, 0.0, 1.0) - 0.5 / deep;
-    let at = vec3f(uv, max(place, 0.5 / deep));
-    return textureSampleLevel(fog_cells, linear_sampler, at, 0.0);
 }
 
 @vertex
@@ -154,7 +126,7 @@ fn vs_main(
     if uses(USE_SUN) {
         let cosine = dot(direction, frame.sun_direction.xyz);
         let g = select(0.35, 0.6, particle.kind == DUST);
-        out.sun = frame.sun_color.rgb * sun_reaches(particle.position)
+        out.sun = frame.sun_color.rgb * sun_reaches(particle.position, 0.0005)
             * cloud_shadow(particle.position) * onward(cosine, g) * 0.5;
     }
     let sun = frame.sun_direction.xyz;

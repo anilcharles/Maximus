@@ -147,43 +147,32 @@ impl Document {
                 }
             }
             Kind::Assets => {
-                for material in &mut self.materials {
-                    if is_in(&material.folder) {
-                        Arc::make_mut(material).folder = to.cloned();
-                    }
+                // They are of different types, which all have a `folder`.
+                macro_rules! refile {
+                    ($($all:ident)*) => {$(
+                        for known in &mut self.$all {
+                            if is_in(&known.folder) {
+                                Arc::make_mut(known).folder = to.cloned();
+                            }
+                        }
+                    )*};
                 }
-                for image in &mut self.images {
-                    if is_in(&image.folder) {
-                        Arc::make_mut(image).folder = to.cloned();
-                    }
-                }
-                for known in &mut self.reusables {
-                    if is_in(&known.folder) {
-                        Arc::make_mut(known).folder = to.cloned();
-                    }
-                }
-                for file in &mut self.files {
-                    if is_in(&file.folder) {
-                        Arc::make_mut(file).folder = to.cloned();
-                    }
-                }
-                for script in &mut self.scripts {
-                    if is_in(&script.folder) {
-                        Arc::make_mut(script).folder = to.cloned();
-                    }
-                }
-                for sound in &mut self.sounds {
-                    if is_in(&sound.folder) {
-                        Arc::make_mut(sound).folder = to.cloned();
-                    }
-                }
-                for known in &mut self.attenuations {
-                    if is_in(&known.folder) {
-                        Arc::make_mut(known).folder = to.cloned();
-                    }
-                }
+                refile!(materials images reusables files scripts sounds attenuations);
             }
         }
+    }
+
+    /// How many materials, images and so on are in a folder of the assets.
+    pub fn count_in_asset_folder(&self, name: &str) -> usize {
+        macro_rules! count {
+            ($($all:ident)*) => {
+                0 $(+ {
+                    let all = self.$all.iter();
+                    all.filter(|known| known.folder.as_deref() == Some(name)).count()
+                })*
+            };
+        }
+        count!(materials images reusables files scripts sounds attenuations)
     }
 }
 

@@ -436,9 +436,10 @@ impl Graph {
                 None => {
                     let y = top + 130.0 * sources.len() as f32;
                     let node = function.add(Kind::FunctionInput, [left - 260.0, y])?;
-                    let to = whole.node(wire.to).map(|node| node.kind.info());
-                    let name = to.and_then(|info| info.input(&wire.input));
-                    let name = name.map_or("", |input| input.name);
+                    let to = whole.node(wire.to);
+                    let mut pins = to.into_iter().flat_map(Node::inputs);
+                    let name = pins.find(|(input, _)| input.id == wire.input);
+                    let name = name.map_or("", |(_, name)| name);
                     if !name.is_empty() {
                         function.set(node, "name", Value::Text(name.into()))?;
                     }
@@ -486,9 +487,9 @@ impl Graph {
         for (index, (from, output)) in results.iter().enumerate() {
             let y = top + 80.0 * index as f32;
             let node = function.add(Kind::FunctionOutput, [right + 60.0, y])?;
-            let info = whole.node(*from).map(|node| node.kind.info());
-            let name = info.and_then(|info| info.output(output));
-            let name = name.map_or("", |output| output.name);
+            let mut pins = whole.node(*from).into_iter().flat_map(Node::outputs);
+            let name = pins.find(|(pin, _)| pin.id == *output);
+            let name = name.map_or("", |(_, name)| name);
             if results.len() > 1 && !name.is_empty() {
                 function.set(node, "name", Value::Text(name.into()))?;
             }
@@ -1135,6 +1136,24 @@ mod tests {
         other.add(Kind::Constant, [0.0; 2]).unwrap();
         link(&mut other, &functions);
         assert!(graph.looks_like(&other));
+    }
+
+    #[test]
+    fn a_function_around_another_keeps_the_names_of_its_pins() {
+        let mut inner = doubled();
+        let input = only(&inner, Kind::FunctionInput);
+        inner
+            .set(input, "name", Value::Text("Amount".into()))
+            .unwrap();
+        let functions = [(7, inner)];
+        let mut graph = Graph::default();
+        let value = graph.add(Kind::Constant, [0.0; 2]).unwrap();
+        let node = call(&mut graph, 7, &functions);
+        graph.connect(value, "out", node, "in1").unwrap();
+        graph.connect(node, "out1", 1, "roughness").unwrap();
+        let (outer, _) = graph.collapse(&[node], 8).unwrap();
+        let input = only(&outer, Kind::FunctionInput);
+        assert_eq!(outer.node(input).unwrap().title(), "Amount");
     }
 
     #[test]
