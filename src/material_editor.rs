@@ -216,6 +216,10 @@ impl MaterialTabs {
         let has_node = |id: &u32| shown.is_some_and(|graph| graph.node(*id).is_some());
         self.nodes.retain(has_node);
         self.previewed = self.previewed.filter(has_node);
+        // Each picture of a model keeps the whole model in memory.
+        let has_file = |file: &PathBuf| document.files.iter().any(|known| known.file == *file);
+        self.model_pictures.retain(|file, _| has_file(file));
+        self.pictures.retain(|id, _| document.image(*id).is_some());
     }
 
     pub fn say(&mut self, text: impl Into<String>, is_error: bool) {

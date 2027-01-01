@@ -348,8 +348,7 @@ pub fn give_room(graph: &mut Graph) {
     let inside = inside_comments(graph);
     for node in &mut graph.nodes {
         let [x, y] = node.place;
-        // Further away, adding a little changes nothing.
-        let far = |place: f32| snapped(place.clamp(-1e6, 1e6));
+        let far = |place: f32| snapped(within_reach(place));
         node.place = [far(right + (x - right) * 1.3), far(top + (y - top) * 1.5)];
         if node.kind == Kind::Comment {
             for (id, by) in [("width", 1.3), ("height", 1.5)] {
@@ -368,8 +367,17 @@ pub fn uncover(graph: &mut Graph) {
     let mut rest = rects.iter().enumerate();
     if rest.any(|(index, rect)| rects[index + 1..].iter().any(|own| own.intersects(*rect))) {
         let inside = inside_comments(graph);
+        for node in &mut graph.nodes {
+            node.place = node.place.map(within_reach);
+        }
         move_apart(graph, inside);
     }
+}
+
+/// Further away than this, adding a little to a place changes nothing, and `move_apart` would
+/// never end.
+fn within_reach(place: f32) -> f32 {
+    place.clamp(-1e6, 1e6)
 }
 
 /// Every comment, and the nodes in it.
@@ -2706,6 +2714,10 @@ mod tests {
         for _ in 0..3 {
             far.add(Kind::Add, [f32::MAX, f32::MAX]).unwrap();
         }
+        let mut covered = far.clone();
+        uncover(&mut covered);
+        let ends: Vec<_> = covered.nodes[1..].iter().map(rect_of).collect();
+        assert!(ends[0].bottom() < ends[1].top() && ends[1].bottom() < ends[2].top());
         far.roomy = false;
         far.repair().unwrap();
         // It happens only once.
