@@ -1239,8 +1239,8 @@ impl Host {
         };
         actor.change(|playing| playing.lie(self.time, pose));
         let lowest = (physics.all_lying().iter())
-            .find(|body| body.0 == index)
-            .map_or(places[0].0.y, |body| body.2);
+            .find(|body| body.object == index)
+            .map_or(places[0].0.y, |body| body.lowest);
         let position = object.w_axis.truncate();
         self.fallen
             .insert(index, position - places[0].0.with_y(lowest));
@@ -1315,7 +1315,8 @@ impl Host {
 
     /// Takes over where the limbs of those are that lie.
     fn lie(&mut self, physics: &mut Physics) {
-        for (index, places, lowest, rests) in physics.all_lying() {
+        for body in physics.all_lying() {
+            let (index, places) = (body.object, body.places);
             let (Some(actor), Some(from)) = (self.characters.get(index), self.fallen.get(&index))
             else {
                 continue;
@@ -1323,12 +1324,12 @@ impl Host {
             let time = self.time;
             let last = actor.read(|playing| playing.last_lying().cloned());
             let Some(last) = last else { continue };
-            if rests {
+            if body.rests {
                 // The same again, so that nothing moves between two pictures.
                 actor.change(|playing| playing.lie(time, last));
                 continue;
             }
-            physics.lay(index, places[0].0.with_y(lowest) + *from);
+            physics.lay(index, places[0].0.with_y(body.lowest) + *from);
             let object = self.transform_of(index, Some(physics));
             let cast = &actor.cast;
             let pose = cast.limbs.pose(&cast.rig, object, &places, &last);

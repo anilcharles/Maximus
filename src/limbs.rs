@@ -550,3 +550,100 @@ fn limb(
         joint: [parent.inverse() * joint, turn.inverse() * joint],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skeleton::Bone;
+    use glam::vec3;
+
+    /// Two legs that hang on hips, each bone at its height, with these names.
+    fn rig(names: [&str; 4], sides: [&str; 2]) -> Rig {
+        let bone = |name: String, parent, position| Bone {
+            name,
+            parent,
+            rest: Place {
+                position,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            },
+        };
+        let mut bones = vec![bone("root".into(), None, Vec3::ZERO)];
+        bones.push(bone("pelvis".into(), Some(0), Vec3::Y));
+        for (side, x) in sides.into_iter().zip([0.1, -0.1]) {
+            let steps = [
+                vec3(x, -0.1, 0.0),
+                vec3(0.0, -0.4, 0.0),
+                vec3(0.0, -0.4, 0.0),
+                vec3(0.0, -0.05, 0.15),
+            ];
+            for (place, (name, step)) in names.iter().zip(steps).enumerate() {
+                let on = if place == 0 { 1 } else { bones.len() - 1 };
+                bones.push(bone(name.replace('*', side), Some(on), step));
+            }
+        }
+        Rig {
+            bones,
+            joints: Vec::new(),
+            base: Mat4::IDENTITY,
+            bends: true,
+        }
+    }
+
+    #[test]
+    fn legs_are_found_however_programs_call_them() {
+        let all = [
+            (["*UpLeg", "*Leg", "*Foot", "*ToeBase"], ["Left", "Right"]),
+            (["thigh_*", "calf_*", "foot_*", "ball_*"], ["l", "r"]),
+            (["thigh.*", "shin.*", "foot.*", "toe.*"], ["L", "R"]),
+            (
+                [
+                    "Bip01 * Thigh",
+                    "Bip01 * Calf",
+                    "Bip01 * Foot",
+                    "Bip01 * Toe0",
+                ],
+                ["L", "R"],
+            ),
+        ];
+        for (names, sides) in all {
+            let legs = Legs::new(&rig(names, sides)).expect(names[0]);
+            assert_eq!(legs.hips, 1);
+            let found = legs.legs.iter().map(|leg| [leg.thigh, leg.shin, leg.foot]);
+            assert_eq!(
+                found.collect::<Vec<_>>(),
+                [[2, 3, 4], [6, 7, 8]],
+                "{names:?}"
+            );
+            assert!(legs.ahead.abs_diff_eq(Vec3::Z, 1e-5));
+        }
+        assert!(Legs::new(&rig(["a*", "b*", "c*", "d*"], ["1", "2"])).is_none());
+    }
+
+    #[test]
+    fn a_foot_goes_where_it_should_and_lies_on_the_slope() {
+        let rig = rig(["*UpLeg", "*Leg", "*Foot", "*Toe"], ["Left", "Right"]);
+        let legs = Legs::new(&rig).unwrap();
+        let tilt = Quat::from_rotation_x(0.3);
+        let footing = Footing {
+            hips: vec3(0.0, -0.1, 0.0),
+            feet: vec![
+                (vec3(0.0, 0.2, 0.0), tilt),
+                (vec3(0.0, -0.1, 0.0), Quat::IDENTITY),
+            ],
+        };
+        let mut pose = rig.rest();
+        legs.apply(&rig, &footing, &mut pose);
+        let places = rig.places(&pose);
+        let at = |bone: usize| places[bone].w_axis.truncate();
+        assert!(at(4).abs_diff_eq(vec3(0.1, 0.3, 0.0), 2e-3), "{}", at(4));
+        assert!(at(8).abs_diff_eq(vec3(-0.1, 0.0, 0.0), 2e-3), "{}", at(8));
+        assert!(turn_of(places[4]).abs_diff_eq(tilt, 1e-4));
+        // The knee goes ahead.
+        assert!(at(3).z > 0.1);
+        // On level ground nothing changes at all.
+        let mut same = rig.rest();
+        legs.apply(&rig, &legs.still(), &mut same);
+        assert!(same == rig.rest());
+    }
+}

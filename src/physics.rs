@@ -112,6 +112,16 @@ pub struct Physics {
     lying: BTreeMap<usize, Ragdoll>,
 }
 
+/// A body that lies or falls.
+pub struct Lies {
+    pub object: usize,
+    /// Where its limbs are.
+    pub places: Vec<(Vec3, Quat)>,
+    pub lowest: f32,
+    /// Nothing of it moves any more.
+    pub rests: bool,
+}
+
 /// Everything but what lies around.
 const STANDING: InteractionGroups = InteractionGroups::new(
     Group::ALL,
@@ -607,7 +617,7 @@ impl Physics {
         let (_, hit) = queries.cast_ray_and_get_normal(&ray, far, true)?;
         let normal = Vec3::from_array(hit.normal.to_array());
         let is_inside = hit.time_of_impact <= 0.0;
-        (!is_inside && normal.is_finite()).then(|| (from.y - hit.time_of_impact, normal))
+        (!is_inside && normal.is_finite()).then_some((from.y - hit.time_of_impact, normal))
     }
 
     /// Nothing holds an object up any more: its limbs fall from where they are now, with the speed that they
@@ -643,12 +653,16 @@ impl Physics {
         self.lying.contains_key(&index)
     }
 
-    /// Everything that lies or falls: where its limbs are, how low that is and if it came to rest.
-    pub fn all_lying(&self) -> Vec<(usize, Vec<(Vec3, Quat)>, f32, bool)> {
+    /// Everything that lies or falls.
+    pub fn all_lying(&self) -> Vec<Lies> {
         let all = self.lying.iter().map(|(&index, body)| {
             let places = body.places(&self.world);
-            let lowest = body.lowest(&places);
-            (index, places, lowest, body.rests(&self.world))
+            Lies {
+                object: index,
+                lowest: body.lowest(&places),
+                rests: body.rests(&self.world),
+                places,
+            }
         });
         all.collect()
     }

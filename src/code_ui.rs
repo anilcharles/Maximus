@@ -214,6 +214,7 @@ const PIECES: [(&str, &[(&str, &str)]); 9] = [
         &[
             ("Play an animation", "me.play(\"Idle\", 0.2);\n"),
             ("Play one once", "me.play_once(\"Wave\", 0.2);\n"),
+            ("Let it collapse", "me.collapse();\n"),
             (
                 "Put something in its hand",
                 "if let Some(sword) = Object::find(\"Sword\") {\n    sword.attach(me, \"RightHand\");\n}\n",
