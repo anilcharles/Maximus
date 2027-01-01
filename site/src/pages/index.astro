@@ -1,15 +1,19 @@
 ---
 import { getImage, Image } from 'astro:assets';
 import Site from '../layouts/Site.astro';
-import editor from '../assets/editor-forest.jpg';
-import code from '../assets/editor-code.jpg';
+import editor from '../assets/editor-mountains.jpg';
+import editorCode from '../assets/editor-code.jpg';
+import code from '../assets/code.jpg';
+import nodes from '../assets/nodes.jpg';
+import engine from '../assets/v8.webp';
 import materials from '../../../assets/material-editor.png';
-import forest from '../../../docs/images/forest.jpg';
 import { url } from '../engine';
-const widths = [640, 960, 1280, 1600, 2400];
 // What a click on a picture opens: all of its pixels.
 const full = async (src) => (await getImage({ src, quality: 90 })).src;
-const sizes = '(max-width: 860px) 100vw, 800px';
+// The widths of a picture from pictures.mjs, for srcset.
+const srcset = (scene, widths = [960, 1920, 3840]) => widths.map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ');
+const LARGE = [960, 1920, 2880, 3840];
+const half = { widths: [480, 760, 1100, 1700], sizes: '(max-width: 860px) 100vw, 680px', quality: 90 };
 const gallery = [
   ['outdoor', 'A forest clearing with tall grass and shadows of the trees across it'],
   ['night', 'A dark street between houses, lit by warm and colored lamps'],
@@ -18,36 +22,43 @@ const gallery = [
 ---
 <Site title="Maximus: a modern Rust game engine, built with AI" description="A modern Rust game engine, built with AI. Build a scene, light it, animate it, write its rules in Rust and play it.">
   <section class="hero wrap">
-    <h1>A modern Rust game engine, built with AI.</h1>
-    <p>Build a 3D world in the editor of Maximus, then press Play. It is at an early stage: you can write a game with several levels in it, but it can't be turned into a program of its own yet, and there is no sound.</p>
-    <p><a class="button" href={url('docs/') + '#build'}>Get Maximus</a></p>
+    <h1>Build a world.<br />Press Play.</h1>
+    <p>A modern Rust game engine, built with AI.</p>
+    <a class="button" href={url('docs/') + '#build'}>Get Maximus</a>
   </section>
-
-  <div class="wrap" id="editor">
-    <a href={await full(editor)}><Image class="shot" src={editor} widths={[640, 960, 1440, 2400]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" alt="The Maximus editor with a misty forest in the viewport, its objects listed on the left and the assets below" /></a>
+  <div class="peak">
+    <img src={url('img/scenes/mountains-high-1920.webp')} srcset={srcset('mountains', LARGE)} sizes="(max-width: 860px) 930px, (max-width: 1600px) 1600px, 100vw" width="3840" height="2160" fetchpriority="high" alt="The snowy summit of Glacier Peak in low sun, with hazy mountains to the horizon, path traced by Maximus" />
   </div>
 
-  <section class="wrap feature flip">
-    <div><h2>Write the game in Rust</h2><p>Give an object a script, and it reacts to keys, to the mouse and to whatever touches it. A player with a camera that follows is ready to use, and so are enemies, villagers, doors, things to collect and more. Each level is a scene, and what you build once can be used in all of them.</p><p><a href={url('docs/') + '#code'}>How to make a game</a></p></div>
-    <a href={await full(code)}><Image src={code} widths={widths} sizes={sizes} alt="A code file open in the editor: the script of a coin that counts how many are left when the player touches it" /></a>
+  <section class="wrap editor" id="editor">
+    <a href={await full(editor)}><Image src={editor} widths={[640, 960, 1440, 2480, 3840]} sizes="(max-width: 1300px) 100vw, 1240px" quality={90} loading="eager" alt="The Maximus editor with the snowy mountains open: the lake and the woods in the list on the left, the summit in the middle and the settings of the terrain on the right" /></a>
+    <p>Drag things into the scene, light it, write its rules and play it, all in one window. It is at an early stage: games can't be exported as programs of their own yet, and there is no sound.</p>
   </section>
 
   <section class="wrap feature">
-    <div><h2>Materials from nodes</h2><p>Connect images, noise and math, and watch the surface change.</p></div>
-    <a href={await full(materials)}><Image src={materials} widths={widths} sizes={sizes} alt="The Material Editor: a ball with bricks and moss, and the nodes it is made of" /></a>
+    <div><h2>Rules in Rust.</h2><p>Give an object a script, and it reacts to keys, to the mouse and to whatever touches it. Enemies, villagers, doors and things to collect are ready to use, and each level is a scene.</p><p><a href={url('docs/') + '#code'}>How to make a game</a></p></div>
+    <a href={await full(editorCode)}><Image src={code} {...half} alt="The script of a coin that counts how many are left when the player touches it" /></a>
   </section>
 
   <section class="wrap feature flip">
-    <div><h2>Light it your way</h2><p>A sun, a physical sky or an HDRI picture, with path tracing when you want it.</p></div>
-    <Image src={forest} widths={widths.slice(0, 4)} sizes={sizes} alt="Morning light in a misty fir forest, path traced by Maximus" />
+    <div><h2>Materials from nodes.</h2><p>Connect images, noise and math, and watch the surface change.</p><p><a href={url('docs/') + '#materials'}>How to make a material</a></p></div>
+    <a href={await full(materials)}><Image src={nodes} {...half} alt="The nodes of a brick material with moss on it" /></a>
   </section>
 
-  <section class="band">
+  <section id="gallery">
+    <div class="view">
+      <a href={url('img/scenes/valley-high-1600.webp')}><img src={url('img/scenes/valley-high-1600.webp')} srcset={srcset('valley', [960, 1600])} sizes="(max-width: 860px) 860px, (max-width: 1280px) 1280px, 100vw" width="1600" height="900" alt="A dry valley with firs and grass in front of mountains, path traced by Maximus" loading="lazy" /></a>
+      <h2>Light as in film.</h2>
+    </div>
+    <div class="wrap gallery">
+      {gallery.map(([scene, alt]) => <a href={url(`img/scenes/${scene}-high-3840.webp`)}><img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={srcset(scene)} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" /></a>)}
+    </div>
+  </section>
+
+  <section class="models">
     <div class="wrap">
-      <h2 id="gallery">Made in Maximus</h2>
-      <div class="gallery">
-        {gallery.map(([scene, alt]) => <a href={url(`img/scenes/${scene}-high-3840.webp`)}><img src={url(`img/scenes/${scene}-high-960.webp`)} srcset={[960, 1920, 3840].map((w) => `${url(`img/scenes/${scene}-high-${w}.webp`)} ${w}w`).join(', ')} sizes="(max-width: 620px) 100vw, 400px" width="1920" height="1080" alt={alt} loading="lazy" /></a>)}
-      </div>
+      <div><h2>Free models, ready to drop in.</h2><p>Turn them around in your browser, then download them as GLB, FBX, OBJ or USDZ.</p><a class="button" href={url('assets/')}>See the assets</a></div>
+      <a href={url('assets/')}><Image src={engine} widths={[480, 760, 1100, 1480, 2000]} sizes="(max-width: 860px) 100vw, 700px" quality={88} alt="A V8 engine with red covers on a stand" /></a>
     </div>
   </section>
 </Site>

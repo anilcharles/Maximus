@@ -149,7 +149,7 @@ Do these by hand:
    - `docs/images/forest.jpg`: run `docs/forest.py`, then `--reference --open target/forest/forest.json`,
      1600 pixels wide
    - `docs/images/valley.jpg`: the same with `docs/valley.py` and `target/valley/valley.json`
-   - the website: [site/pictures.mjs](../../site/pictures.mjs)
+   - the website: [site/pictures.mjs](../../site/pictures.mjs) and [site/CHECKLIST.md](../../site/CHECKLIST.md)
 22. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is

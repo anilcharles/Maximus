@@ -41,8 +41,9 @@ test('links from the repository to the website exist', () => {
 });
 
 test('every scene has its pictures', () => {
-  for (const scene of ['outdoor', 'night', 'stress'])
+  for (const scene of ['mountains', 'outdoor', 'night', 'stress'])
     for (const width of [960, 1920, 3840]) assert.ok(isFile(`${BASE}img/scenes/${scene}-high-${width}.webp`), `${scene} ${width}`);
+  for (const file of ['mountains-high-2880', 'valley-high-960', 'valley-high-1600']) assert.ok(isFile(`${BASE}img/scenes/${file}.webp`), file);
 });
 
 test('the Assets page offers every file of every model, and has what the viewer loads', () => {
