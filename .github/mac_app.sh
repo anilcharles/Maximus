@@ -19,9 +19,9 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/Maximus.icns"
 
-# For path-traced pictures. Maximus also works without them: see get-denoiser.sh and
-# get-cpu-renderer.sh.
-for name in oidn cpu-renderer; do
+# For path-traced pictures and sounds in 3D. Maximus also works without them: see get-denoiser.sh,
+# get-cpu-renderer.sh and get-steam-audio.sh.
+for name in oidn cpu-renderer steam-audio; do
     if [ -d "$assets/../target/$name" ]; then
         rm -rf "$app/Contents/Resources/$name"
         cp -R "$assets/../target/$name" "$app/Contents/Resources/"

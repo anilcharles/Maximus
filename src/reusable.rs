@@ -96,6 +96,7 @@ parts! {
     "body" "Body" body;
     "mass" "Mass" mass;
     "bounce" "Bounce" bounce;
+    "sounds_like" "Sounds Like" sounds_like;
     "power" "Power" power;
     "reach" "Reach" reach;
     "terrain" "Terrain" terrain;

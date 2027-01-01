@@ -75,6 +75,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --locked --release --target "$TARGET"
       - run: ./get-denoiser.sh "$TARGET"
+      - run: ./get-steam-audio.sh "$TARGET"
       - name: What the processor needs to follow light, which Linux has as a package
         if: runner.os != 'Linux'
         run: ./get-cpu-renderer.sh "$TARGET"
@@ -85,7 +86,7 @@ jobs:
           archs=$(lipo -archs "$program")
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
           # Apple silicon Macs refuse to start a program without a signature.
-          codesign --verify --verbose "$program" target/oidn/lib/*.dylib target/cpu-renderer/lib/*.dylib
+          codesign --verify --verbose "$program" target/oidn/lib/*.dylib target/cpu-renderer/lib/*.dylib target/steam-audio/lib/*.dylib
           mkdir "$NAME"
           .github/mac_app.sh "$program" "$TAG" "$NAME"
       - name: Pack and attach to the release
@@ -95,13 +96,13 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               cp "target/$TARGET/release/maximus.exe" "$NAME/"
-              cp -R target/oidn target/cpu-renderer "$NAME/"
+              cp -R target/oidn target/cpu-renderer target/steam-audio "$NAME/"
               7z a "$NAME.zip" "$NAME"
               gh release upload "$TAG" "$NAME.zip" --clobber
               ;;
             Linux)
               cp "target/$TARGET/release/maximus" "$NAME/"
-              cp -R target/oidn "$NAME/"
+              cp -R target/oidn target/steam-audio "$NAME/"
               ;;
           esac
           # Without it, a Mac adds files of its own.

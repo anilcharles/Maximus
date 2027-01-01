@@ -780,7 +780,7 @@ impl Task {
         fs::rename(unpacked.join(top).join(name), &place).map_err(failed)?;
         // A Mac app has its libraries inside. Others only get those that they don't have yet, since
         // the system can't replace ones that are in use.
-        for library in ["oidn", "cpu-renderer"] {
+        for library in ["oidn", "cpu-renderer", "steam-audio"] {
             let (new, own) = (
                 unpacked.join(top).join(library),
                 self.program.folder().join(library),

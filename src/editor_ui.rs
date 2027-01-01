@@ -38,6 +38,7 @@ use crate::{
     settings::{PRESETS, SCALES, Settings},
     sound_editor::SoundAct,
     still_denoiser,
+    surfaces::SoundsLike,
     technique_ui::NOT_TRACED,
     timeline::{Action, key_button},
     update_ui::open_outside,
@@ -1586,7 +1587,9 @@ impl Editor {
         });
         // Both are only seen while the scene plays.
         let moves = stands(object.shape);
-        let is_still = object.body != Body::Moving && object.bounce == 0.0;
+        let is_still = object.body != Body::Moving
+            && object.bounce == 0.0
+            && object.sounds_like.is_automatic();
         // For these, sway means something else, or nothing.
         let is_loose =
             matches!(object.shape, Shape::Decal | Shape::Water) || object.shape.is_particles();
@@ -1658,6 +1661,26 @@ impl Editor {
             }
             if object.body != Body::None {
                 number(ui, "Bounce", &mut object.bounce, 0.0, 0.0..=1.0, false);
+                let like = &mut object.sounds_like;
+                let changed = !like.is_automatic();
+                let reset = property(ui, "Sounds Like", changed, |ui| {
+                    let known = SoundsLike::ALL.iter().find(|(_, known)| known == like);
+                    let name = known.map_or("", |(name, _)| name);
+                    let button = drop_button(ui, name).on_hover_text(
+                        "For sounds with Reflections. Automatic goes by the names of its material and \
+                         the object",
+                    );
+                    Popup::menu(&button).show(|ui| {
+                        for (name, other) in SoundsLike::ALL {
+                            if menu_item(ui, name, "", *like == other, true) {
+                                *like = other;
+                            }
+                        }
+                    });
+                });
+                if reset {
+                    *like = SoundsLike::Automatic;
+                }
             }
         };
         if moves {

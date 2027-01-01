@@ -3,7 +3,12 @@
 use std::{
     collections::HashMap,
     f32::consts::TAU,
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,11 +32,14 @@ use crate::{
     game::Game,
     scene::{Motion, Placed, Scene},
     solid::SharedSolid,
+    sound_walls::{Piece, Solids},
+    surfaces::SoundsLike,
     terrain::SharedTerrain,
 };
 
 /// Steps are always this long, so that a slow computer gets the same result as a fast one.
 pub const STEP: f32 = 1.0 / 60.0;
+static STARTS: AtomicU64 = AtomicU64::new(0);
 /// Half of how thick a plane is, downwards from what is seen.
 const PLANE: f32 = 0.05;
 /// How far the surface that others collide with can be from the one that is seen.
@@ -88,6 +96,9 @@ pub struct Physics {
     time: f32,
     /// How long one step takes, evened out.
     cost: Duration,
+    /// A new one for every start.
+    number: u64,
+    surfaces: HashMap<RigidBodyHandle, SoundsLike>,
 }
 
 impl Physics {
@@ -136,6 +147,7 @@ impl Physics {
             ..object.clone()
         });
         let made: Vec<_> = made.collect();
+        let mut surfaces = HashMap::new();
         let mut bodies = vec![None; document.objects.len()];
         let count = if scripted { bodies.len() } else { 0 };
         for (index, object) in document.objects.iter().chain(&made).enumerate() {
@@ -173,6 +185,7 @@ impl Physics {
                 bodies[index] = Some(handle);
             }
             if let Some(collider) = collider {
+                surfaces.insert(handle, SoundsLike::of(document, object));
                 let collider = match moves {
                     true => collider.mass(object.mass),
                     false => collider,
@@ -223,6 +236,8 @@ impl Physics {
             steps: 0,
             time: 0.0,
             cost: Duration::ZERO,
+            number: STARTS.fetch_add(1, Ordering::Relaxed),
+            surfaces,
         })
     }
 
@@ -580,6 +595,9 @@ impl Physics {
             self.world.insert_collider(collider, Some(handle));
         }
         self.bodies[to] = Some(handle);
+        if let Some(like) = self.surfaces.get(&from) {
+            self.surfaces.insert(handle, *like);
+        }
         self.falling[to] = self.falling[index].is_some().then_some(Falling {
             handle,
             scale: self.scales[index],
@@ -613,6 +631,86 @@ impl Physics {
         let index = (self.world.colliders[collider].user_data as usize).checked_sub(1);
         let normal = Vec3::from_array(hit.normal.to_array());
         Some((index, normal, hit.time_of_impact))
+    }
+
+    /// Changes when something solid comes, goes, gets another shape or starts to move. `without` doesn't count.
+    pub fn looks_of_solids(&self, without: Option<usize>) -> u64 {
+        let mut looks = DefaultHasher::new();
+        (self.number, without).hash(&mut looks);
+        for (handle, collider) in self.world.colliders.iter() {
+            let body = collider.parent().map(|body| &self.world.bodies[body]);
+            let moves = body.is_some_and(|body| !body.is_fixed());
+            let is_there = body.is_none_or(|body| body.is_enabled()) && !collider.is_sensor();
+            let shape = Arc::as_ptr(&collider.shared_shape().0).cast::<u8>();
+            (handle, moves, is_there, shape).hash(&mut looks);
+        }
+        looks.finish()
+    }
+
+    /// Everything solid, for sounds that come back from it. At most so many of them can move.
+    pub fn solids(&self, without: Option<usize>, most: usize) -> Solids {
+        let without = without.and_then(|index| self.handle(index));
+        let mut solids = Solids::default();
+        for (handle, body) in self.world.bodies.iter() {
+            if !body.is_enabled() || Some(handle) == without {
+                continue;
+            }
+            let like = self.surfaces.get(&handle).copied().unwrap_or_default();
+            let colliders = body.colliders().iter();
+            let colliders = colliders.map(|&collider| &self.world.colliders[collider]);
+            let pieces = colliders
+                .filter(|collider| !collider.is_sensor())
+                .map(|collider| Piece {
+                    shape: collider.shared_shape().clone(),
+                    pose: match body.is_fixed() {
+                        true => *collider.position(),
+                        false => collider
+                            .position_wrt_parent()
+                            .copied()
+                            .unwrap_or(Pose::IDENTITY),
+                    },
+                    surface: like.surface(),
+                });
+            if body.is_fixed() {
+                solids.still.extend(pieces);
+            } else if solids.moving.len() < most {
+                let pieces: Vec<_> = pieces.collect();
+                if !pieces.is_empty() {
+                    solids.moving.push((handle, pieces));
+                }
+            }
+        }
+        solids
+    }
+
+    /// Where bodies are now. Those that are gone are far away.
+    pub fn places(&self, bodies: &[RigidBodyHandle]) -> Vec<(Vec3, Quat)> {
+        let place = |handle: &RigidBodyHandle| match self.world.bodies.get(*handle) {
+            Some(body) => place_from(body.position()),
+            None => (Vec3::splat(1e6), Quat::IDENTITY),
+        };
+        bodies.iter().map(place).collect()
+    }
+
+    /// A place on the side of an object that is turned to `to`, for a sound that comes from inside of it.
+    pub fn outside_of(&self, index: usize, place: Vec3, to: Vec3) -> Vec3 {
+        /// How far from its surface, in meters.
+        const GAP: f32 = 0.1;
+        let way = place - to;
+        let (Some(own), Some(way_to)) = (self.handle(index), way.try_normalize()) else {
+            return place;
+        };
+        let ray = Ray::new(
+            Vector::from_array(to.to_array()),
+            Vector::from_array(way_to.to_array()),
+        );
+        let is_own = |_, collider: &Collider| collider.parent() == Some(own);
+        let filter = QueryFilter::default().exclude_sensors().predicate(&is_own);
+        let queries = self.world.query_pipeline_with_filter(filter);
+        match queries.cast_ray(&ray, way.length(), true) {
+            Some((_, far)) => to + way_to * (far - GAP).max(0.0),
+            None => place,
+        }
     }
 
     /// Moves everything that falls to where it is now. Call for every frame, after `advance`.
@@ -1142,5 +1240,50 @@ mod tests {
         assert!(scene.is_same_at(10.02, 12.0) && !scene.is_same_at(0.4, 12.0));
         // A scene in which nothing falls needs no physics.
         assert!(Physics::new(&Document::default(), &library).is_none());
+    }
+
+    #[test]
+    fn sounds_know_what_is_solid_and_what_moves() {
+        let object = |shape, body, position| {
+            let mut new = object(shape, body, position);
+            new.sound = Some(crate::sounds::ObjectSound {
+                sound: Some(1),
+                ..Default::default()
+            });
+            new
+        };
+        let mut document = Document::default();
+        document.objects = vec![
+            object(Shape::Cube, Body::Fixed, Vec3::ZERO),
+            object(Shape::Cube, Body::Fixed, vec3(5.0, 0.0, 0.0)),
+            object(Shape::Cube, Body::Moving, vec3(0.0, 5.0, 0.0)),
+            object(Shape::Cube, Body::None, vec3(0.0, 9.0, 0.0)),
+        ];
+        let mut physics = Physics::new(&document, &Library::new()).unwrap();
+        let count = |physics: &Physics, without, most| {
+            let solids = physics.solids(without, most);
+            (solids.still.len(), solids.moving.len())
+        };
+        assert_eq!(count(&physics, None, 9), (2, 1));
+        assert_eq!(count(&physics, Some(1), 0), (1, 0));
+        let before = physics.looks_of_solids(None);
+        physics.advance(0.1);
+        assert_eq!(physics.looks_of_solids(None), before);
+        // A door that a script opens.
+        physics.put(1, (vec3(5.0, 1.0, 0.0), Quat::IDENTITY));
+        assert_ne!(physics.looks_of_solids(None), before);
+        let solids = physics.solids(None, 9);
+        assert_eq!((solids.still.len(), solids.moving.len()), (1, 2));
+        physics.advance(0.3);
+        let moving: Vec<_> = solids.moving.iter().map(|(handle, _)| *handle).collect();
+        let places = physics.places(&moving);
+        assert!(
+            places
+                .iter()
+                .any(|(place, _)| place.distance(vec3(5.0, 1.0, 0.0)) < 0.01)
+        );
+        // A sound in the middle of the first cube starts on the side that is turned to the camera.
+        let start = physics.outside_of(0, Vec3::ZERO, vec3(0.0, 0.0, 4.0));
+        assert!((start - vec3(0.0, 0.0, 0.6)).length() < 1e-3, "{start}");
     }
 }

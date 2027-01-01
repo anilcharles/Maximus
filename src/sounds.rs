@@ -206,6 +206,9 @@ fn through(points: &[[f32; 2]], at: f32) -> f32 {
     low + (y - low) * (at - before) / (x - before).max(1e-6)
 }
 
+/// How much louder sounds can come back from walls than in reality.
+pub const REFLECTIONS: [f32; 2] = [0.0, 4.0];
+
 /// How a sound that is somewhere gets quieter and duller.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -233,6 +236,12 @@ pub struct Attenuation {
     /// How much higher it gets while it comes closer, and lower while it goes away. 1 is as in the air.
     #[serde(skip_serializing_if = "is_nothing")]
     pub doppler: f32,
+    /// It comes from all around, also from above and behind, for somebody with headphones.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub binaural: bool,
+    /// How loud it comes back from what is solid around it, where 1 is as in reality.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub reflections: f32,
 }
 
 fn is_nothing(number: &f32) -> bool {
@@ -262,6 +271,8 @@ impl Default for Attenuation {
             walls: 0.7,
             echo: 1.0,
             doppler: 0.0,
+            binaural: false,
+            reflections: 0.0,
         }
     }
 }
@@ -291,7 +302,8 @@ impl Attenuation {
             && within(self.air, PART)
             && within(self.walls, PART)
             && within(self.echo, PART)
-            && within(self.doppler, DOPPLER);
+            && within(self.doppler, DOPPLER)
+            && within(self.reflections, REFLECTIONS);
         match is_right {
             true => Ok(()),
             false => Err("has a sound with a number that is too large or too small".into()),
@@ -488,6 +500,7 @@ impl ObjectSound {
         take!(attenuation.size, attenuation.angles, attenuation.points);
         take!(attenuation.directional, attenuation.air, attenuation.walls);
         take!(attenuation.echo, attenuation.doppler, around);
+        take!(attenuation.binaural, attenuation.reflections);
     }
 }
 
@@ -552,6 +565,17 @@ impl Default for Echo {
 }
 
 impl Document {
+    /// If some sound comes back from walls.
+    pub fn has_reflections(&self) -> bool {
+        let shared = self.attenuations.iter().map(|asset| &asset.settings);
+        let own = self
+            .objects
+            .iter()
+            .filter_map(|object| object.sound.as_ref());
+        let own = own.map(|sound| &sound.attenuation);
+        shared.chain(own).any(|own| own.reflections > 0.0)
+    }
+
     pub fn sound(&self, id: u32) -> Option<&Arc<SoundAsset>> {
         self.sounds.iter().find(|sound| sound.id == id)
     }

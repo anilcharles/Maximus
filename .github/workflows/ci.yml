@@ -53,8 +53,9 @@ jobs:
       - run: rustfmt --edition 2024 --check src/script_api.rs src/player_script.rs
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: ./get-denoiser.sh
+      - run: ./get-steam-audio.sh
       - run: cargo test --locked
-        env: { NEEDS_DENOISER: 1 }
+        env: { NEEDS_DENOISER: 1, NEEDS_STEAM_AUDIO: 1 }
 
   vulnerabilities:
     name: Dependency vulnerabilities
@@ -115,6 +116,8 @@ jobs:
         shell: bash
       - run: ./get-cpu-renderer.sh ${{ matrix.target }}
         shell: bash
+      - run: ./get-steam-audio.sh ${{ matrix.target }}
+        shell: bash
       - name: The processor follows light on Windows
         if: runner.os == 'Windows'
         run: cargo test --locked --target ${{ matrix.target }} the_processor_draws -- --ignored --test-threads 1
@@ -123,13 +126,19 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --locked --target ${{ matrix.target }} noise_is_removed
         env: { NEEDS_DENOISER: 1 }
+      - name: Sounds come from all around and back from walls on Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --locked --target ${{ matrix.target }} binaural_sound_comes
+          cargo test --locked --target ${{ matrix.target }} sounds_come_back
+        env: { NEEDS_STEAM_AUDIO: 1 }
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'
         run: |
           program=target/${{ matrix.target }}/debug/maximus
           archs=$(lipo -archs "$program")
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
-          codesign --verify --verbose "$program" target/oidn/lib/*.dylib target/cpu-renderer/lib/*.dylib
+          codesign --verify --verbose "$program" target/oidn/lib/*.dylib target/cpu-renderer/lib/*.dylib target/steam-audio/lib/*.dylib
           .github/mac_app.sh "$program" 0.0.0 "$RUNNER_TEMP"
       # Each system has its own rules about replacing a program. For the Mac's own processor,
       # because it can't start what is built for Apple silicon.
