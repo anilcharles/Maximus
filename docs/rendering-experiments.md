@@ -531,7 +531,7 @@ picture shows, in 12 steps. It works for the sun, and for the two lamps with sha
 In a test with 60 small things on the floor, compared with path tracing, the light was too bright in 333 squares of 4×4 pixels instead of 681.
 
 Until 1 January 2027 it looked up to 1.5 m far and took everything for very thick, which turned grass and leaves nearly black:
-in `outdoor` at 1280×720, FLIP from the path tracer went from 0.205 to 0.160 with less of both. Without contact shadows it
+in `outdoor` at 1280×720, FLIP from the path tracer went from 0.205 to 0.165 with less of both. Without contact shadows it
 is 0.143, because the shadow maps know the shadows of grass better.
 
 It only knows what is in the picture and not how thick things are, so shadows of what is hidden are missing,
