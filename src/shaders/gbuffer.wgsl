@@ -97,6 +97,10 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     var emission = material.emission;
     var glow = vec3f(0.0);
     if material.graph != 0u {
+        // Upscaling averages frames.
+        if any(frame.jitter.xy != vec2f(0.0)) {
+            graph_dice = graph_dice_at(in.clip_position.xy);
+        }
         let made = run_graph(
             material.graph, material.parameters, graph_place(in, surface.normal, front, place));
         surface = graph_surface(surface, made, place);

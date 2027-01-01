@@ -198,6 +198,32 @@ fn graph_image(reading: u32, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) ->
     return found;
 }
 
+// Three random numbers from 0 to 1, if this pixel should show only one of the images that fade into each
+// other, by chance. Several frames then have to be averaged. Below 0 to show all of them.
+var<private> graph_dice: vec3f = vec3f(-1.0);
+
+// Random numbers for `graph_dice` that are spread evenly over neighbouring pixels and over frames.
+fn graph_dice_at(pixel: vec2f) -> vec3f {
+    let even = fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715))));
+    let turn = f32(frame.number % 64u) * vec3f(0.8191725, 0.6710436, 0.5497005);
+    return fract(vec3f(even, even * 7.0 + 0.37, even * 13.0 + 0.71) + turn);
+}
+
+// Only one of three parts, chosen with their weights as the odds. All of them without dice.
+fn graph_pick(weights: vec3f, dice: f32) -> vec3f {
+    if dice < 0.0 {
+        return weights;
+    }
+    if dice < weights.x {
+        return vec3f(1.0, 0.0, 0.0);
+    }
+    // Rounding must not choose a part that isn't there.
+    if dice < weights.x + weights.y || weights.z <= 0.0 {
+        return select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), weights.y > 0.0);
+    }
+    return vec3f(0.0, 0.0, 1.0);
+}
+
 // Reads one side of `graph_world_image`. With `varies`, the surface is divided into hexagons, each of
 // which shows another part of the image, and they fade into each other. After "Practical Real-Time
 // Hex-Tiling" (Mikkelsen, 2022), without turning the image.
@@ -226,6 +252,7 @@ fn graph_side(
     weights /= weights.x + weights.y + weights.z;
     weights = max(weights - 0.04, vec3f(0.0));
     weights /= weights.x + weights.y + weights.z;
+    weights = graph_pick(weights, graph_dice.x);
     var sum = vec4f(0.0);
     for (var i = 0; i < 3; i++) {
         if weights[i] > 0.0 {
@@ -254,7 +281,11 @@ fn graph_growing_image(
     let now = floor(step);
     let wide = size * exp2(2.0 * now);
     // They fade into each other over about half of the way to the next size.
-    let next = smoothstep(0.5, 1.0, step - now);
+    let fade = smoothstep(0.5, 1.0, step - now);
+    let next = graph_pick(vec3f(1.0 - fade, fade, 0.0), graph_dice.z).y;
+    if next >= 1.0 {
+        return graph_world_image(reading, image, position, 4.0 * wide, varies, p);
+    }
     let near = graph_world_image(reading, image, position, wide, varies, p);
     if next <= 0.0 {
         return near;
@@ -280,6 +311,7 @@ fn graph_world_image(
     // Most places need only one side.
     weights = max(weights - 0.03, vec3f(0.0));
     weights /= weights.x + weights.y + weights.z;
+    weights = graph_pick(weights, graph_dice.y);
     let way = select(vec3f(-1.0), vec3f(1.0), p.normal >= vec3f(0.0));
     var sum = vec4f(0.0);
     var bump = vec3f(0.0);
