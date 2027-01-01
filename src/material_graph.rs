@@ -2765,12 +2765,20 @@ impl Graph {
         let gone = |id| format!("There is no node {id}.");
         let source = self.node(from).ok_or_else(|| gone(from))?;
         let target = self.node(to).ok_or_else(|| gone(to))?;
-        let missing = |node: &Node, what, id| format!("{} has no {what} {id:?}.", node.title());
-        if !source.outputs().any(|(known, _)| known.id == output) {
-            return Err(missing(source, "output", output));
+        let missing = |node: &Node, what, id, known: Vec<&str>| {
+            let known = match known.is_empty() {
+                true => "none".into(),
+                false => known.join(", "),
+            };
+            format!("{} has no {what} {id:?}, only: {known}.", node.title())
+        };
+        let known: Vec<_> = source.outputs().map(|(known, _)| known.id).collect();
+        if !known.contains(&output) {
+            return Err(missing(source, "output", output, known));
         }
-        if !target.inputs().any(|(known, _)| known.id == input) {
-            return Err(missing(target, "input", input));
+        let known: Vec<_> = target.inputs().map(|(known, _)| known.id).collect();
+        if !known.contains(&input) {
+            return Err(missing(target, "input", input, known));
         }
         let mut next = self.clone();
         let was_free = !next.disconnect(to, input);

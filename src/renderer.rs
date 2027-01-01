@@ -3521,6 +3521,57 @@ mod tests {
         assert!(edited.edit(other, 0.0).is_err());
     }
 
+    /// Everything in it is warm: wood, plaster and a red rug. Its surfaces were green on a Mac.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_house_has_warm_colors() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let file = std::path::Path::new("assets/templates/architecture.json");
+        let document = Document::open(file).unwrap();
+        let mut library = Library::new();
+        library.load_with_steps(&document, &[]);
+        let size = UVec2::new(640, 400);
+        let scene = library.scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(&gpu, size);
+        let mut wrong = Vec::new();
+        for (name, settings) in [
+            ("plain", "none+sun+sky+lights+culling+shadows"),
+            (
+                "virtual",
+                "none+sun+sky+lights+culling+shadows+virtualtexturing",
+            ),
+            (
+                "bounced",
+                "none+sun+sky+lights+culling+shadows+gi+virtualtexturing",
+            ),
+            (
+                "manylights",
+                "none+sun+sky+lights+culling+shadows+manylights",
+            ),
+        ] {
+            let mut frame = Frame {
+                camera: document.view.as_ref().unwrap().camera(),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            if !World::is_possible(&gpu.device) {
+                frame.settings.switch("gi", false);
+            }
+            renderer.draw_settled(&canvas.view, &frame);
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("house-{name}"));
+            let pixels = picture.pixels();
+            let sum: Vec3 = pixels.iter().map(|at| Vec3::from(at.map(f32::from))).sum();
+            let color = sum / pixels.len() as f32;
+            println!("{name}: {color}");
+            if color.x < color.y || color.y < color.z {
+                wrong.push(name);
+            }
+        }
+        assert_eq!(wrong, Vec::<&str>::new());
+    }
+
     /// Nodes that only say what a plain object can say, too.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
