@@ -1013,8 +1013,23 @@ impl Editor {
     /// Does everything that was asked for, and returns what the window has to do.
     pub fn run_commands(&mut self) -> Vec<Request> {
         let commands = std::mem::take(&mut self.commands);
-        let requests = commands.into_iter().filter_map(|command| self.run(command));
-        requests.collect()
+        let (mut requests, mut errors) = (Vec::new(), Vec::new());
+        for command in commands {
+            // Several files can be dropped on the window at once.
+            let imports = matches!(
+                command,
+                Command::ImportFile(_)
+                    | Command::Material(Act::ImportFile(_))
+                    | Command::Code(CodeAct::ImportFile(_))
+                    | Command::Sound(SoundAct::ImportFile(..))
+            );
+            requests.extend(self.run(command));
+            if imports {
+                errors.extend(self.alert.take());
+            }
+        }
+        self.show_errors(errors);
+        requests
     }
 
     fn run(&mut self, command: Command) -> Option<Request> {

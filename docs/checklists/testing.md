@@ -83,6 +83,7 @@ Do these by hand:
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
 7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
+   Choose several at once, and one among them that is broken: the others are there, one message names the broken one, and one Undo takes them all back.
    Both only put it into Models in Assets, with a picture. Drag it into the scene, double click it, and place it from its menu. Rename it,
    and try to delete it while something uses it: that is refused. Open a scene from an older version: its models and its HDRI are in Assets.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
@@ -190,7 +191,7 @@ Do these by hand:
 23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an
-   animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
+   animation for the same bones and drag it from Assets onto the character: it is in the list. Add several such files at once with Add File. Save and open the scene again.
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.

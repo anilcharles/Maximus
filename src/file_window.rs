@@ -196,15 +196,21 @@ impl Editor {
             self.take_file(purpose.clone(), path);
             errors.extend(self.alert.take());
         }
-        // The same for all of them, such as that no character is selected.
+        self.show_errors(errors);
+    }
+
+    /// Shows several errors in one window. The Console has each of them already.
+    pub fn show_errors(&mut self, mut errors: Vec<String>) {
+        // The same for all files, such as that no character is selected.
         errors.dedup();
         let more = errors.len().saturating_sub(MOST_ERRORS);
         errors.truncate(MOST_ERRORS);
         if more > 0 {
             errors.push(format!("{more} more are in the Console."));
         }
-        // The Console has each of them already.
-        self.alert = (!errors.is_empty()).then(|| errors.join("\n\n"));
+        if !errors.is_empty() {
+            self.alert = Some(errors.join("\n\n"));
+        }
     }
 
     fn take_file(&mut self, purpose: Purpose, path: PathBuf) -> Option<Request> {
@@ -320,6 +326,22 @@ mod tests {
         for file in [one, two] {
             std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
         }
+        // Dropped on the window, each is a command of its own.
+        for name in ["lost.glb", "lost.ogg", "lost.png"] {
+            let path = PathBuf::from(name);
+            editor.commands.push(match name {
+                "lost.ogg" => Command::Sound(SoundAct::ImportFile(path, Vec::new())),
+                "lost.png" => Command::Material(Act::ImportFile(path)),
+                _ => Command::ImportFile(path),
+            });
+        }
+        editor.run_commands();
+        let text = editor.alert.take().unwrap();
+        assert!(
+            ["lost.glb", "lost.ogg", "lost.png"]
+                .iter()
+                .all(|name| text.contains(name))
+        );
         // The reason that all of them share is said once.
         let all = vec!["a.fbx".into(), "b.fbx".into()];
         editor.commands.push(Command::Select(None));
