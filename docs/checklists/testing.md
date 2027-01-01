@@ -200,7 +200,8 @@ Do these by hand:
    Play with a slope and stairs: each foot stands on what is under it, and the knees bend. Switch off Feet on Ground: they don't.
    Give a character a walk that goes somewhere, a script that does nothing and Moves Object: it walks as far as
    its steps go and stops at a wall. Let an enemy with a skeleton die while it holds something: its body falls, holds it still,
-   comes to rest and doesn't tremble. Let it die on stairs and beside a wall. Without Collapses it vanishes. Die as the player:
+   comes to rest and doesn't tremble. Let it die on stairs and beside a wall. Without Collapses it vanishes, and the player starts again at once. Walk slowly up stairs and a slope with
+   Footsteps: it keeps its speed and each step sounds once. Walk into a loose box that stands against a wall: it stops there. Die as the player:
    the body falls, and after 3 seconds the game starts again.
 24. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
    it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.

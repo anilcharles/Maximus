@@ -2626,6 +2626,29 @@ impl Script for Test {{
     }
 
     #[test]
+    fn walkers_stop_at_loose_boxes_that_cannot_move_away() {
+        for (size, speed) in [(0.5, 4.0), (1.0, 4.0), (2.0, 4.0), (3.0, 1.5), (3.0, 0.5)] {
+            let middle = 1.0 + size / 2.0;
+            let crate_ = Object {
+                scale: Vec3::splat(size),
+                ..object("Crate", Body::Moving, vec3(0.0, size / 2.0, middle))
+            };
+            let wall = Object {
+                scale: vec3(9.0, 6.0, 1.0),
+                ..object("Wall", Body::Fixed, vec3(0.0, 3.0, 1.5 + size))
+            };
+            let update = format!("me.walk(vec3(0.0, -2.0, {speed:?}));");
+            let (library, document) = person("crate", "", &update, vec![crate_, wall]);
+            let mut test = Test::with(document, &library);
+            test.play(3.0);
+            assert!(test.at(1).z < 0.85, "{size} {speed}: {}", test.at(1));
+            let moved = test.at(2).distance(vec3(0.0, size / 2.0, middle));
+            // It shifts a little, but isn't thrown aside.
+            assert!(moved < 0.3, "{size} {speed}: {moved}");
+        }
+    }
+
+    #[test]
     fn who_lies_stays_there_and_copies_stand() {
         let update = "
             self.count += 1;

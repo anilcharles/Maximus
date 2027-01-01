@@ -2120,7 +2120,7 @@ impl Object {
     }
 
     /// Lets a character fall as if nothing held it up. Its scripts go on, but it can't walk. `push`
-    /// pushes its body. False for everything that has no body with a skeleton.
+    /// pushes its body. False for everything that has no body with a skeleton, and with Collapses switched off.
     pub fn collapse(self) -> bool {
         unsafe { host::body(self.0, 0) != 0 }
     }

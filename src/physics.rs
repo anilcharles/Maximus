@@ -616,8 +616,23 @@ impl Physics {
             if missing(&moved) > 0.3
                 && let Some(up) = step_up(&fixed, &*shape, &start, level)
             {
-                moved.translation = level.with_y(up);
-                moved.grounded = true;
+                // What is loose counts here, so that nobody goes into it.
+                let options = ShapeCastOptions {
+                    target_distance: GAP / 2.0,
+                    max_time_of_impact: 1.0,
+                    ..ShapeCastOptions::default()
+                };
+                let all = world.query_pipeline_with_filter(QueryFilter {
+                    groups: Some(groups),
+                    ..QueryFilter::default()
+                        .exclude_sensors()
+                        .exclude_rigid_body(handle)
+                });
+                let higher = Pose::from_translation(Vector::new(0.0, up, 0.0)) * start;
+                if all.cast_shape(&higher, level, &*shape, options).is_none() {
+                    moved.translation = level.with_y(up);
+                    moved.grounded = true;
+                }
             }
         }
         let mut queries = world.broad_phase.as_query_pipeline_mut(

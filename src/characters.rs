@@ -41,7 +41,7 @@ pub struct Animator {
     pub carries: bool,
     /// Its feet stand on slopes and steps instead of in them.
     pub stands: bool,
-    /// When it dies, its body falls and stays there.
+    /// Its body falls when it dies or a script says so. Otherwise it never does.
     pub collapses: bool,
     /// Other files with animations for it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
