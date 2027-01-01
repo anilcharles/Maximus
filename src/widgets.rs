@@ -199,6 +199,22 @@ pub fn bar<R>(
     })
 }
 
+/// The frame of a window in front of the others, without room around what is in it.
+pub fn window_frame() -> Frame {
+    Frame::new()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0, EDGE))
+        .corner_radius(5)
+}
+
+/// The button at the right end of the title of such a window. Returns true if it was clicked.
+pub fn close_button(ui: &mut Ui, title: Rect) -> bool {
+    let corner = Rect::from_min_size(title.right_top() - vec2(31.0, -3.0), vec2(27.0, 24.0));
+    inside(ui, corner, |ui| {
+        icon_button(ui, icons::CLOSE, "Close  Esc", Look::Plain, true).clicked()
+    })
+}
+
 /// Shows something in a part of the window that is already taken.
 pub fn inside<R>(ui: &mut Ui, rect: Rect, content: impl FnOnce(&mut Ui) -> R) -> R {
     let builder = UiBuilder::new()
@@ -397,6 +413,7 @@ pub fn tabs_with(
 }
 
 /// A line in a list.
+#[derive(Default)]
 pub struct Row<'a> {
     pub icon: Option<Icon>,
     pub text: &'a str,
@@ -459,7 +476,7 @@ pub struct MenuEntry {
 }
 
 /// Goes through the menus without showing them, to list what is in them or to use one entry.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Listing {
     menu: String,
     found: Vec<MenuEntry>,

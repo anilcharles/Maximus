@@ -962,26 +962,10 @@ impl Document {
         let lighting = Lighting::from_sky(&(scene.sky)(0.0));
         objects.extend(lighting.objects());
         Self {
-            version: VERSION,
-            engine: None,
             name: String::new(),
-            others: Vec::new(),
-            place: 0,
-            view: None,
             world: lighting.world(),
             objects,
-            clips: Vec::new(),
-            materials: Vec::new(),
-            images: Vec::new(),
-            files: Vec::new(),
-            sounds: Vec::new(),
-            attenuations: Vec::new(),
-            mixer: Arc::new(Mixer::starter()),
-            scripts: Vec::new(),
-            rules_off: Vec::new(),
-            reusables: Vec::new(),
-            object_folders: Vec::new(),
-            asset_folders: Vec::new(),
+            ..Self::default()
         }
     }
 

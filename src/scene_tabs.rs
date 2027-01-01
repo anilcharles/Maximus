@@ -593,6 +593,7 @@ mod tests {
     use crate::document::Shape;
     use crate::file_assets::FileAct;
     use crate::model::tests::write_square;
+    use crate::tools::scene_names as names;
     use std::sync::Arc;
 
     fn editor() -> Editor {
@@ -605,13 +606,6 @@ mod tests {
         editor.commands.push(Command::Scene(act));
         editor.run_commands();
         editor.finish_frame(false);
-    }
-
-    fn names(editor: &Editor) -> Vec<&str> {
-        let places = 0..editor.scenes.count();
-        places
-            .filter_map(|place| editor.scene_name(place))
-            .collect()
     }
 
     #[test]

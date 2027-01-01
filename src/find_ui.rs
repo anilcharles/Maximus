@@ -217,7 +217,7 @@ impl Editor {
         let modal = Modal::new(id)
             .area(area)
             .backdrop_color(Color32::from_black_alpha(110))
-            .frame(dialog(PANEL))
+            .frame(window_frame())
             .show(ui.ctx(), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -300,13 +300,6 @@ impl Editor {
             self.finder = Some(finder);
         }
     }
-}
-
-fn dialog(fill: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(5)
 }
 
 fn hit_row(ui: &mut Ui, hit: &Hit, words: &str, chosen: bool) -> egui::Response {

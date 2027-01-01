@@ -2038,8 +2038,7 @@ impl Editor {
                         text: name,
                         right: &sizes[index].to_string(),
                         selected: self.folder == index,
-                        dim: false,
-                        indent: 0.0,
+                        ..Row::default()
                     };
                     let response = row.show(ui, 22.0, 10.0);
                     if response.clicked() {
