@@ -1071,7 +1071,7 @@ impl Editor {
             command,
             Command::Quit | Command::InstallUpdate | Command::GoBack
         );
-        if ends && self.agents.are_busy() {
+        if ends && !std::mem::take(&mut self.agents.may_end) && self.agents.are_busy() {
             self.agents.leaving = Some(command);
             return None;
         }

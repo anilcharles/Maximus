@@ -133,7 +133,7 @@ Do these by hand:
     connected to Maximus once you are signed in. Ask it to add an object, and undo that. Its tab shows when it works, waits for an
     answer and is done, also on the button while the panel is closed. Type W, E and R in it: no tool of the editor
     changes. Select an object and click its name below. Open a Terminal, copy and paste with the keys of a terminal, scroll, and
-    close both with their x and by closing the window, which asks first while an agent works: nothing of them still runs.
+    close both with their x and by closing the window, which asks first while one works: nothing of them still runs. Cancel the question about unsaved changes after that: they go on.
     Agents also work while Connect AI Tools is off, and in a second Maximus.
 17. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two

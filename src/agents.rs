@@ -256,6 +256,8 @@ pub struct Agents {
     pub closing: Option<u32>,
     /// What would end all of them, such as to quit.
     pub leaving: Option<Command>,
+    /// The person has agreed to that. They only end with Maximus, because it can still be cancelled.
+    pub may_end: bool,
     /// The terminal should get the keyboard.
     pub wants_focus: bool,
     last: u32,
@@ -276,6 +278,7 @@ impl Agents {
             shown: None,
             closing: None,
             leaving: None,
+            may_end: false,
             wants_focus: false,
             last: 0,
             found: None,
@@ -302,7 +305,7 @@ impl Agents {
         self.news.swap(false, Ordering::AcqRel)
     }
 
-    /// Whether the editor has to be reachable for AI tools.
+    /// Whether the server of the agents is needed.
     pub fn need_server(&self) -> bool {
         self.list.iter().any(|agent| agent.kind != Kind::Shell)
     }
@@ -319,12 +322,6 @@ impl Agents {
     /// One of them works, or waits for an answer.
     pub fn are_busy(&self) -> bool {
         self.list.iter().any(Agent::is_busy)
-    }
-
-    /// Ends all of them.
-    pub fn end_all(&mut self) {
-        self.list.clear();
-        (self.shown, self.closing) = (None, None);
     }
 
     /// `None` while it isn't known.
@@ -617,6 +614,28 @@ mod tests {
         agents.close(1);
         assert_eq!(agents.shown, None);
         assert!(!agents.need_server());
+    }
+
+    /// Quitting asks first, and ends nothing while the question about unsaved changes can be cancelled.
+    #[cfg(unix)]
+    #[test]
+    fn quitting_asks_while_one_works() {
+        let mut editor = crate::editor::Editor::new(None, None);
+        let wait = "while true; do echo; sleep 0.1; done";
+        editor.agents.start(Kind::Shell, None, Some(wait.into()));
+        let start = Instant::now();
+        while !editor.agents.are_busy() {
+            editor.agents.go_on();
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        editor.commands.push(Command::Quit);
+        assert!(editor.run_commands().is_empty());
+        assert_eq!(editor.agents.leaving.take(), Some(Command::Quit));
+        editor.agents.may_end = true;
+        editor.commands.push(Command::Quit);
+        assert_eq!(editor.run_commands().len(), 1);
+        assert_eq!(editor.agents.list.len(), 1);
     }
 
     #[cfg(unix)]

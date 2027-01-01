@@ -222,7 +222,7 @@ struct App {
     last_frame: Instant,
     /// Until when nothing has to be drawn, unless something happens.
     sleeps_until: Option<Instant>,
-    /// Takes the calls of AI tools, while they may connect.
+    /// Takes the calls of AI tools outside of the editor, while they may connect.
     server: Option<mcp::Server>,
     /// What the last server was started for, whether that worked or not.
     server_for: Option<(u16, u32)>,

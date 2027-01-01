@@ -434,7 +434,7 @@ impl Editor {
         let closing = self.agents.closing;
         let agent = closing.and_then(|id| self.agents.list.iter().find(|agent| agent.id == id));
         let question = match (agent, &self.agents.leaving) {
-            (_, Some(_)) => "End the agents that are still at work?".into(),
+            (_, Some(_)) => "End what is still at work in the Agents panel?".into(),
             (Some(agent), None) => format!("End {}?", agent.name),
             (None, None) => {
                 self.agents.closing = None;
@@ -461,7 +461,7 @@ impl Editor {
         let (end, cancel) = modal.inner;
         if end {
             if let Some(command) = self.agents.leaving.take() {
-                self.agents.end_all();
+                self.agents.may_end = true;
                 self.commands.push(command);
             } else if let Some(id) = closing {
                 self.agents.end(id);
