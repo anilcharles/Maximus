@@ -1,10 +1,10 @@
-//! What all scenes of a project have together: code files, sounds, attenuations, reusable objects with the models they are made
-//! of, and the materials and images that those need or that were chosen for it.
+//! What all scenes of a project have together: code files, sounds, attenuations, the Mixer, reusable objects with the
+//! models they are made of, and the materials and images that those need or that were chosen for it.
 //!
 //! Every scene has its own copy of these lists, so that undo and everything else can go on working with
 //! one scene. The open scene is right, and `Document::take_shared` brings another one up to date: when it
 //! is opened, and when the project is saved. In files, only the first scene has the code, the
-//! sounds, the attenuations and the reusable objects.
+//! sounds, the attenuations, the Mixer and the reusable objects.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -92,6 +92,7 @@ impl Document {
         self.scripts.clone_from(&from.scripts);
         self.sounds.clone_from(&from.sounds);
         self.attenuations.clone_from(&from.attenuations);
+        self.mixer.clone_from(&from.mixer);
         let is_known = |id: u32| from.scripts.iter().any(|script| script.id == id);
         self.rules_off.retain(|id| is_known(*id));
         self.take_images(from, &theirs, &mine);
@@ -105,6 +106,7 @@ impl Document {
             if let Some(own) = &mut object.sound {
                 own.sound = own.sound.filter(|id| from.sound(*id).is_some());
                 own.shared = own.shared.filter(|id| from.attenuation(*id).is_some());
+                own.group = own.group.filter(|id| from.mixer.group(*id).is_some());
             }
         }
         self.take_folders();
@@ -117,7 +119,8 @@ impl Document {
         let same_lists = is_same(&self.scripts, &other.scripts)
             && is_same(&self.reusables, &other.reusables)
             && is_same(&self.sounds, &other.sounds)
-            && is_same(&self.attenuations, &other.attenuations);
+            && is_same(&self.attenuations, &other.attenuations)
+            && self.mixer == other.mixer;
         same_lists
             && (shared.materials.iter()).all(|id| self.material(*id) == other.material(*id))
             && (shared.images.iter()).all(|id| self.image(*id) == other.image(*id))
@@ -350,6 +353,7 @@ impl Document {
             other.reusables.clone_from(&self.reusables);
             other.sounds.clone_from(&self.sounds);
             other.attenuations.clone_from(&self.attenuations);
+            other.mixer.clone_from(&self.mixer);
         }
     }
 
@@ -361,6 +365,7 @@ impl Document {
             other.reusables.clear();
             other.sounds.clear();
             other.attenuations.clear();
+            other.mixer = Default::default();
         }
         let reusables = self.reusables.clone();
         self.shorten(&reusables);
@@ -749,6 +754,8 @@ mod tests {
             repeats: false,
             streams: false,
             plays_in_pause: false,
+            group: None,
+            priority: crate::mixer::USUAL_PRIORITY,
             attenuation: Some(3),
             folder: None,
         }));

@@ -188,3 +188,10 @@ Do these by hand:
    headphones off the computer while it plays: the game goes on, and the sound comes from the speakers. Start Maximus without a
    sound device: it goes on, the Console says why it is silent, and Play tries again.
    Save, move the folder with the sounds, and open it again.
+   Open the Mixer below the viewport while several sounds play. Drag the volume of a group, mute one and try Solo: what is heard
+   changes at once and without a click, and the meters follow. Add a group inside another, rename it, drag it into another one and
+   delete it. Let Music make way for Voices, and try each effect. Set At Once to 1: Heard Now says which sounds have no room. Walk
+   away from a sound that repeats and come back: it goes on where it would be. Stop: the mix is still there, and Undo takes it back.
+   While it plays, press F2 and Delete on a chosen group. Pause, and move a group into another: nothing is heard until it goes on.
+   Open a project from before the Mixer: it has only the Master and sounds as before.
+   Close and open the project. Make the panel taller until the strips show their effects.

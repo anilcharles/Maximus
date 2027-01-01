@@ -145,6 +145,10 @@ const PIECES: [(&str, &[(&str, &str)]); 8] = [
                 "Make its sound higher, as of an engine",
                 "me.own_sound().pitch(1.5);\n",
             ),
+            (
+                "Make a group of the Mixer quieter",
+                "group(\"Music\").fade(0.3, 1.0);\n",
+            ),
         ],
     ),
     (
@@ -435,7 +439,7 @@ impl Editor {
                 let (icon, text, hint, command) = match self.play {
                     Play::Stopped => (icons::PLAY, "Play  F5", "Starts the game", Command::Play),
                     _ => {
-                        let hint = "Stops the game and puts everything back";
+                        let hint = "Stops the game and puts everything back but the mix";
                         (icons::STOP, "Stop  Esc", hint, Command::Stop)
                     }
                 };

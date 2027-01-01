@@ -1,6 +1,6 @@
 //! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
 //! viewport in the middle, the inspector on the right, and assets, messages
-//! and animation below.
+//! animation and the Mixer below.
 
 use egui::{
     Align, Align2, CentralPanel, Color32, Event, Frame, Id, Layout, Margin, MouseWheelUnit, Panel,
@@ -70,10 +70,11 @@ const TOOLS: [(Icon, &str, Tool); 4] = [
     (icons::SCALE, "Scale  R", Tool::Scale),
 ];
 
-const BELOW: [(&str, Below); 3] = [
+const BELOW: [(&str, Below); 4] = [
     ("Assets", Below::Assets),
     ("Console", Below::Console),
     ("Animation", Below::Animation),
+    ("Mixer", Below::Mixer),
 ];
 
 pub fn shape_icon(shape: Shape) -> Icon {
@@ -267,6 +268,7 @@ impl Editor {
                 None => self.selected_object().is_some() || self.materials.asset.is_some(),
             };
         let playing = self.play != Play::Stopped;
+        let changeable = selected || self.group_in_play().is_some();
         let key = |key: &str| format!("{COMMAND}{key}");
         let shift_key = |key: &str| format!("{SHIFT}{COMMAND}{key}");
         menu(ui, "File", |ui| {
@@ -300,9 +302,9 @@ impl Editor {
             self.item(ui, "Undo", &key("Z"), undo, Command::Undo);
             self.item(ui, "Redo", &shift_key("Z"), redo, Command::Redo);
             menu_line(ui);
-            self.item(ui, "Rename", "F2", selected, Command::Rename);
+            self.item(ui, "Rename", "F2", changeable, Command::Rename);
             self.item(ui, "Duplicate", &key("D"), selected, Command::Duplicate);
-            self.item(ui, "Delete", "Delete", selected, Command::Delete);
+            self.item(ui, "Delete", "Delete", changeable, Command::Delete);
             let some = editable && !self.document.objects.is_empty();
             let object = editable && !self.selected.is_empty() && self.is_scene_seen();
             self.item(ui, "Hide or Show", "H", object, Command::HideSelected);
@@ -1207,6 +1209,8 @@ impl Editor {
 
     fn inspector(&mut self, ui: &mut Ui, editable: bool, search: &mut String) {
         if let (Some(asset), true) = (self.materials.asset, self.selected.is_empty()) {
+            // A mix is made while the scene plays.
+            let editable = editable || matches!(asset, Asset::Group(_));
             return scrolled(ui, "asset", |ui| {
                 ui.add_enabled_ui(editable, |ui| self.asset_inspector(ui, asset));
             });
@@ -1912,6 +1916,7 @@ impl Editor {
             Below::Assets => self.assets(ui),
             Below::Console => self.console(ui),
             Below::Animation => self.animation_tab(ui),
+            Below::Mixer => self.mixer_tab(ui),
         }
     }
 
@@ -2269,7 +2274,7 @@ impl Editor {
                     let cost = physics.cost().as_secs_f32() * 1000.0;
                     format!(", physics {cost:.2} ms a step")
                 });
-                format!("{state} {time:.1} s{physics}. Stop puts everything back.")
+                format!("{state} {time:.1} s{physics}. Stop puts everything back but the mix.")
             }
             Play::Stopped if self.is_recording() => {
                 let time = self.shown_time();

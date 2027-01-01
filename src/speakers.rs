@@ -8,6 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Display,
     path::{Path, PathBuf},
+    sync::Arc,
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
 };
@@ -29,6 +30,8 @@ use kira::{
 };
 
 use crate::{
+    bus::{Board, Bus, Ear, Meter, Number},
+    mixer::{MASTER, MOST_GROUPS, Mixer, decibels as in_decibels},
     sound_files::SoundFile,
     sounds::{CLEAR, Echo, SOUND_FILES, is_sound},
 };
@@ -60,6 +63,10 @@ pub struct Heard<'a> {
     /// It is read while it plays.
     pub streams: bool,
     pub repeats: bool,
+    /// The group of the Mixer that it is in.
+    pub group: u32,
+    /// Where it starts, in seconds.
+    pub from: f32,
     /// 1 is as loud as the file.
     pub volume: f32,
     /// 2 is twice as fast.
@@ -147,16 +154,37 @@ struct Open<B: Backend> {
     /// All sounds of the place give a part of themselves to this.
     echo: SendTrackHandle,
     room: ReverbHandle,
+    /// What the groups should do. The one with everything has the first slot.
+    board: Arc<Board>,
+    /// The other groups, each after the one that it is in.
+    buses: Vec<BusTrack>,
+    /// How many were made.
+    made: u64,
+}
+
+/// A group of the Mixer, which its sounds go through.
+struct BusTrack {
+    id: u32,
+    inside: u32,
+    /// A new one for every track. Those that play in an old one move.
+    number: u64,
+    /// The number of the track that it is in, or 0.
+    parent: u64,
+    slot: usize,
+    echo: f32,
+    track: TrackHandle,
 }
 
 impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
-    fn new() -> Result<Self, String> {
+    fn new(board: Arc<Board>) -> Result<Self, String> {
         let settings = AudioManagerSettings {
             capacities: Capacities {
-                sub_track_capacity: MOST,
+                sub_track_capacity: MOST + MOST_GROUPS,
                 ..Capacities::default()
             },
-            main_track_builder: MainTrackBuilder::new().sound_capacity(MOST),
+            main_track_builder: MainTrackBuilder::new()
+                .sound_capacity(1)
+                .with_effect(Bus::new(board.clone(), 0)),
             ..AudioManagerSettings::default()
         };
         let mut manager =
@@ -168,7 +196,101 @@ impl<B: Backend<Settings: Default, Error: Display>> Open<B> {
             manager,
             echo: echo.map_err(|error| error.to_string())?,
             room,
+            board,
+            buses: Vec::new(),
+            made: 0,
         })
+    }
+
+    fn bus(&self, id: u32) -> Option<&BusTrack> {
+        self.buses.iter().find(|bus| bus.id == id)
+    }
+
+    /// Makes the groups what the Mixer says. `more` is what scripts do to their volume.
+    fn follow(&mut self, mixer: &Mixer, more: &HashMap<u32, f32>) {
+        let mut old = std::mem::take(&mut self.buses);
+        // Those that are gone free their slots first.
+        old.retain(|bus| mixer.group(bus.id).is_some());
+        for (group, _) in mixer.order() {
+            if group.id == MASTER {
+                continue;
+            }
+            let parent = self.bus(group.inside).map_or(0, |bus| bus.number);
+            let known = old.iter().position(|bus| bus.id == group.id);
+            let known = known.map(|place| old.swap_remove(place));
+            let slot = known.as_ref().map(|bus| bus.slot);
+            if let Some(bus) =
+                known.filter(|bus| bus.inside == group.inside && bus.parent == parent)
+            {
+                self.buses.push(bus);
+                continue;
+            }
+            let is_free =
+                |slot: &usize| !old.iter().chain(&self.buses).any(|bus| bus.slot == *slot);
+            let Some(slot) = slot.or_else(|| (1..MOST_GROUPS).find(is_free)) else {
+                continue;
+            };
+            self.board.clear(slot);
+            let track = TrackBuilder::new()
+                .sound_capacity(1)
+                .sub_track_capacity(MOST + MOST_GROUPS)
+                .persist_until_sounds_finish(true)
+                .with_effect(Bus::new(self.board.clone(), slot))
+                .with_send(&self.echo, Decibels::SILENCE);
+            let inside = self.buses.iter_mut().find(|bus| bus.id == group.inside);
+            let track = match inside {
+                Some(bus) => bus.track.add_sub_track(track),
+                None => self.manager.add_sub_track(track),
+            };
+            let Ok(track) = track else { continue };
+            self.made += 1;
+            self.buses.push(BusTrack {
+                id: group.id,
+                inside: group.inside,
+                number: self.made,
+                parent,
+                slot,
+                echo: 0.0,
+                track,
+            });
+        }
+        let slot_of = |buses: &[BusTrack], id: u32| match id {
+            MASTER => Some(0),
+            id => buses.iter().find(|bus| bus.id == id).map(|bus| bus.slot),
+        };
+        for group in &mixer.groups {
+            let Some(slot) = slot_of(&self.buses, group.id) else {
+                continue;
+            };
+            let way = group.make_way.group.and_then(|id| slot_of(&self.buses, id));
+            let more = more.get(&group.id).copied().unwrap_or(1.0);
+            self.board.tell(slot, group, more, way);
+        }
+        for index in 0..self.buses.len() {
+            // It leaves the group here, so the ones around it change it only this way.
+            let around = self.gain(self.buses[index].inside);
+            let bus = &mut self.buses[index];
+            let echo = mixer.group(bus.id).map(|group| group.effects.echo);
+            let echo = echo.filter(|echo| echo.on);
+            let echo = echo.map_or(0.0, |echo| echo.at * around);
+            if has_changed(echo, bus.echo) {
+                bus.echo = echo;
+                // It is one of its sends.
+                let _ = bus.track.set_send(&self.echo, decibels(echo), SMOOTH);
+            }
+        }
+    }
+
+    /// How much all groups around a sound leave of it, without their filters. The one with everything
+    /// isn't counted, because the echo goes through it too.
+    fn gain(&self, group: u32) -> f32 {
+        let mut all = 1.0;
+        let mut next = self.bus(group);
+        while let Some(bus) = next {
+            all *= self.board.gain(bus.slot);
+            next = self.bus(bus.inside);
+        }
+        all
     }
 }
 
@@ -192,16 +314,26 @@ macro_rules! each {
     };
 }
 
-/// What a sound goes through if it is somewhere.
+/// What the groups leave of a sound changes a little all the time, which nobody hears in the echo.
+fn has_changed(now: f32, heard: f32) -> bool {
+    (now - heard).abs() > 0.02 * heard
+}
+
+/// What a sound goes through.
 struct Way {
     /// Lets go of it when the sound is over.
     track: TrackHandle,
-    filter: FilterHandle,
+    /// If it is somewhere.
+    filter: Option<FilterHandle>,
+    /// How loud it is before its group.
+    loud: Arc<Number>,
 }
 
 struct Playing {
     handle: Handle,
-    way: Option<Way>,
+    way: Way,
+    /// The number of the group that it goes to, or 0.
+    bus: u64,
     /// As it was told last.
     now: Now,
 }
@@ -232,6 +364,10 @@ pub struct Speakers<B: Backend = DefaultBackend> {
     used: HashMap<PathBuf, Instant>,
     voices: HashMap<u64, Voice>,
     echo: Echo,
+    board: Arc<Board>,
+    mixer: Arc<Mixer>,
+    /// What scripts do to the volume of groups.
+    more: HashMap<u32, f32>,
     said: HashSet<String>,
     problems: Vec<String>,
 }
@@ -244,6 +380,9 @@ impl<B: Backend> Default for Speakers<B> {
             used: HashMap::new(),
             voices: HashMap::new(),
             echo: Echo::NONE,
+            board: Arc::default(),
+            mixer: Arc::default(),
+            more: HashMap::new(),
             said: HashSet::new(),
             problems: Vec::new(),
         }
@@ -251,12 +390,14 @@ impl<B: Backend> Default for Speakers<B> {
 }
 
 impl Heard<'_> {
-    fn now(&self) -> Now {
-        let place = self.place.unwrap_or(Placed {
+    /// `left` is what the groups leave of it. The echo is beside them, so it gets quieter here.
+    fn now(&self, left: f32) -> Now {
+        let mut place = self.place.unwrap_or(Placed {
             side: 0.0,
             clear_to: CLEAR,
             echo: 0.0,
         });
+        place.echo *= left;
         // `Panning` makes the nearer side louder than the file, which would distort. This way the
         // other side is quieter instead.
         let most = (1.0 + place.side.abs()).sqrt();
@@ -298,15 +439,29 @@ where
             }
             stays
         });
+        if let Device::Open(device) = &mut self.device {
+            device.follow(&self.mixer, &self.more);
+        }
         for sound in sounds {
+            let (left, bus) = self.left(sound.group);
+            let echo = match &self.device {
+                Device::Open(device) => Some(&device.echo),
+                _ => None,
+            };
             match self.voices.get_mut(&sound.number) {
                 Some(Voice::Over) => {}
                 Some(Voice::Playing(playing)) => {
-                    if let Some(problem) = playing.change(sound.now()) {
+                    if let Some(problem) = playing.change(sound.now(left), echo) {
                         self.voices.insert(sound.number, Voice::Over);
                         self.say(problem);
                     } else if playing.has_ended() {
                         self.voices.insert(sound.number, Voice::Over);
+                    } else if playing.bus != bus && !sound.paused {
+                        // A sound can't go to another group, so it starts there where it is.
+                        let from = each!(&playing.handle, sound => sound.position()) as f32;
+                        each!(&mut playing.handle, sound => sound.stop(SMOOTH));
+                        self.voices.remove(&sound.number);
+                        self.start(&Heard { from, ..*sound });
                     }
                 }
                 // What starts during a pause would be heard for a moment.
@@ -316,6 +471,49 @@ where
         }
         self.set_echo(echo);
         std::mem::take(&mut self.problems)
+    }
+
+    /// What the groups should do from the next frame on.
+    pub fn mix(&mut self, mixer: &Arc<Mixer>, more: HashMap<u32, f32>) {
+        self.mixer.clone_from(mixer);
+        self.more = more;
+        // The meters fall also when nothing plays.
+        if let (true, Device::Open(device)) = (self.voices.is_empty(), &mut self.device) {
+            device.follow(&self.mixer, &self.more);
+        }
+    }
+
+    /// How loud a group is.
+    pub fn meter(&self, group: u32) -> Meter {
+        let Device::Open(device) = &self.device else {
+            return Meter::SILENT;
+        };
+        let slot = match group {
+            MASTER => Some(0),
+            id => device.bus(id).map(|bus| bus.slot),
+        };
+        slot.map_or(Meter::SILENT, |slot| self.board.meter(slot))
+    }
+
+    /// How loud a sound is after its groups, in decibels.
+    pub fn loud(&self, number: u64, group: u32) -> Option<f32> {
+        match self.voices.get(&number)? {
+            Voice::Playing(playing) => Some(in_decibels(
+                playing.way.loud.get() * self.left(group).0 * self.board.gain(0),
+            )),
+            _ => None,
+        }
+    }
+
+    /// What the groups around a sound leave of it, and the number of the track for its group.
+    fn left(&self, group: u32) -> (f32, u64) {
+        match &self.device {
+            Device::Open(device) => {
+                let bus = device.bus(group).map_or(0, |bus| bus.number);
+                (device.gain(group), bus)
+            }
+            _ => (1.0, 0),
+        }
     }
 
     /// True once a sound came to its end, or can't be played.
@@ -405,52 +603,73 @@ where
         let Device::Open(device) = &mut self.device else {
             return;
         };
-        let now = sound.now();
+        let length = match &ready {
+            Ready::Whole(data) => data.duration(),
+            Ready::Streamed(data) => data.duration(),
+        };
+        let length = length.as_secs_f64();
+        let mut from = f64::from(sound.from);
+        if sound.repeats && length > 0.0 {
+            from %= length;
+        } else if from >= length {
+            self.voices.insert(sound.number, Voice::Over);
+            return;
+        }
+        // It is new to its group, which may be new too.
+        device.follow(&self.mixer, &self.more);
+        let now = sound.now(device.gain(sound.group));
         macro_rules! set {
             ($data:expr) => {
                 $data
+                    .start_position(from)
                     .volume(decibels(now.volume))
                     .panning(Panning(now.place.side))
                     .playback_rate(PlaybackRate(now.pitch.into()))
                     .loop_region(now.repeats.then_some(Region::from(..)))
             };
         }
-        let mut way = None;
-        let mut full = false;
-        if sound.place.is_some() {
-            let mut track = TrackBuilder::new()
-                .sound_capacity(1)
-                .sub_track_capacity(1)
-                .persist_until_sounds_finish(true)
-                .with_send(&device.echo, decibels(now.place.echo));
-            let filter =
-                track.add_effect(FilterBuilder::new().cutoff(f64::from(now.place.clear_to)));
-            match device.manager.add_sub_track(track) {
-                Ok(track) => way = Some(Way { track, filter }),
-                Err(_) => full = true,
-            }
-        }
-        macro_rules! play {
-            ($data:expr) => {
-                match &mut way {
-                    Some(way) => way.track.play($data).ok(),
-                    None => device.manager.play($data).ok(),
-                }
+        let mut track = TrackBuilder::new()
+            .sound_capacity(1)
+            .sub_track_capacity(1)
+            .persist_until_sounds_finish(true)
+            .with_send(&device.echo, decibels(now.place.echo));
+        let filter = sound
+            .place
+            .map(|_| track.add_effect(FilterBuilder::new().cutoff(f64::from(now.place.clear_to))));
+        let loud = Arc::new(Number::default());
+        track.add_effect(Ear {
+            loud: loud.clone(),
+            known: 0.0,
+        });
+        let bus = device.buses.iter_mut().find(|bus| bus.id == sound.group);
+        let (number, track) = match bus {
+            Some(bus) => (bus.number, bus.track.add_sub_track(track)),
+            None => (0, device.manager.add_sub_track(track)),
+        };
+        let playing = track.ok().and_then(|mut track| {
+            let handle = match ready {
+                Ready::Whole(data) => Handle::Whole(track.play(set!(data)).ok()?),
+                Ready::Streamed(data) => Handle::Streamed(track.play(set!(data)).ok()?),
             };
-        }
-        let handle = match ready {
-            _ if full => None,
-            Ready::Whole(data) => play!(set!(data)).map(Handle::Whole),
-            Ready::Streamed(data) => play!(set!(data)).map(Handle::Streamed),
-        };
-        let voice = match handle {
-            Some(handle) => Voice::Playing(Playing { handle, way, now }.into()),
-            None => {
-                self.have_no_room(sound);
-                return;
+            let way = Way {
+                track,
+                filter,
+                loud,
+            };
+            Some(Playing {
+                handle,
+                way,
+                bus: number,
+                now,
+            })
+        });
+        match playing {
+            Some(playing) => {
+                let voice = Voice::Playing(playing.into());
+                self.voices.insert(sound.number, voice);
             }
-        };
-        self.voices.insert(sound.number, voice);
+            None => self.have_no_room(sound),
+        }
     }
 
     fn have_no_room(&mut self, sound: &Heard) {
@@ -471,7 +690,10 @@ where
 
     fn open(&mut self) {
         self.device = match std::mem::replace(&mut self.device, Device::Missing) {
-            Device::Closed => Device::Opening(std::thread::spawn(Open::new)),
+            Device::Closed => {
+                let board = self.board.clone();
+                Device::Opening(std::thread::spawn(|| Open::new(board)))
+            }
             Device::Opening(thread) if thread.is_finished() => {
                 match thread.join().unwrap_or(Err("it stopped working".into())) {
                     Ok(device) => Device::Open(device.into()),
@@ -532,7 +754,17 @@ impl Playing {
     }
 
     /// Returns what went wrong since the last time.
-    fn change(&mut self, now: Now) -> Option<String> {
+    fn change(&mut self, mut now: Now, echo: Option<&SendTrackHandle>) -> Option<String> {
+        // What the groups leave of it changes a little all the time.
+        let heard = self.now.place.echo;
+        if !has_changed(now.place.echo, heard) {
+            now.place.echo = heard;
+        }
+        if let Some(echo) = echo.filter(|_| now.place.echo != heard) {
+            // It is one of its sends.
+            let to = decibels(now.place.echo);
+            let _ = self.way.track.set_send(echo, to, SMOOTH);
+        }
         let before = std::mem::replace(&mut self.now, now);
         each!(&mut self.handle, sound => {
             if now.volume != before.volume {
@@ -553,10 +785,10 @@ impl Playing {
                 _ => {}
             }
         });
-        if let Some(way) = &mut self.way
+        if let Some(filter) = &mut self.way.filter
             && now.place.clear_to != before.place.clear_to
         {
-            way.filter.set_cutoff(f64::from(now.place.clear_to), SMOOTH);
+            filter.set_cutoff(f64::from(now.place.clear_to), SMOOTH);
         }
         match &mut self.handle {
             Handle::Streamed(sound) => sound.pop_error().map(|error| error.to_string()),
@@ -636,6 +868,8 @@ pub mod tests {
             file,
             streams: false,
             repeats: true,
+            group: MASTER,
+            from: 0.0,
             volume: 1.0,
             pitch: 1.0,
             paused: false,
@@ -817,6 +1051,155 @@ pub mod tests {
         sound.number = 2;
         speakers.settle(&[sound], Echo::NONE);
         assert!(speakers.listen()[0] > 0.4);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn groups_change_what_is_in_them() {
+        let file = write_tone("group.wav", 1.0);
+        let mut mixer = Mixer::starter();
+        let steps = mixer.add("Steps", 4).unwrap();
+        let mut speakers = Speakers::<Recorder>::default();
+        let sound = Heard {
+            group: steps,
+            place: None,
+            ..at(&file, 0.0)
+        };
+        speakers.mix(&mixer.clone().into(), HashMap::new());
+        speakers.settle(&[sound], Echo::NONE);
+        let half = |value: f32, wanted: f32| {
+            assert!((value - wanted).abs() < 0.02, "{value} {wanted}");
+        };
+        half(speakers.listen()[0], 0.5);
+        half(crate::mixer::gain(speakers.meter(steps).left), 0.5);
+        // It counts for what is in the groups inside, and with what scripts say.
+        mixer.group_mut(4).unwrap().volume = -6.0;
+        speakers.mix(&mixer.clone().into(), HashMap::from([(steps, 0.5)]));
+        speakers.update(&[sound], Echo::NONE);
+        half(speakers.listen()[0], 0.125);
+        half(crate::mixer::gain(speakers.loud(1, steps).unwrap()), 0.125);
+        // Other groups hear nothing of it.
+        assert!(speakers.meter(1).left < -80.0);
+        // Out of the quiet group, without starting again.
+        let mut moved = mixer.group(steps).unwrap().clone();
+        moved.inside = MASTER;
+        mixer.change(moved).unwrap();
+        speakers.mix(&mixer.clone().into(), HashMap::new());
+        let before = speakers.position(1).unwrap();
+        speakers.settle(&[sound], Echo::NONE);
+        speakers.update(&[sound], Echo::NONE);
+        half(speakers.listen()[0], 0.5);
+        assert!(speakers.position(1).unwrap() > before);
+        // A group that is gone leaves its sounds to all others.
+        mixer.groups.retain(|group| group.id != steps);
+        speakers.mix(&mixer.clone().into(), HashMap::new());
+        speakers.update(&[sound], Echo::NONE);
+        speakers.update(&[sound], Echo::NONE);
+        half(speakers.listen()[0], 0.5);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_group_that_moves_in_a_pause_stays_silent_until_it_ends() {
+        let file = write_tone("moved.wav", 1.0);
+        let mut mixer = Mixer::starter();
+        let mut speakers = Speakers::<Recorder>::default();
+        let mut sound = Heard {
+            group: 4,
+            ..at(&file, 0.0)
+        };
+        speakers.mix(&mixer.clone().into(), HashMap::new());
+        speakers.settle(&[sound], Echo::NONE);
+        sound.paused = true;
+        speakers.update(&[sound], Echo::NONE);
+        speakers.listen();
+        let mut moved = mixer.group(4).unwrap().clone();
+        moved.inside = 3;
+        mixer.change(moved).unwrap();
+        speakers.mix(&mixer.clone().into(), HashMap::new());
+        for _ in 0..3 {
+            speakers.update(&[sound], Echo::NONE);
+            assert_eq!(speakers.listen(), [0.0; 2]);
+        }
+        sound.paused = false;
+        speakers.settle(&[sound], Echo::NONE);
+        speakers.update(&[sound], Echo::NONE);
+        assert!(speakers.listen()[0] > 0.4);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// How loud the echo is after a sound, with these volumes of the Master and of Effects. The sound is
+    /// in Steps inside of Effects, and either of the two sends it to the echo.
+    fn echo_with(file: &Path, master: f32, effects: f32, by_group: bool) -> f32 {
+        let mut mixer = Mixer::starter();
+        mixer.groups[0].volume = master;
+        mixer.groups[0].effects.limiter.on = false;
+        mixer.group_mut(4).unwrap().volume = effects;
+        let group = mixer.add("Steps", 4).unwrap();
+        mixer.group_mut(group).unwrap().effects.echo = crate::mixer::Effect {
+            on: by_group,
+            at: 1.0,
+        };
+        let mut sound = Heard {
+            group,
+            ..at(file, 0.0)
+        };
+        if by_group {
+            sound.place = None;
+        }
+        let mut speakers = Speakers::<Recorder>::default();
+        speakers.mix(&mixer.into(), HashMap::new());
+        let echo = Echo::PLACES[3].1;
+        speakers.settle(&[sound], echo);
+        for _ in 0..5 {
+            speakers.update(&[sound], echo);
+            speakers.hear();
+        }
+        // It ends, and only the echo is left.
+        speakers.update(&[], echo);
+        speakers.listen()[0]
+    }
+
+    #[test]
+    fn the_echo_gets_quieter_with_the_groups_around() {
+        let file = write_tone("around.wav", 1.0);
+        for by_group in [false, true] {
+            let loud = echo_with(&file, 0.0, 0.0, by_group);
+            assert!(loud > 0.05, "{loud}");
+            for (master, effects) in [(-12.0, 0.0), (0.0, -12.0)] {
+                let less = in_decibels(echo_with(&file, master, effects, by_group) / loud);
+                assert!(
+                    (less + 12.0).abs() < 1.5,
+                    "{by_group} {master} {effects}: {less}"
+                );
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn a_group_sends_to_the_echo_and_a_sound_starts_in_its_middle() {
+        let file = write_tone("middle.wav", 0.5);
+        let mut mixer = Mixer::starter();
+        let mut left = [0.0; 2];
+        for (left, on) in left.iter_mut().zip([false, true]) {
+            mixer.group_mut(4).unwrap().effects.echo = crate::mixer::Effect { on, at: 1.0 };
+            let mut speakers = Speakers::<Recorder>::default();
+            let sound = Heard {
+                group: 4,
+                repeats: false,
+                from: 0.35,
+                place: None,
+                ..at(&file, 0.0)
+            };
+            speakers.mix(&mixer.clone().into(), HashMap::new());
+            speakers.settle(&[sound], Echo::PLACES[3].1);
+            speakers.hear();
+            speakers.update(&[sound], Echo::PLACES[3].1);
+            *left = speakers.listen()[0];
+            assert!(speakers.is_over(1) || speakers.position(1).unwrap() > 0.35);
+        }
+        assert!(left[0] < 1e-4 && left[1] > 0.01, "{left:?}");
         std::fs::remove_file(file).unwrap();
     }
 

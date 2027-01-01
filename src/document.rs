@@ -20,6 +20,7 @@ use crate::{
     material_graph::Graph,
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
+    mixer::Mixer,
     model::Image,
     particles,
     physics::Physics,
@@ -817,6 +818,9 @@ pub struct Document {
     pub sounds: Vec<Arc<SoundAsset>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attenuations: Vec<Arc<AttenuationAsset>>,
+    /// The groups of sounds, for all scenes of the project.
+    #[serde(default, skip_serializing_if = "Mixer::is_plain")]
+    pub mixer: Arc<Mixer>,
     /// The code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Arc<ScriptAsset>>,
@@ -868,6 +872,7 @@ impl Default for Document {
             files: Vec::new(),
             sounds: Vec::new(),
             attenuations: Vec::new(),
+            mixer: Arc::new(Mixer::starter()),
             scripts: Vec::new(),
             rules_off: Vec::new(),
             reusables: Vec::new(),
@@ -965,6 +970,7 @@ impl Document {
             files: Vec::new(),
             sounds: Vec::new(),
             attenuations: Vec::new(),
+            mixer: Arc::new(Mixer::starter()),
             scripts: Vec::new(),
             rules_off: Vec::new(),
             reusables: Vec::new(),
@@ -1094,6 +1100,7 @@ impl Document {
         self.check_clips()?;
         self.check_scripts()?;
         self.check_sounds()?;
+        self.check_mixer()?;
         self.check_reusables()?;
         self.check_materials()?;
         if had_small_nodes {
@@ -2850,6 +2857,7 @@ mod tests {
             // For change_sounds.
             sounds: _,
             attenuations: _,
+            mixer: _,
             // For change_folders.
             object_folders: _,
             asset_folders: _,

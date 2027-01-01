@@ -496,6 +496,8 @@ impl Editor {
         let held = held.map(|game| std::mem::take(&mut game.input.held));
         let (full_window, grabbed) = (self.full_window, self.grabbed);
         let was_paused = self.play == Play::Paused;
+        let orders = self.game.as_mut().map(Game::take_sound_orders);
+        let groups = self.hearing.take_groups(orders.unwrap_or_default());
         self.end_play();
         self.open_scene(place);
         self.played_from = Some(first).filter(|first| *first != self.scenes.place());
@@ -505,6 +507,7 @@ impl Editor {
             self.go_back_to_first();
             return;
         }
+        self.hearing.keep_groups(groups);
         if was_paused {
             self.play = Play::Paused;
         }
@@ -529,7 +532,7 @@ impl Editor {
                     game.input.held = std::mem::take(&mut old.input.held);
                 }
                 self.physics = Physics::new(game.document(), &self.library);
-                self.hearing.clear();
+                self.hearing.restart();
                 self.game = Some(game);
                 self.time = 0.0;
                 self.changed = true;

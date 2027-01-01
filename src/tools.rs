@@ -28,6 +28,7 @@ use crate::{
     material_tools::*,
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
+    mixer_tools::{ChangeMixer, change_mixer, shown_mixer},
     path_settings::PathSettings,
     pictures::{Output, WIDTHS},
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
@@ -109,7 +110,8 @@ is different while the camera is inside. Set it with change_volume.
 Sounds are files in the assets. change_sounds imports them, lets an object play one while the scene \
 plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
 is only a place that a sound comes from, such as a stream. Scripts play sounds by their name, and try_game tells \
-which ones. When a game goes on to another scene, all sounds end. Nobody can hear them through these tools, so ask the person how they sound.
+which ones. When a game goes on to another scene, all sounds end. Every sound is in a group of the Mixer, which has a volume, \
+a limit and effects for all in it: see change_mixer. Nobody can hear them through these tools, so ask the person how they sound.
 
 Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
 Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
@@ -325,6 +327,17 @@ const TOOLS: &[Tool] = &[
         "Imports sounds, changes them and how they get quieter with the distance, lets objects play them, \
          and deletes them, in this order. What isn't named stays as it is. Answers with all sounds and \
          attenuations of the project. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_mixer",
+        "Change the Mixer",
+        Changes,
+        ChangeMixer,
+        change_mixer,
+        "Makes, changes and deletes groups of sounds, such as Music or Voices: their volume, how many play \
+         at once, effects, and for which other group they get quieter. change_sounds puts sounds into \
+         them. Not while the scene plays. What isn't named stays as it is. Answers with all groups. If anything is wrong, nothing \
+         is changed."
     ),
     tool!(
         "change_characters",
@@ -618,7 +631,7 @@ const TOOLS: &[Tool] = &[
         play,
         "Plays, pauses, steps or stops the scene in the editor, or plays the whole game from its first \
          scene. While it plays, objects move and \
-         fall, and can't be changed. Stopping puts everything back."
+         fall, and can't be changed. Stopping puts everything back, except what the person changed in the Mixer."
     ),
     tool!(
         "change_view_settings",
@@ -680,7 +693,7 @@ const TOOLS: &[Tool] = &[
         ChangeScenes,
         change_scenes,
         "A project has one or more scenes, each with its own objects, and a tab for each. They are \
-         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code, sounds and \
+         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code, sounds, the Mixer and \
          reusable objects belong to all scenes, and so do the materials that those need or that \
          change_material shares. Other materials, and imported models, images and HDRIs, belong to one scene: import them \
          again in another, or save a reusable object, which takes its model along. \
@@ -2260,6 +2273,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         let mut sounds = shown_sounds(&editor.document);
         answer["sounds"] = sounds["sounds"].take();
         answer["attenuations"] = sounds["attenuations"].take();
+        answer["mixer"] = shown_mixer(&editor.document.mixer);
         answer["folders"] = folders_of(&editor.document);
         answer["reusable_objects"] = shown_reusables(&editor.document);
         let selected = editor.selected_objects().take(PAGE);
@@ -3690,6 +3704,7 @@ pub mod tests {
         document::Body,
         material_editor::Act,
         mesh_edit::MeshCommand,
+        mixer_ui::MixerAct,
         path_settings::{self, OPTIONS},
     };
 
@@ -3765,6 +3780,9 @@ pub mod tests {
         // What the person hears in the assets.
         Command::Sound(SoundAct::Listen(_)) => "",
         Command::Sound(_) => "change_sounds",
+        // What the person looks at.
+        Command::Mixer(MixerAct::Show(_)) => "",
+        Command::Mixer(_) => "change_mixer",
         Command::PlayFromFirst | Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",

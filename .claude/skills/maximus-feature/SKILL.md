@@ -32,7 +32,7 @@ description: What the owner of Maximus wants from its features and interface. Us
 
 - A person can do it in the editor, without writing Rust or using the command line.
 - It can be undone, and it is saved in the scene file. Scenes saved earlier still open.
-- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`, generators: `src/procedural_tools.rs`, terrain and volumes: `src/scenery_tools.rs`, sounds: `src/sound_tools.rs`, code: `src/script_tools.rs`), by numbers and
+- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`, generators: `src/procedural_tools.rs`, terrain and volumes: `src/scenery_tools.rs`, sounds: `src/sound_tools.rs` and `src/mixer_tools.rs`, code: `src/script_tools.rs`), by numbers and
   names instead of the mouse. Tests stop working when a new `Command`, property or part of a scene has no tool.
 - It has a menu entry. If it has a key, the menu shows it and `CONTROLS` lists it.
 - Follow their conventions, but don't copy their icons, logos or code.
@@ -53,13 +53,14 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
   has a search. Numbers with limits are bars that are dragged or clicked to type, never sliders
   with a handle. Sections where nothing is set start folded. Render has the techniques in groups,
   with what they cost.
-- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene. Files are
+- **Assets, Console, Animation and Mixer** along the bottom. Assets can be dragged into the scene. Files are
   imported into Assets first and placed from there. Where a panel lets a person choose a new file, it
   is imported into Assets too. No file gets into a scene without being there. The panel
   folds to its tabs (Cmd B).
 - **Cameras** follow Unreal: a big camera body in the scene, Pilot, previews with a pin, and a menu in
   the viewport. Screenshots and the Render Queue save PNG files.
-- **Playing** happens inside the editor. Stop puts everything back as it was.
+- **Playing** happens inside the editor. Stop puts everything back as it was, except what was changed
+  in the Mixer.
 - **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
   W A S D to move, also with the right mouse button to fly (a short tap on W is the Move tool, and the
   wheel sets the speed while flying); drag to turn around.

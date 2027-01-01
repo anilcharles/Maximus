@@ -136,6 +136,8 @@ pub enum Asset {
     Attenuation(u32),
     /// An object for all scenes.
     Reusable(u32),
+    /// A group of the Mixer, which isn't in a folder.
+    Group(u32),
     /// A 3D model or an HDRI.
     File(u32),
 }
@@ -206,6 +208,7 @@ impl MaterialTabs {
             Asset::Sound(id) => document.sound(*id).is_some(),
             Asset::Attenuation(id) => document.attenuation(*id).is_some(),
             Asset::Reusable(id) => document.reusable(*id).is_some(),
+            Asset::Group(id) => document.mixer.group(*id).is_some(),
             Asset::File(id) => document.file(*id).is_some(),
             Asset::Shape(_) => true,
         });

@@ -31,8 +31,8 @@ pub const BRIGHT: Color32 = Color32::from_rgb(241, 241, 238);
 /// Thin lines, buttons, and the background of what is selected.
 pub const FOCUS: Color32 = Color32::from_rgb(106, 169, 236);
 /// The part of a value's bar that is filled, also under the mouse and while it is dragged.
-const BAR_FILL: Color32 = Color32::from_rgb(52, 80, 111);
-const BAR_LIT: Color32 = Color32::from_rgb(61, 95, 133);
+pub const BAR_FILL: Color32 = Color32::from_rgb(52, 80, 111);
+pub const BAR_LIT: Color32 = Color32::from_rgb(61, 95, 133);
 pub const BAR_HELD: Color32 = Color32::from_rgb(66, 105, 154);
 pub const ACCENT: Color32 = Color32::from_rgb(54, 115, 181);
 pub const SELECTED: Color32 = Color32::from_rgb(45, 79, 120);
@@ -260,7 +260,6 @@ pub fn drop_button(ui: &mut Ui, text: &str) -> Response {
 
 /// The same with an icon in front of its text, and as wide as `width`.
 pub fn drop_button_with(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.into(), font(NORMAL), TEXT);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
     let edge = if response.hovered() { EDGE } else { LINE };
     ui.painter()
@@ -272,8 +271,8 @@ pub fn drop_button_with(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32)
         icon.paint(ui.painter(), square, TEXT);
         left += 20.0;
     }
-    let place = pos2(left, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(place, galley, TEXT);
+    let place = Rect::from_x_y_ranges(left..=rect.right() - 18.0, rect.y_range());
+    text_in(ui, place, Align::Min, text, font(NORMAL), TEXT);
     let arrow = Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), Vec2::splat(12.0));
     icons::DOWN.paint(ui.painter(), arrow, TEXT);
     show_focus(ui, &response);
@@ -1098,39 +1097,50 @@ pub fn vector(ui: &mut Ui, name: &str, value: &mut Vec3, usual: Vec3, range: &Ra
     }
 }
 
+/// How much room values have on a bar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Even,
+    /// Small values get more.
+    Fine,
+    /// For a volume in decibels, where the loud ones get more.
+    Loud,
+}
+
 /// How a value lies between its limits, for the bar that shows it.
-struct Scale {
-    limits: std::ops::RangeInclusive<f32>,
-    /// Gives small values more room.
-    fine: bool,
+pub struct Scale {
+    pub limits: std::ops::RangeInclusive<f32>,
+    pub room: Room,
 }
 
 impl Scale {
     /// From 0 at the left end to 1 at the right.
-    fn place(&self, value: f32) -> f32 {
+    pub fn place(&self, value: f32) -> f32 {
         let (least, most) = (*self.limits.start(), *self.limits.end());
         let value = value.clamp(least, most);
-        let place = match self.fine {
-            true if least > 0.0 => (value / least).ln() / (most / least).ln(),
+        let place = match self.room {
+            Room::Loud => ((value - least) / (most - least)).powf(1.6),
+            Room::Fine if least > 0.0 => (value / least).ln() / (most / least).ln(),
             // Zero has no logarithm, so it is moved by a little.
-            true if least == 0.0 => (value / most * 1000.0).ln_1p() / 1000f32.ln_1p(),
+            Room::Fine if least == 0.0 => (value / most * 1000.0).ln_1p() / 1000f32.ln_1p(),
             _ => (value - least) / (most - least),
         };
         if place.is_finite() { place } else { 0.0 }
     }
 
     /// The value at a place, without digits that nobody asked for.
-    fn value(&self, place: f32, digits: i32) -> f32 {
+    pub fn value(&self, place: f32, digits: i32) -> f32 {
         let (least, most) = (*self.limits.start(), *self.limits.end());
-        let value = match self.fine {
-            true if least > 0.0 => least * (most / least).powf(place),
-            true if least == 0.0 => (place * 1000f32.ln_1p()).exp_m1() * most / 1000.0,
+        let value = match self.room {
+            Room::Loud => least + place.powf(1.0 / 1.6) * (most - least),
+            Room::Fine if least > 0.0 => least * (most / least).powf(place),
+            Room::Fine if least == 0.0 => (place * 1000f32.ln_1p()).exp_m1() * most / 1000.0,
             _ => least + place * (most - least),
         };
         // Steps of the range, as a value close to zero in it would never become zero.
-        let size = match self.fine {
-            true => value.abs(),
-            false => value.abs().max((most - least) / 100.0),
+        let size = match self.room {
+            Room::Fine => value.abs(),
+            _ => value.abs().max((most - least) / 100.0),
         };
         let digits = (digits - 1 - size.max(1e-6).log10().floor() as i32).max(0);
         let tens = 10f64.powi(digits);
@@ -1151,7 +1161,20 @@ pub fn value_bar(
     unit: &str,
     usual: Option<f32>,
 ) -> Response {
-    let scale = Scale { limits, fine };
+    let room = if fine { Room::Fine } else { Room::Even };
+    let text = |value| format!("{}{unit}", short_number(f64::from(value)));
+    value_bar_as(ui, value, Scale { limits, room }, unit, usual, &text)
+}
+
+/// The same with its own words for the value. `unit` can be typed after a number.
+pub fn value_bar_as(
+    ui: &mut Ui,
+    value: &mut f32,
+    scale: Scale,
+    unit: &str,
+    usual: Option<f32>,
+    words: &dyn Fn(f32) -> String,
+) -> Response {
     let before = *value;
     let size = vec2(ui.available_width().max(30.0), 22.0);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -1284,9 +1307,9 @@ pub fn value_bar(
         let place = ui
             .ctx()
             .animate_value_with_time(id.with("place"), place, time);
-        let zero = match *scale.limits.start() < 0.0 {
-            true => scale.place(0.0),
-            false => 0.0,
+        let zero = match *scale.limits.start() < 0.0 && *scale.limits.end() > 0.0 {
+            true if scale.room != Room::Loud => scale.place(0.0),
+            _ => 0.0,
         };
         let inner = rect.shrink(1.0);
         let [from, to] = [zero.min(place), zero.max(place)]
@@ -1299,7 +1322,7 @@ pub fn value_bar(
         if filled.width() > 0.5 {
             ui.painter().rect_filled(filled, 2.0, color);
         }
-        let shown = format!("{}{unit}", short_number(f64::from(*value)));
+        let shown = words(*value);
         let place = rect.shrink2(vec2(7.0, 0.0));
         text_in(ui, place, Align::Max, &shown, font(NORMAL), BRIGHT);
         show_focus(ui, &response);

@@ -12,6 +12,8 @@ use crate::{
     editor::Editor,
     hearing::{At, OWN, Order},
     material_editor::Asset,
+    mixer::PRIORITY,
+    mixer_tools::{find_group, group_name},
     sound_editor::SoundAct,
     sounds::{Attenuation, AttenuationAsset, Echo, ObjectSound, PITCH, SoundAsset, VOLUME},
     tools::{Outcome, all_or_nothing, find, folder, needs_editing, shown},
@@ -29,13 +31,14 @@ pub struct ChangeSounds {
     attenuations: Vec<Changed>,
     /// Sounds of the assets to change. What can be set: name, volume (0 to 4, 1 is as loud as the file),
     /// pitch (0.1 to 4, 2 is twice as fast), repeats, streams (read from the disk while it plays, for
-    /// music and other long ones), plays_in_pause, and attenuation (a name or null), for when a script
-    /// plays it in a place.
+    /// music and other long ones), plays_in_pause, group (the name of one of the Mixer: see change_mixer),
+    /// priority (1 to 10, those with more stay when a group is full), and attenuation (a name or null),
+    /// for when a script plays it in a place.
     #[serde(default)]
     sounds: Vec<Changed>,
     /// Objects that play a sound, or stop doing so. What can be set: sound (the name of one), volume, pitch,
     /// starts (false waits for a script), everywhere (equally loud wherever the camera is, such as
-    /// music), and attenuation: the name of a shared one, or an object with what one can have, for this
+    /// music), group (the name of one of the Mixer, or null for that of the sound), and attenuation: the name of a shared one, or an object with what one can have, for this
     /// object alone. With set null, the object has no sound any more.
     #[serde(default)]
     objects: Vec<ObjectChange>,
@@ -118,7 +121,7 @@ pub fn with<T: Serialize + DeserializeOwned>(
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-fn is_within(what: &str, value: f32, [low, high]: [f32; 2]) -> Result<(), String> {
+pub fn is_within(what: &str, value: f32, [low, high]: [f32; 2]) -> Result<(), String> {
     match (low..=high).contains(&value) {
         true => Ok(()),
         false => Err(format!("The {what} should be from {low} to {high}.")),
@@ -146,7 +149,7 @@ fn with_settings(known: &Attenuation, set: JsonObject) -> Result<Attenuation, St
 }
 
 /// The name that something should have. It isn't a setting like the others.
-fn new_name(set: &mut JsonObject) -> Result<Option<String>, String> {
+pub fn new_name(set: &mut JsonObject) -> Result<Option<String>, String> {
     match set.remove("name") {
         None => Ok(None),
         Some(Value::String(name)) if !name.trim().is_empty() => Ok(Some(name)),
@@ -160,6 +163,15 @@ fn with_id(document: &Document, value: &Value) -> Result<Value, String> {
         Value::Null => Ok(Value::Null),
         Value::String(name) => Ok(find_attenuation(document, name)?.into()),
         _ => Err("The attenuation should be a name or null.".into()),
+    }
+}
+
+/// The same for the name of a group.
+fn with_group(document: &Document, value: &Value) -> Result<Value, String> {
+    match value {
+        Value::Null => Ok(Value::Null),
+        Value::String(name) => Ok(find_group(document, name)?.into()),
+        _ => Err("The group should be a name or null.".into()),
     }
 }
 
@@ -196,7 +208,11 @@ fn change_object(editor: &mut Editor, change: ObjectChange) -> Result<(), String
                 .map_err(|error| error.to_string())?
         }
     }
-    let own: ObjectSound = with(&own, set, &["volume", "pitch", "starts", "everywhere"])?;
+    if let Some(value) = set.get_mut("group") {
+        *value = with_group(&editor.document, value)?;
+    }
+    let names = ["group", "volume", "pitch", "starts", "everywhere"];
+    let own: ObjectSound = with(&own, set, &names)?;
     is_within("volume", own.volume, VOLUME)?;
     is_within("pitch", own.pitch, PITCH)?;
     editor.document.objects[place].sound = Some(own);
@@ -242,7 +258,12 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
         if let Some(value) = change.set.get_mut("attenuation") {
             *value = with_id(&editor.document, value)?;
         }
+        if let Some(value) = change.set.get_mut("group") {
+            *value = with_group(&editor.document, value)?;
+        }
         let names = [
+            "group",
+            "priority",
             "volume",
             "pitch",
             "repeats",
@@ -253,6 +274,7 @@ fn change_all(editor: &mut Editor, given: ChangeSounds) -> Result<Vec<String>, S
         let mut new = with(&known, change.set, &names)?;
         is_within("volume", new.volume, VOLUME)?;
         is_within("pitch", new.pitch, PITCH)?;
+        is_within("priority", new.priority, PRIORITY)?;
         new.name = name.unwrap_or(new.name);
         editor.sound_act_quietly(SoundAct::Change(new.into()))?;
     }
@@ -289,6 +311,7 @@ pub fn shown_sounds(document: &Document) -> Value {
     let sounds = document.sounds.iter().map(|sound| {
         let mut value = shown(&**sound);
         value["attenuation"] = name(sound.attenuation).into();
+        value["group"] = group_name(document, sound.group).into();
         if let Some(value) = value.as_object_mut() {
             value.remove("id");
             value.remove("folder");
@@ -312,6 +335,9 @@ pub fn shown_object_sound(document: &Document, object: &Object) -> Option<Value>
     let own = object.sound.as_ref()?;
     let mut value = shown(own);
     let sound = own.sound.and_then(|id| document.sound(id));
+    if own.group.is_some() {
+        value["group"] = group_name(document, own.group).into();
+    }
     value["sound"] = sound.map(|sound| sound.name.clone()).into();
     if let Some(shared) = own.shared.and_then(|id| document.attenuation(id)) {
         value["attenuation"] = shared.name.clone().into();
@@ -339,6 +365,10 @@ pub fn shown_orders(document: &Document, orders: &[(f32, Order)]) -> Value {
             Order::Start(script) => {
                 let object = document.objects.get(script.wrapping_sub(OWN) as usize);
                 format!("the sound of {}", object.map_or("", |object| &object.name))
+            }
+            Order::Group(id, ..) => {
+                let name = group_name(document, Some(id));
+                format!("the volume of the group {name}")
             }
             _ => continue,
         };

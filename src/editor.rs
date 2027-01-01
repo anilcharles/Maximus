@@ -35,6 +35,7 @@ use crate::{
     mcp::AiTools,
     memory::MemoryUse,
     mesh_edit::{Held, MeshCommand, MeshEdit},
+    mixer_ui::{MixerAct, MixerView},
     new_project::NewProject,
     path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
@@ -169,6 +170,7 @@ pub enum Command {
     Code(CodeAct),
     /// Something for the sounds and attenuations of the assets.
     Sound(SoundAct),
+    Mixer(MixerAct),
     /// Something with reusable objects.
     Reuse(ReuseAct),
     /// Puts the selected nodes into the clipboard.
@@ -205,6 +207,7 @@ pub enum Below {
     Assets,
     Console,
     Animation,
+    Mixer,
 }
 
 /// The pages of the settings window.
@@ -568,6 +571,7 @@ pub struct Editor {
     /// What is heard while the scene plays.
     pub hearing: Hearing,
     pub sound_facts: SoundFacts,
+    pub mixer: MixerView,
     /// Where the nodes of a material are in the window.
     pub graph_rect: Rect,
     pub settings_page: Option<Page>,
@@ -713,6 +717,7 @@ impl Editor {
             builds: Builds::default(),
             hearing: Hearing::default(),
             sound_facts: SoundFacts::default(),
+            mixer: MixerView::default(),
             graph_rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)),
             settings_page: None,
             show_about: false,
@@ -1225,6 +1230,15 @@ impl Editor {
                             this one.";
                 self.say(Level::Warning, text);
             }
+            // A mix is made while the scene plays.
+            Command::Mixer(act) => self.run_mixer_act(act),
+            Command::Delete | Command::Rename if self.group_in_play().is_some() => {
+                let id = self.group_in_play().expect("it was found");
+                match command {
+                    Command::Delete => self.run_mixer_act(MixerAct::Delete(id)),
+                    _ => (self.rename, self.tab) = (true, Tab::Inspector),
+                }
+            }
             _ if self.play != Play::Stopped => {
                 self.say(Level::Warning, "Stop playing to edit the scene.");
             }
@@ -1362,6 +1376,7 @@ impl Editor {
                     self.run_sound_act(SoundAct::DeleteAttenuation(id));
                 }
                 Some(Asset::Reusable(id)) => self.run_reuse_act(ReuseAct::Delete(id)),
+                Some(Asset::Group(id)) => self.run_mixer_act(MixerAct::Delete(id)),
                 _ => {}
             },
             Command::Duplicate => {
@@ -1568,7 +1583,7 @@ impl Editor {
         (self.camera_before_play).map_or(self.camera, |(camera, _)| camera)
     }
 
-    /// Ends playing, and puts everything back as it was, also which scene is open.
+    /// Ends playing, and puts everything but the mix back as it was, also which scene is open.
     pub fn stop(&mut self) {
         self.end_play();
         self.go_back_to_first();

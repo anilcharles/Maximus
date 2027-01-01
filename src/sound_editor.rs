@@ -282,6 +282,8 @@ impl Editor {
             repeats: false,
             streams: length > LONG,
             plays_in_pause: false,
+            group: None,
+            priority: crate::mixer::USUAL_PRIORITY,
             attenuation: None,
             folder: folder.filter(|_| !self.materials.quiet),
         }))
