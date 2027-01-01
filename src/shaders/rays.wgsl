@@ -17,6 +17,7 @@
 // Must match the masks in rays.rs.
 const EVERYTHING = 0xffu;
 const NOT_GLOWING = 1u;
+const GLASS = 4u;
 
 
 struct Hit {
@@ -35,6 +36,16 @@ struct Hit {
     inside: bool,
     // Without its reflections, which would be caustics.
     only_matte: bool,
+    // Without the rest, which went in somewhere else.
+    only_glossy: bool,
+    // What is behind it can be seen. Then these are as in `GraphResult`.
+    see_through: bool,
+    opacity: f32,
+    bends: f32,
+    passes: vec3f,
+    adds: bool,
+    // It has an inside.
+    is_solid: bool,
 }
 
 fn load_vertex(index: u32, offset: u32) -> vec3f {
@@ -49,7 +60,9 @@ fn corners(mesh: vec4u, triangle: u32) -> vec3u {
 }
 
 // Many samples of the largest images look better than smaller ones, so nothing moves within a pixel.
-fn graph_place(lies: mat2x3f, uv: vec2f, position: vec3f, normal: vec3f, view: vec3f) -> GraphPlace {
+fn graph_place(
+    object: Object, front: f32, lies: mat2x3f, uv: vec2f, position: vec3f, normal: vec3f, view: vec3f,
+) -> GraphPlace {
     var place: GraphPlace;
     place.lies = lies;
     place.uv = uv;
@@ -57,6 +70,10 @@ fn graph_place(lies: mat2x3f, uv: vec2f, position: vec3f, normal: vec3f, view: v
     place.normal = normal;
     place.view = view;
     place.time = frame.jitter.z;
+    place.model = object.model;
+    place.random = object.random;
+    place.front = front;
+    place.behind = FAR_BEHIND;
     return place;
 }
 
@@ -74,14 +91,25 @@ fn is_solid(found: RayIntersection) -> bool {
             + load_vertex(corner.y, 0u) * w.y + load_vertex(corner.z, 0u) * w.z;
         let uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
         let seen = image_place(object, uv, position, normal);
+        let a = load_vertex(corner.x, 0u);
+        let b = load_vertex(corner.y, 0u);
+        let c = load_vertex(corner.z, 0u);
+        let uv_a = image_place(object, uvs[corner.x], a, load_vertex(corner.x, 3u));
+        let sides = Place(
+            seen,
+            image_place(object, uvs[corner.y], b, load_vertex(corner.y, 3u)) - uv_a,
+            image_place(object, uvs[corner.z], c, load_vertex(corner.z, 3u)) - uv_a,
+            transform_point(object.model, b) - transform_point(object.model, a),
+            transform_point(object.model, c) - transform_point(object.model, a));
         // As in shadow.wgsl.
         let place = transform_point(object.model, position);
         let to_camera = normalize(frame.camera_position.xyz - place);
         let own = normalize(transform_normal(object.model, normal));
         let side = select(-1.0, 1.0, dot(own, to_camera) >= 0.0);
         return graph_is_solid(
-            material.graph, material.parameters, 
-                graph_place(mat2x3f(), seen, place, own * side, to_camera));
+            material.graph, material.parameters,
+            graph_place(
+                object, side, graph_lies(own * side, sides), seen, place, own * side, to_camera));
     }
     if image == 0u {
         return true;
@@ -142,6 +170,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).distance = found.t;
     (*hit).emission = material.emission;
     (*hit).inside = side < 0.0 && mesh.z == 0u;
+    (*hit).is_solid = mesh.z == 0u;
     (*hit).surface.position = pa * (1.0 - w.x - w.y) + pb * w.x + pc * w.y;
     (*hit).surface.normal = normalize(transform_normal(object.model, normal)) * side;
     (*hit).round_normal = (*hit).surface.normal;
@@ -164,7 +193,16 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.metallic = material.metallic;
     (*hit).surface.translucent = translucency(material);
     (*hit).surface.dull = material.dull;
+    (*hit).surface.scatter = material.scatter;
+    (*hit).surface.special = false;
+    (*hit).surface.shiny = 0.0;
+    (*hit).surface.occluded = 0.0;
+    (*hit).surface.coat = 0.0;
+    (*hit).surface.stretch = 0.0;
+    (*hit).surface.fuzz = 0.0;
     (*hit).glow = vec3f(0.0);
+    (*hit).only_glossy = false;
+    (*hit).see_through = object.batch == SEE_THROUGH;
     if material.graph != 0u || any(material.images != vec2u(0u)) {
         let uv_a = image_place(object, uvs[a], load_vertex(a, 0u), load_vertex(a, 3u));
         let uv_x = image_place(object, uvs[b], load_vertex(b, 0u), load_vertex(b, 3u)) - uv_a;
@@ -174,14 +212,19 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             let normal = (*hit).surface.normal;
             let made = run_graph(
                 material.graph, material.parameters,
-                graph_place(image_lies(normal, place), place.uv, (*hit).surface.position, normal, -direction));
-            (*hit).surface.color = saturate(made.color);
-            (*hit).surface.roughness = clamp(made.roughness, 0.03, 1.0);
-            (*hit).surface.metallic = saturate(made.metallic);
+                graph_place(
+                    object, side, graph_lies(normal, place), place.uv, (*hit).surface.position,
+                    normal, -direction));
+            (*hit).surface = graph_surface((*hit).surface, made, place);
             (*hit).emission = select(0.0, 1.0, made.is_flat);
             (*hit).glow = max(made.glow, vec3f(0.0));
-            let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
-            (*hit).surface.normal = bumpy_normal(normal, bump.xy * 0.5 + 0.5, place);
+            // Like a sheet, both sides of it are outside.
+            (*hit).inside = (*hit).inside && !made.two_sided;
+            (*hit).is_solid = (*hit).is_solid && !made.two_sided;
+            (*hit).opacity = saturate(made.opacity);
+            (*hit).bends = clamp(made.bends, 1.0, 4.0);
+            (*hit).passes = saturate(made.passes);
+            (*hit).adds = made.adds;
             return true;
         }
         // Many samples of the largest images look better than smaller ones.
@@ -200,6 +243,47 @@ fn blocked(origin: vec3f, direction: vec3f, distance: f32) -> bool {
         }
     }
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
+}
+
+// How much of what is mirrored at a right angle, and at others, a see-through surface mirrors.
+fn glass_mirrors(hit: Hit) -> vec3f {
+    let surface = hit.surface;
+    if hit.emission > 0.0 {
+        return vec3f(0.0);
+    }
+    let n_v = saturate(dot(surface.normal, surface.view));
+    return max(fresnel(surface, n_v), vec3f(coat_fresnel(surface, n_v)));
+}
+
+// What light keeps that goes straight through it.
+fn passes_glass(hit: Hit) -> vec3f {
+    if hit.adds || hit.inside {
+        return vec3f(1.0);
+    }
+    return (1.0 - hit.opacity) * (1.0 - glass_mirrors(hit)) * hit.passes;
+}
+
+// Only what follows light to the end asks for what see-through things take from it. Everything else
+// takes them for air.
+const MOST_PANES = 16u;
+
+fn glass_between(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
+    var kept = vec3f(1.0);
+    if !HAS_GLASS {
+        return kept;
+    }
+    var start = origin;
+    var left = distance;
+    for (var i = 0u; i < MOST_PANES; i++) {
+        var hit: Hit;
+        if !trace(start, direction, GLASS, &hit) || hit.distance >= left {
+            break;
+        }
+        kept *= passes_glass(hit);
+        start = leave(hit, direction);
+        left -= hit.distance;
+    }
+    return kept;
 }
 
 // If light can leave a surface in a direction. Only thin things let it through.
@@ -238,31 +322,34 @@ fn leave_round(hit: Hit, direction: vec3f, rise: vec3f) -> vec3f {
     return leave(hit, hit.flat_normal) + rise;
 }
 
-// How much light from `light` goes on to where the ray came from, including the cosine.
+// How much light from `light` goes on to where the ray came from, including the cosine. Shaders become
+// much larger with everything that asks for it again, so this asks only once.
 fn reflected(hit: Hit, light: vec3f) -> vec3f {
-    if !hit.only_matte {
-        return brdf(hit.surface, light);
-    }
-    let surface = hit.surface;
-    let n_l = dot(surface.normal, light);
-    if n_l <= 0.0 {
-        // Light that shines through is always matte.
-        return brdf(surface, light);
-    }
-    let f = fresnel(surface, saturate(dot(surface.view, normalize(light + surface.view))));
-    return (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
-        * (1.0 - surface.translucent) * n_l;
+    let sent = sent_on(hit.surface, light);
+    return select(sent.matte, vec3f(0.0), hit.only_glossy) + select(sent.glossy, vec3f(0.0), hit.only_matte);
 }
 
 // How much of the light from `light` that a surface sends on is matte, not glossy.
 fn matte_share(hit: Hit, light: vec3f) -> vec3f {
-    var matte = hit;
-    matte.only_matte = true;
-    return saturate(reflected(matte, light) / max(reflected(hit, light), vec3f(1e-9)));
+    if hit.only_matte || hit.only_glossy {
+        return vec3f(f32(hit.only_matte));
+    }
+    let sent = sent_on(hit.surface, light);
+    return saturate(sent.matte / max(sent.matte + sent.glossy, vec3f(1e-9)));
 }
 
-// Where the light came from that `sunlight` or `lamplight` found last.
+// Where the light came from that `sunlight`, `lamplight` or `skylight` found last, and its way. They don't
+// look if something is in it: see `is_dark` and `glass_between`. Each ray makes a shader much larger, and
+// Windows' software graphics card gives up on one that is too large.
 var<private> found_direction: vec3f;
+var<private> found_origin: vec3f;
+var<private> found_way: vec3f;
+var<private> found_distance: f32;
+
+// True if there was no light, or something solid is in its way.
+fn is_dark(found: vec3f) -> bool {
+    return all(found == vec3f(0.0)) || blocked(found_origin, found_way, found_distance);
+}
 
 fn sunlight(hit: Hit) -> vec3f {
     // Anywhere on the sun's disc.
@@ -273,10 +360,12 @@ fn sunlight(hit: Hit) -> vec3f {
     found_direction = direction;
     let light = reflected(hit, direction) * frame.sun_color.rgb;
     let rise = rise_to(hit, direction, 1.0e5);
-    if all(light == vec3f(0.0)) || !can_see(hit, direction, rise)
-        || blocked(leave_round(hit, direction, rise), direction, 1.0e5) {
+    if all(light == vec3f(0.0)) || !can_see(hit, direction, rise) {
         return vec3f(0.0);
     }
+    found_way = direction;
+    found_origin = leave_round(hit, direction, rise);
+    found_distance = 1.0e5;
     return light;
 }
 
@@ -310,8 +399,11 @@ fn lamplight(hit: Hit) -> vec3f {
     let origin = leave_round(hit, found_direction, rise);
     let to_light = chosen_position - origin;
     let away = length(to_light);
-    if !can_see(hit, found_direction, rise) || blocked(origin, to_light / away, away) {
+    if !can_see(hit, found_direction, rise) {
         return vec3f(0.0);
     }
+    found_way = to_light / away;
+    found_origin = origin;
+    found_distance = away;
     return chosen * sum / chosen_weight;
 }

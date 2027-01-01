@@ -20,10 +20,14 @@ use crate::{
 /// What rays can hit. Must match the masks in rays.wgsl.
 const GLOWING: u8 = 2;
 const NOT_GLOWING: u8 = 1;
+/// What is see-through.
+const GLASS: u8 = 4;
 /// The most triangles that stay prepared for scenes that aren't shown.
 const MOST_RESTING: usize = 8_000_000;
 
 pub struct World {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
     blases: Vec<Prepared>,
     /// From scenes before this one, the latest last. Preparing a large model takes a while.
     resting: Vec<Resting>,
@@ -102,6 +106,8 @@ impl World {
     ) -> Self {
         let tlas = create_tlas(device, scene);
         Self {
+            device: device.clone(),
+            queue: queue.clone(),
             keeper: Keeper::new(device, &tlas),
             blases: create_blases(device, queue, scene, data, (&[], &[]), detail),
             resting: Vec::new(),
@@ -146,12 +152,14 @@ impl World {
 
     /// Keeps what was prepared and isn't in the scene now.
     fn rest(&mut self, known: Vec<Prepared>) {
-        let shown: HashSet<_> = self.blases.iter().map(|shown| shown.key().0).collect();
+        // One that bends looks like no other.
+        let stiff = self.blases.iter().filter(|shown| !shown.is_posed);
+        let shown: HashSet<_> = stiff.map(|shown| shown.key().0).collect();
         self.resting
             .retain(|resting| !shown.contains(&resting.key().0));
         let gone = known
             .into_iter()
-            .filter(|known| !shown.contains(&known.key().0));
+            .filter(|known| !known.is_posed && !shown.contains(&known.key().0));
         self.resting.extend(gone.map(|gone| Resting {
             triangles: gone.source.indices.len() / 3,
             source: Arc::downgrade(&gone.source),
@@ -185,6 +193,8 @@ impl World {
         let meshes = mesh_places(scene, data, self.detail);
         queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
         queue.submit([encoder.finish()]);
+        // See `bend`.
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
         self.placed = None;
     }
 
@@ -197,6 +207,7 @@ impl World {
         camera: Vec3,
         time: f32,
     ) {
+        let bends = self.bend(data);
         if self.detail == Detail::Rough && self.around.distance(camera) > MOVES_ON {
             self.placed = None;
         }
@@ -207,11 +218,40 @@ impl World {
             !scene.changing_materials.is_empty()
                 || scene.objects.iter().any(|object| object.motion.is_some())
         };
-        if self.placed.is_none_or(|placed| placed != time && moves()) {
+        if bends || self.placed.is_none_or(|placed| placed != time && moves()) {
             let only_moving = self.placed.is_some();
             self.place(encoder, scene, data, time, only_moving);
         }
         self.placed = Some(time);
+    }
+
+    /// Prepares the meshes again that bones have moved since the last time. If that returns true, the
+    /// objects have to be placed again too.
+    pub fn bend(&mut self, data: &SceneData) -> bool {
+        let pairs = self.blases.iter().zip(&data.meshes);
+        if pairs
+            .into_iter()
+            .all(|(known, mesh)| known.pose == mesh.pose)
+        {
+            return false;
+        }
+        // On Metal, nothing else keeps rays and the placing of objects from using a mesh while it is
+        // being prepared: wgpu only tells Metal where the meshes are. Rays then missed the characters,
+        // or the graphics card hung. A lost device is noticed when the next frame is drawn.
+        let wait = || {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        };
+        wait();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for (number, (prepared, mesh)) in self.blases.iter_mut().zip(&data.meshes).enumerate() {
+            if prepared.pose != mesh.pose {
+                prepared.pose = mesh.pose;
+                build_blas(&mut encoder, data, number, &prepared.blas, self.detail);
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+        wait();
+        true
     }
 
     /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
@@ -257,7 +297,11 @@ impl World {
                 &self.blases[object.mesh].blas,
                 bytemuck::cast(transform),
                 index as u32,
-                if glows { GLOWING } else { NOT_GLOWING },
+                match (material.see_through, glows) {
+                    (true, _) => GLASS,
+                    (_, true) => GLOWING,
+                    _ => NOT_GLOWING,
+                },
                 0,
                 flags,
             ));
@@ -321,6 +365,9 @@ struct Prepared {
     blas: wgpu::Blas,
     /// Or only its simplest version.
     is_whole: bool,
+    /// What `MeshRange::pose` was. 0 if nothing bends it.
+    pose: u64,
+    is_posed: bool,
 }
 
 impl Prepared {
@@ -387,7 +434,8 @@ fn create_blases(
     (known, resting): (&[Prepared], &[Resting]),
     detail: Detail,
 ) -> Vec<Prepared> {
-    let known = known.iter().map(|known| (known.key(), &known.blas));
+    let known = known.iter().filter(|known| !known.is_posed);
+    let known = known.map(|known| (known.key(), &known.blas));
     let resting = resting.iter().map(|resting| (resting.key(), &resting.blas));
     let known: HashMap<_, _> = known.chain(resting).collect();
     // The vertices have to be on the graphics card before anything is built from them.
@@ -405,7 +453,9 @@ fn create_blases(
         .map(|(number, source)| {
             // The simplest version of a mesh has triangles of its own.
             let is_whole = data.meshes[number].is_whole;
+            let mesh = &data.meshes[number];
             let blas = known.get(&(Arc::as_ptr(source), is_whole));
+            let blas = blas.filter(|_| !mesh.is_posed);
             Prepared {
                 source: source.clone(),
                 blas: blas.map(|&blas| blas.clone()).unwrap_or_else(|| {
@@ -420,6 +470,8 @@ fn create_blases(
                     create_blas(device, &mut encoder, data, number, detail)
                 }),
                 is_whole,
+                pose: mesh.pose,
+                is_posed: mesh.is_posed,
             }
         })
         .collect();
@@ -429,6 +481,26 @@ fn create_blases(
     blases
 }
 
+fn blas_size(
+    data: &SceneData,
+    mesh: usize,
+    detail: Detail,
+) -> wgpu::BlasTriangleGeometrySizeDescriptor {
+    let mesh = &data.meshes[mesh];
+    wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: mesh.vertices.len() as u32,
+        index_format: Some(wgpu::IndexFormat::Uint32),
+        index_count: Some(mesh.lods[detail.lod(mesh)].0.len() as u32),
+        // Rays only have to look at the images of what has holes.
+        flags: if mesh.cutout {
+            wgpu::AccelerationStructureGeometryFlags::empty()
+        } else {
+            wgpu::AccelerationStructureGeometryFlags::OPAQUE
+        },
+    }
+}
+
 fn create_blas(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
@@ -436,47 +508,50 @@ fn create_blas(
     mesh: usize,
     detail: Detail,
 ) -> wgpu::Blas {
-    let mesh = &data.meshes[mesh];
-    let indices = &mesh.lods[detail.lod(mesh)].0;
-    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-        vertex_format: wgpu::VertexFormat::Float32x3,
-        vertex_count: mesh.vertices.len() as u32,
-        index_format: Some(wgpu::IndexFormat::Uint32),
-        index_count: Some(indices.len() as u32),
-        // Rays only have to look at the images of what has holes.
-        flags: if mesh.cutout {
-            wgpu::AccelerationStructureGeometryFlags::empty()
-        } else {
-            wgpu::AccelerationStructureGeometryFlags::OPAQUE
-        },
-    };
     let blas = device.create_blas(
         &wgpu::CreateBlasDescriptor {
             label: Some("mesh"),
-            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            // What bends is prepared again for every frame.
+            flags: if data.meshes[mesh].is_posed {
+                wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD
+            } else {
+                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE
+            },
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         },
         wgpu::BlasGeometrySizeDescriptors::Triangles {
-            descriptors: vec![size.clone()],
+            descriptors: vec![blas_size(data, mesh, detail)],
         },
     );
+    build_blas(encoder, data, mesh, &blas, detail);
+    blas
+}
+
+fn build_blas(
+    encoder: &mut wgpu::CommandEncoder,
+    data: &SceneData,
+    mesh: usize,
+    blas: &wgpu::Blas,
+    detail: Detail,
+) {
+    let size = blas_size(data, mesh, detail);
+    let mesh = &data.meshes[mesh];
     encoder.build_acceleration_structures(
         [&wgpu::BlasBuildEntry {
-            blas: &blas,
+            blas,
             geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
                 size: &size,
                 vertex_buffer: &data.vertices,
                 first_vertex: mesh.vertices.start,
                 vertex_stride: size_of::<Vertex>() as u64,
                 index_buffer: Some(&data.indices),
-                first_index: Some(indices.start),
+                first_index: Some(mesh.lods[detail.lod(mesh)].0.start),
                 transform_buffer: None,
                 transform_buffer_offset: None,
             }]),
         }],
         [],
     );
-    blas
 }
 
 #[cfg(test)]

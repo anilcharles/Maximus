@@ -51,6 +51,13 @@ pub fn full_source(extra: &str, source: &str) -> String {
     }
     full += &Settings::shader_constants();
     full += include_str!("shaders/common.wgsl");
+    if ![extra, source]
+        .iter()
+        .any(|code| code.contains("const HAS_TRAITS"))
+    {
+        // Nobody knows what the materials need.
+        full += "const HAS_TRAITS = true;\n";
+    }
     full += extra;
     if uses("rays") {
         full += include_str!("shaders/rays.wgsl");
@@ -201,7 +208,7 @@ mod tests {
                 continue;
             }
             let source = std::fs::read_to_string(&path).unwrap();
-            let graphs = Graphs::default().shader_code();
+            let graphs = Graphs::default().path_code();
             let extra = if path.ends_with("path_trace.wgsl") {
                 &(graphs + crate::path_methods::code(crate::path_settings::Method::BruteForce))
             } else if ["run_graph(", "graph_is_solid(", "//#use rays\n"]

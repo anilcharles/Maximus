@@ -17,6 +17,7 @@ use crate::{
     mesh::Mesh,
     model::{Image, Model},
     scene::Material,
+    skeleton::{Animation, Rig},
     texture_cache::TextureCache,
 };
 
@@ -125,6 +126,8 @@ pub struct LoadedPiece {
     pub position: Vec3,
     pub coarser: bool,
     pub look: Look,
+    /// What moves it, if it has bones or parts that move.
+    pub rig: Option<Arc<Rig>>,
 }
 
 /// A model, ready to be drawn. Its pieces refer to its own meshes and images.
@@ -132,6 +135,7 @@ pub struct ReadModel {
     pieces: Vec<LoadedPiece>,
     pub meshes: Vec<Arc<Mesh>>,
     pub images: Vec<Arc<Image>>,
+    pub animations: Vec<Arc<Animation>>,
     /// What the file has that is not shown.
     pub notes: Vec<&'static str>,
     /// To notice when it, or an image that it uses, is exported again.
@@ -150,19 +154,21 @@ impl ReadModel {
                 parts.push((meshes.len(), Some(material)));
                 meshes.push(mesh);
             }
-            pieces.push((piece.name, piece.position, piece.coarser, parts));
+            pieces.push((piece.name, piece.position, piece.coarser, piece.rig, parts));
         }
         let meshes = in_parallel(meshes, usize::MAX, |mesh| Arc::new(mesh.with_lods()));
-        let look = |(name, position, coarser, parts)| LoadedPiece {
+        let look = |(name, position, coarser, rig, parts)| LoadedPiece {
             name,
             position,
             coarser,
             look: Look::new(parts, &meshes),
+            rig,
         };
         Ok(Self {
             pieces: in_parallel(pieces, usize::MAX, look),
             meshes,
             images: model.images,
+            animations: model.animations,
             notes: model.notes,
             files: [vec![own], model.files].concat(),
         })
@@ -184,10 +190,12 @@ impl ReadModel {
     fn bytes(&self) -> u64 {
         let meshes = self.meshes.iter().flat_map(|mesh| {
             let [vertices, indices] = mesh.bytes();
-            [vertices, indices, size_of_val(&mesh.uvs[..]) as u64]
+            let skin = size_of_val(&mesh.skin[..]) as u64;
+            [vertices, indices, size_of_val(&mesh.uvs[..]) as u64, skin]
         });
         let images = self.images.iter().map(|image| image.bytes());
-        meshes.chain(images).sum()
+        let animations = self.animations.iter().map(|animation| animation.bytes());
+        meshes.chain(images).chain(animations).sum()
     }
 }
 
@@ -257,6 +265,8 @@ struct Kept {
 #[derive(Default)]
 pub struct Files<'a> {
     pub models: Vec<&'a Path>,
+    /// Models that only their animations are used of.
+    pub animations: Vec<&'a Path>,
     pub images: Vec<&'a Path>,
     pub skies: Vec<&'a Path>,
 }
@@ -285,6 +295,7 @@ impl ReadFiles {
         self.scene += 1;
         let kinds = [
             (Kind::Model, files.models),
+            (Kind::Model, files.animations),
             (Kind::Image, files.images),
             (Kind::Sky, files.skies),
         ];
@@ -402,6 +413,7 @@ mod tests {
     fn open(files: &mut ReadFiles, models: &[&Path], images: &[&Path]) {
         let wanted = Files {
             models: models.to_vec(),
+            animations: Vec::new(),
             images: images.to_vec(),
             skies: Vec::new(),
         };

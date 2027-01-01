@@ -13,11 +13,11 @@ use crate::{
     editor::{Command, Editor},
     editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
-    graph_ui::{TINTS, color_parts, group_color, is_found, kind_row, paint_color},
+    graph_ui::{TINTS, addition_row, color_parts, group_color, is_found, kind_row, paint_color},
     icons,
     material_editor::{Act, Asset, Edit},
     material_graph::{
-        Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, READINGS, Value,
+        Blend, Displacement, GROUPS, Graph, KINDS, Kind, MOST_IMAGES, Node, Shading, Value,
     },
     material_preview::{PREVIEW, ball},
     materials::Source,
@@ -29,7 +29,7 @@ const WHOLE: Rect = Rect {
     max: pos2(1.0, 1.0),
 };
 /// The room for the names of values in the details.
-const NAMES: f32 = 88.0;
+const NAMES: f32 = 116.0;
 
 /// A text that only counts once the keyboard goes somewhere else.
 pub fn text_field(ui: &mut Ui, id: Id, known: &str, focus: bool) -> Option<String> {
@@ -331,15 +331,35 @@ impl Editor {
         });
         let main = graph.main();
         let mut edits = Vec::new();
+        let mut turn_on = false;
+        if graph.is_function() {
+            section(ui, "Material Function", |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(soft(
+                    "Other materials can use this as a node. What is connected to the Material \
+                     node here is only for trying it out.",
+                ));
+                wide_property(ui, "Description", NAMES, false, |ui| {
+                    let field = Id::unique(("function about", id));
+                    if let Some(about) = text_field(ui, field, &graph.about, false) {
+                        edits.push(Edit::About(about));
+                    }
+                });
+            });
+        }
         section(ui, "Material", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             wide_property(ui, "Blend Mode", NAMES, false, |ui| {
-                let chosen = Some(usize::from(graph.masked));
-                if let Some(clicked) = choices(ui, &["Opaque", "Masked"], chosen) {
-                    edits.push(Edit::Blend(clicked == 1, graph.clip));
-                }
+                Popup::menu(&drop_button(ui, graph.blend.name())).show(|ui| {
+                    for blend in Blend::ALL {
+                        let on = blend == graph.blend;
+                        if menu_item(ui, blend.name(), blend.about(), on, true) {
+                            edits.push(Edit::Blend(blend, graph.clip));
+                        }
+                    }
+                });
             });
-            if graph.masked {
+            if graph.blend == Blend::Masked {
                 let usual = Graph::default().clip;
                 let mut clip = graph.clip;
                 let reset = wide_property(ui, "Clip Value", NAMES, clip != usual, |ui| {
@@ -349,42 +369,64 @@ impl Editor {
                     clip = usual;
                 }
                 if clip != graph.clip {
-                    edits.push(Edit::Blend(true, clip));
+                    edits.push(Edit::Blend(Blend::Masked, clip));
                 }
             }
-            let (mut translucent, mut subsurface) = (graph.translucent, graph.subsurface);
-            let reset = wide_property(ui, "Light Through", NAMES, translucent != 0.0, |ui| {
-                value_bar(ui, &mut translucent, 0.0..=1.0, false, "", Some(0.0))
-                    .on_hover_text("How much light shines through to the other side, as in a leaf");
+            let mut two_sided = graph.two_sided;
+            let hint = "Also seen from behind, such as a leaf, a curtain or a sheet of glass";
+            let reset = wide_property(ui, "Two Sided", NAMES, two_sided, |ui| {
+                check(ui, &mut two_sided, "").on_hover_text(hint);
             });
             if reset {
-                translucent = 0.0;
+                two_sided = false;
             }
-            let reset = wide_property(ui, "Subsurface", NAMES, subsurface != 0.0, |ui| {
-                value_bar(
-                    ui,
-                    &mut subsurface,
-                    0.0..=crate::subsurface::FURTHEST,
-                    false,
-                    " mm",
-                    Some(0.0),
-                )
-                .on_hover_text(
-                    "How far light gets inside, as in skin, which has about 4 mm. Seen with the \
-                         technique Subsurface scattering",
-                );
+            if two_sided != graph.two_sided {
+                edits.push(Edit::TwoSided(two_sided));
+            }
+            wide_property(ui, "Shading Model", NAMES, false, |ui| {
+                Popup::menu(&drop_button(ui, graph.shading.name())).show(|ui| {
+                    for shading in Shading::ALL {
+                        let on = shading == graph.shading;
+                        if menu_item(ui, shading.name(), shading.about(), on, true) {
+                            edits.push(Edit::Shade(shading));
+                        }
+                    }
+                });
             });
-            if reset {
-                subsurface = 0.0;
+            let (mut translucent, mut subsurface) = (graph.translucent, graph.subsurface);
+            if graph.shading == Shading::Foliage {
+                let hint = "How much light shines through to the other side, as in a leaf";
+                wide_property(ui, "Light Through", NAMES, false, |ui| {
+                    value_bar(ui, &mut translucent, 0.01..=1.0, false, "", Some(0.4))
+                        .on_hover_text(hint);
+                });
+            }
+            if graph.shading == Shading::Subsurface {
+                let hint = "How far light gets inside. Skin has about 4 mm";
+                wide_property(ui, "Scatter Radius", NAMES, false, |ui| {
+                    let limits = 0.1..=crate::subsurface::FURTHEST;
+                    value_bar(ui, &mut subsurface, limits, false, " mm", Some(4.0))
+                        .on_hover_text(hint);
+                });
+                let is_off = !self.settings.has("subsurface");
+                if is_off {
+                    ui.label(soft(
+                        "Realtime doesn't show this yet, because Subsurface scattering is off.",
+                    ));
+                    turn_on = ui.button("Turn On in Render").clicked();
+                }
             }
             if (translucent, subsurface) != (graph.translucent, graph.subsurface) {
                 edits.push(Edit::Inside(translucent, subsurface));
             }
         });
+        if turn_on {
+            self.settings.switch("subsurface", true);
+        }
         section(ui, "When Nothing Is Connected", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for setting in main.kind.info().settings {
-                if setting.id == "opacity_mask" && !graph.masked {
+                if graph.why_idle(setting.id).is_some() {
                     continue;
                 }
                 edits.extend(node_value(ui, graph, main, setting.id, setting.name));
@@ -394,7 +436,8 @@ impl Editor {
             ui.spacing_mut().item_spacing.y = 8.0;
             if graph.wire_to(main.id, "displacement").is_none() {
                 let text = "Connect a height, such as R of a height image or Noise, to \
-                            Displacement. White comes out of the surface, and black goes in.";
+                            Displacement. White comes out of the surface, and black goes in. Objects that \
+                            play animations from their file stay smooth.";
                 ui.label(soft(text));
                 return;
             }
@@ -405,6 +448,7 @@ impl Editor {
         }
         section(ui, "Parameters", |ui| {
             let parameters = graph.parameters();
+            let owners = graph.flat().owners;
             if parameters.is_empty() {
                 let text = "None yet. A parameter is a value that Material Instances can change.";
                 ui.label(soft(text));
@@ -419,19 +463,39 @@ impl Editor {
                     indent: 0.0,
                 };
                 if row.show(ui, 22.0, 0.0).clicked() {
-                    self.go_to_node(node.id);
+                    // One in a function leads to the node that uses that.
+                    self.go_to_node(owners.get(&node.id).copied().unwrap_or(node.id));
                 }
             }
         });
         section(ui, "Used By", |ui| {
             let users = self.document.users(id);
-            let instances = self.document.instances(id).count();
-            ui.label(soft(format!(
-                "{}, {}",
-                count(users, "object"),
-                count(instances, "instance")
-            )));
+            ui.label(soft(count(users, "object")));
+            self.followers(ui, id);
         });
+    }
+
+    /// The instances of a material, and the materials that use it as a function. A click goes there.
+    fn followers(&mut self, ui: &mut Ui, id: u32) {
+        let instances = self.document.instances(id).map(|known| (known, "instance"));
+        let callers = self.document.callers(id).map(|known| (known, "as a node"));
+        let all: Vec<_> = instances
+            .chain(callers)
+            .map(|(known, how)| (known.id, known.name.clone(), how))
+            .collect();
+        for (id, name, how) in all {
+            let row = Row {
+                icon: None,
+                text: &name,
+                right: how,
+                selected: false,
+                dim: false,
+                indent: 0.0,
+            };
+            if row.show(ui, 22.0, 0.0).clicked() {
+                self.act(Act::Open(id));
+            }
+        }
     }
 
     fn node_details(&mut self, ui: &mut Ui, graph: &Graph, node: &Node, rename: bool) {
@@ -451,7 +515,7 @@ impl Editor {
             });
         let mut edits = Vec::new();
         let mut focus = rename;
-        let names_itself = node.kind.is_parameter() || node.kind == Kind::Comment;
+        let names_itself = node.kind.names_itself();
         section(ui, "Node", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             if !names_itself {
@@ -511,16 +575,43 @@ impl Editor {
                     (kind, "image") if kind.has_image() => {
                         edits.extend(self.image_details(ui, node));
                     }
-                    (_, "read_as") => {
+                    (kind, id) if let Some(choices) = kind.choices(id) => {
                         wide_property(ui, setting.name, NAMES, false, |ui| {
-                            let known = node.get("read_as");
+                            let known = node.get(id);
                             Popup::menu(&drop_button(ui, known.text())).show(|ui| {
-                                let uses = ["pictures", "one value each", "bumps"];
-                                for (reading, about) in READINGS.into_iter().zip(uses) {
-                                    let on = reading == known.text();
-                                    if menu_item(ui, reading, about, on, true) {
-                                        let value = Value::Text(reading.into());
-                                        edits.push(Edit::Set(node.id, "read_as".into(), value));
+                                for choice in choices {
+                                    let about = match *choice {
+                                        "Color" => "pictures",
+                                        "Linear" => "one value each",
+                                        "Normal" => "bumps",
+                                        _ => "",
+                                    };
+                                    let on = *choice == known.text();
+                                    if menu_item(ui, choice, about, on, true) {
+                                        let value = Value::Text((*choice).into());
+                                        edits.push(Edit::Set(node.id, id.into(), value));
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    (Kind::MaterialFunction, "function") => {
+                        let chosen = node.get("function").number() as u32;
+                        edits.extend(self.function_choice(ui, node.id, chosen));
+                    }
+                    (Kind::FunctionInput, "x" | "y" | "z" | "w")
+                        if graph.wire_to(node.id, "preview").is_some()
+                            || !node.has_part(setting.id) => {}
+                    (Kind::NamedRerouteUsage, "name") => {
+                        wide_property(ui, "Name", NAMES, false, |ui| {
+                            let known = node.title();
+                            Popup::menu(&wide_drop(ui, &known)).show(|ui| {
+                                let named = graph.nodes.iter();
+                                let named = named.filter(|n| n.kind == Kind::NamedReroute);
+                                for name in named.map(Node::title) {
+                                    if menu_item(ui, &name, "", name == known, true) {
+                                        let value = Value::Text(name);
+                                        edits.push(Edit::Set(node.id, "name".into(), value));
                                     }
                                 }
                             });
@@ -567,6 +658,48 @@ impl Editor {
         for edit in edits {
             self.edit_nodes(edit);
         }
+    }
+
+    /// Which function a node uses.
+    fn function_choice(&mut self, ui: &mut Ui, node: u32, chosen: u32) -> Option<Edit> {
+        let functions = self
+            .document
+            .functions_for(self.materials.shown.unwrap_or(0));
+        let functions: Vec<_> = functions
+            .into_iter()
+            .map(|(id, name)| (id, name.to_string()))
+            .collect();
+        let known = functions.iter().find(|(id, _)| *id == chosen);
+        let name = known.map_or("None", |(_, name)| name);
+        let mut edit = None;
+        wide_property(ui, "Function", NAMES, false, |ui| {
+            Popup::menu(&wide_drop(ui, name)).show(|ui| {
+                if functions.is_empty() {
+                    ui.label(soft(
+                        "There is none yet. Select nodes and choose Collapse to Function.",
+                    ));
+                }
+                for (id, name) in &functions {
+                    if menu_item(ui, name, "", *id == chosen, true) {
+                        let value = Value::Number(*id as f32);
+                        edit = Some(Edit::Set(node, "function".into(), value));
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            let any = known.is_some();
+            let button = ui.add_enabled(any, egui::Button::new("Edit Function"));
+            if button.clicked() {
+                self.act(Act::Open(chosen));
+            }
+            let hint = "Puts its nodes here instead";
+            let button = ui.add_enabled(any, egui::Button::new("Expand"));
+            if button.on_hover_text(hint).clicked() {
+                edit = Some(Edit::Expand(node));
+            }
+        });
+        edit
     }
 
     /// The image of a node, with a list to choose another.
@@ -644,7 +777,8 @@ impl Editor {
             for group in GROUPS {
                 let kinds = KINDS.iter().filter(|info| info.group == group);
                 let kinds: Vec<_> = kinds.filter(|info| is_found(info.kind, &wanted)).collect();
-                if kinds.is_empty() {
+                let functions = group == "Functions" && self.has_function(&wanted);
+                if kinds.is_empty() && !functions {
                     continue;
                 }
                 any = true;
@@ -677,11 +811,97 @@ impl Editor {
                         format!("{} Click to add it, or drag it into the graph.", info.about);
                     row.on_hover_text(hint);
                 }
+                if group == "Functions" {
+                    self.palette_functions(ui, &wanted, editable);
+                }
             }
             if !any {
                 empty(ui, "No node has that name.");
             }
         });
+    }
+
+    fn has_function(&self, wanted: &str) -> bool {
+        let wanted = wanted.trim().to_lowercase();
+        let functions = self
+            .document
+            .functions_for(self.materials.shown.unwrap_or(0));
+        let mut names = functions.iter().map(|(_, name)| name.to_lowercase());
+        names.any(|name| name.contains(&wanted))
+    }
+
+    /// The functions of the scene, which can be dragged into the graph like other nodes.
+    fn palette_functions(&mut self, ui: &mut Ui, wanted: &str, editable: bool) {
+        let wanted = wanted.trim().to_lowercase();
+        let functions = self
+            .document
+            .functions_for(self.materials.shown.unwrap_or(0));
+        let functions = functions.into_iter();
+        let functions = functions.filter(|(_, name)| name.to_lowercase().contains(&wanted));
+        let functions: Vec<_> = functions.map(|(id, name)| (id, name.to_string())).collect();
+        for (id, name) in functions {
+            let row = addition_row(ui, Kind::MaterialFunction, &name, false);
+            let row = row.interact(match editable {
+                true => Sense::click_and_drag(),
+                false => Sense::hover(),
+            });
+            if row.clicked() {
+                self.add_function_somewhere(id);
+            }
+            row.dnd_set_drag_payload(Asset::Material(id));
+            let about = self.document.material(id).and_then(|known| known.draft());
+            let about = about.map_or("", |graph| graph.about.as_str());
+            row.on_hover_text(format!(
+                "{about} Click to add it, or drag it into the graph."
+            ));
+        }
+    }
+
+    /// The code that the nodes became, and what it costs.
+    pub fn shader_window(&mut self, ctx: &Context) {
+        if !self.materials.show_code {
+            return;
+        }
+        let Some((_, graph)) = self.shown_graph() else {
+            return;
+        };
+        let compiled = graph.compile(None);
+        let cost = compiled.cost();
+        let mut images: Vec<_> = graph.images().collect();
+        images.sort_unstable();
+        images.dedup();
+        let code = compiled.code.replace('#', "1");
+        let mut open = true;
+        egui::Window::new("Shader Code")
+            .open(&mut open)
+            .default_size([560.0, 420.0])
+            .show(ctx, |ui| {
+                if code.is_empty() {
+                    ui.label(soft("There is no code while the nodes have a problem."));
+                    return;
+                }
+                ui.label(format!(
+                    "{} math steps, {}, {}, {}",
+                    cost.steps,
+                    count(cost.reads, "image read"),
+                    count(images.len(), "image"),
+                    count(compiled.slots.len(), "value"),
+                ));
+                ui.label(soft(
+                    "Counted in the code of this material, for each pixel that it covers. More \
+                     take longer to draw.",
+                ));
+                ui.add_space(6.0);
+                if ui.button("Copy Code").clicked() {
+                    ui.ctx().copy_text(code.clone());
+                }
+                ui.add_space(6.0);
+                ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                    let text = egui::RichText::new(&code).monospace().size(12.0);
+                    ui.add(egui::Label::new(text).extend().selectable(true));
+                });
+            });
+        self.materials.show_code = open;
     }
 
     fn graph_toolbar(&mut self, ui: &mut Ui) {
@@ -717,7 +937,8 @@ impl Editor {
                 self.fit_graph();
             }
             ui.add_enabled_ui(unused && editable, |ui| {
-                let hint = "Remove nodes that don't reach the Material node";
+                let hint =
+                    "Remove nodes that change nothing, neither here nor in a result of a function";
                 if flat_button(ui, "Clean Graph").on_hover_text(hint).clicked() {
                     self.edit_nodes(Edit::Clean);
                 }
@@ -727,6 +948,16 @@ impl Editor {
                 let button = flat_button(ui, "Create Instance");
                 if button.on_hover_text(hint).clicked() {
                     self.act(Act::Instance(id, Vec::new()));
+                }
+            });
+            Popup::menu(&flat_button(ui, "View")).show(|ui| {
+                let on = self.materials.only_related;
+                if menu_item(ui, "Hide Unrelated Nodes", "", on, true) {
+                    self.materials.only_related = !on;
+                }
+                let on = self.materials.show_code;
+                if menu_item(ui, "Shader Code and Cost", "", on, true) {
+                    self.materials.show_code = !on;
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -887,6 +1118,8 @@ impl Editor {
         let users: Vec<_> = users.into_iter().filter(can_have).collect();
         let new = Act::New(users.clone());
         act(self, ui, "New Material", "", editable, new);
+        let function = Act::NewFunction;
+        act(self, ui, "New Material Function", "", editable, function);
         let id = known.unwrap_or(0);
         let any = editable && known.is_some();
         let instance = Act::Instance(id, users);
@@ -902,6 +1135,10 @@ impl Editor {
         let is_waiting = (self.document.material(id)).is_some_and(|known| known.is_waiting());
         let enabled = is_waiting && in_graph;
         act(self, ui, "Apply", "Enter", enabled, Act::Apply(id));
+        let nodes = self.materials.nodes.clone();
+        let enabled = editable && in_graph && !nodes.is_empty();
+        let collapse = Act::Collapse(id, nodes);
+        act(self, ui, "Collapse to Function", "", enabled, collapse);
         let unused = self
             .shown_graph()
             .is_some_and(|(_, graph)| !graph.unused().is_empty());
@@ -1158,14 +1395,11 @@ impl Editor {
                 });
                 section(ui, "Used By", |ui| {
                     let users = self.document.users(id);
-                    let instances = self.document.instances(id).count();
-                    let text = format!(
-                        "{}, {}",
-                        count(users, "object"),
-                        count(instances, "instance")
-                    );
-                    ui.label(soft(text));
-                    if users == 0 {
+                    ui.label(soft(count(users, "object")));
+                    self.followers(ui, id);
+                    let graph = self.document.material(id).and_then(|known| known.draft());
+                    let is_function = graph.is_some_and(|graph| graph.is_function());
+                    if users == 0 && !is_function {
                         ui.label(soft("Drag it from the assets onto an object to use it."));
                     }
                 });
@@ -1222,18 +1456,21 @@ impl Editor {
             for material in materials.iter().filter(|known| found(&known.name)) {
                 let asset = Asset::Material(material.id);
                 let response = self.asset_tile(ui, &material.name, asset, Some(ball(material.id)));
-                if material.is_instance() {
+                let is_function = material.draft().is_some_and(|graph| graph.is_function());
+                if material.is_instance() || is_function {
                     let rect = response.rect;
                     let badge =
                         Rect::from_min_size(rect.right_top() - vec2(28.0, 0.0), vec2(28.0, 17.0));
                     ui.painter().rect_filled(badge, 2.0, BAR);
-                    text_in(ui, badge, Align::Center, "Inst", font(11.0), TEXT);
+                    let text = if is_function { "Func" } else { "Inst" };
+                    text_in(ui, badge, Align::Center, text, font(11.0), TEXT);
                 }
                 if response.double_clicked() {
                     self.act(Act::Open(material.id));
                 }
                 let hint = match material.is_instance() {
                     true => "Drag it onto an object",
+                    false if is_function => "Double click to edit, or drag it into another graph",
                     false => "Double click to edit, or drag it onto an object",
                 };
                 let id = material.id;
@@ -1481,7 +1718,8 @@ fn node_value(ui: &mut Ui, graph: &Graph, node: &Node, id: &str, name: &str) -> 
         }
         Value::Color(color) => color_and_parts(ui, color),
         Value::Number(number) if node.kind == Kind::Material => {
-            value_bar(ui, number, 0.0..=1.0, false, "", usual_number);
+            let [least, most] = crate::graph_ui::bounds_of(node, id);
+            value_bar(ui, number, least..=most, false, "", usual_number);
         }
         Value::Number(number) => {
             let [least, most] = crate::graph_ui::bounds_of(node, id);

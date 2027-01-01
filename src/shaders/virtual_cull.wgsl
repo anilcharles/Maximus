@@ -15,6 +15,9 @@ fn go_through(id: u32, writes: bool) {
         return;
     }
     let object = objects[id];
+    if object.batch == SEE_THROUGH {
+        return;
+    }
     let mesh = meshes[object.batch];
     let scale = largest_scale(object.model);
     let place = transform_point(object.model, mesh.center);

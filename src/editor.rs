@@ -50,7 +50,7 @@ use crate::{
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
-    walk::{USUAL_SPEED, Walk},
+    walk::{USUAL_SCROLLING, USUAL_SPEED, Walk},
 };
 
 /// Everything that a menu, a button or a key can do.
@@ -85,6 +85,11 @@ pub enum Command {
     /// Asks for a file with a 3D model, and adds what is in it.
     Import,
     ImportFile(PathBuf),
+    /// Asks for a file with animations for the selected characters, and adds them.
+    ChooseAnimations,
+    AddAnimations(PathBuf),
+    /// Lets characters move in the viewport while nothing plays, or no longer.
+    PreviewCharacters,
     /// Asks for an HDRI for the sky.
     ChooseHdri,
     SetHdri(PathBuf),
@@ -442,6 +447,10 @@ impl Viewport {
     }
 }
 
+/// How close the view comes to the point that it turns around before that point moves along, for small
+/// and for large things, in meters.
+const NEAREST: [f32; 2] = [0.2, 1.0];
+
 pub struct Editor {
     pub document: Document,
     /// The document as it is in its file.
@@ -483,6 +492,8 @@ pub struct Editor {
     pub view: View,
     /// From the camera to the point it turns around.
     pub distance: f32,
+    /// Coming closer moves the point to turn around along once it is this close.
+    nearest: f32,
     /// How the view moves with the keys and the mouse wheel.
     pub walk: Walk,
     pub pilot: Pilot,
@@ -513,12 +524,16 @@ pub struct Editor {
     pub waits_to_play: Option<bool>,
     /// Flying through the scene with the mouse and W A S D.
     pub flying: bool,
+    /// The speeds of the camera are open below their button. The view still moves then.
+    pub shows_speeds: bool,
     /// If the view moved since then. Without that, it was only a click.
     pub flew: bool,
     /// Playing without the editor around it.
     pub full_window: bool,
     camera_before_play: Option<(Camera, View)>,
     pub time: f32,
+    /// How long characters have been moving in the viewport, if they do while nothing plays.
+    pub character_time: Option<f32>,
     pub show_grid: bool,
     pub show_frame_rate: bool,
     /// Every frame waits for the screen.
@@ -640,7 +655,8 @@ impl Editor {
             camera,
             view: View::Perspective,
             distance: camera.position.length(),
-            walk: Walk::new(preferences.camera_speed),
+            nearest: NEAREST[0],
+            walk: Walk::new(preferences.camera_speed, preferences.scroll_speed),
             pilot: Pilot::default(),
             preview_cameras: true,
             pinned: Vec::new(),
@@ -662,10 +678,12 @@ impl Editor {
             grabbed: false,
             waits_to_play: None,
             flying: false,
+            shows_speeds: false,
             flew: false,
             full_window: false,
             camera_before_play: None,
             time: 0.0,
+            character_time: None,
             show_grid: true,
             show_frame_rate: preferences.frame_rate,
             vsync: !preferences.no_vsync,
@@ -778,6 +796,8 @@ impl Editor {
         known.frame_rate = self.show_frame_rate;
         known.no_vsync = !self.vsync;
         known.camera_speed = (self.walk.speed != USUAL_SPEED).then_some(self.walk.speed);
+        known.scroll_speed =
+            (self.walk.scrolling != USUAL_SCROLLING).then_some(self.walk.scrolling);
         known.folded_below = self.is_below_folded;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
@@ -881,7 +901,8 @@ impl Editor {
         self.example.and_then(scenes::by_name).unwrap_or_else(|| {
             let physics = self.physics.as_ref();
             let document = self.game.as_ref().map_or(&self.document, Game::document);
-            (self.library).scene_in_play(document, self.moves(), physics)
+            let characters = self.game.as_ref().map(Game::characters);
+            (self.library).scene_in_play(document, self.moves(), physics, characters)
         })
     }
 
@@ -1243,6 +1264,11 @@ impl Editor {
                 self.ask_for_file(Purpose::Import);
             }
             Command::ImportFile(path) => self.import(&path),
+            Command::ChooseAnimations => self.ask_for_file(Purpose::Animations),
+            Command::AddAnimations(path) => self.add_animation_file(&path),
+            Command::PreviewCharacters => {
+                self.preview_characters(!self.is_previewing_characters());
+            }
             Command::ChooseHdri => self.choose_hdri(),
             Command::SetHdri(path) => self.set_hdri(&path),
             Command::MatchSun => self.match_sun(),
@@ -1425,11 +1451,12 @@ impl Editor {
             self.time = 0.0;
             if self.example.is_none() {
                 self.physics = Physics::new(&self.document, &self.library);
-                self.changed |= self.physics.is_some();
+                self.changed |= self.physics.is_some() || game.is_some();
                 self.game = game;
             }
         }
         self.select_box = None;
+        self.character_time = None;
         self.still = false;
         self.play = Play::Playing;
         self.full_window = full_window;
@@ -1460,6 +1487,7 @@ impl Editor {
                 }
                 // The preview of an animation too.
                 self.pause();
+                self.character_time = None;
             }
             _ => self.path_tracing = mode == Mode::PathTraced,
         }
@@ -1493,7 +1521,7 @@ impl Editor {
         self.flying = false;
         self.full_window = false;
         self.play = Play::Stopped;
-        self.changed |= self.physics.take().is_some();
+        self.changed |= self.physics.take().is_some() || self.game.is_some();
         self.game = None;
         self.grabbed = false;
         self.waits_to_play = None;
@@ -1587,6 +1615,13 @@ impl Editor {
     fn import(&mut self, path: &Path) {
         match self.read_model(path, None) {
             Ok((objects, _)) => self.add(objects),
+            // Such a file is for the character that is selected.
+            Err(_)
+                if self.library.is_only_animations(path)
+                    && !self.selected_characters().is_empty() =>
+            {
+                self.add_animation_file(path);
+            }
             Err(error) => self.fail(error),
         }
     }
@@ -2016,35 +2051,62 @@ impl Editor {
         self.camera.position += (up * moved.y - right * moved.x) * size;
     }
 
+    /// Goes closer, or further away for factors below 1. Close to the point that the view turns
+    /// around, that point moves along, so that there is always a way forward.
     pub fn zoom(&mut self, factor: f32) {
-        let center = self.camera.position + self.camera.forward() * self.distance;
-        self.distance = (self.distance / factor).clamp(0.2, 200_000.0);
-        self.camera.position = center - self.camera.forward() * self.distance;
+        let nearest = self.nearest.min(self.distance).max(NEAREST[0]);
+        let wanted = (self.distance / factor).min(200_000.0);
+        self.camera.position += self.camera.forward() * (self.distance - wanted);
+        self.distance = wanted.max(nearest);
     }
 
-    /// Call before going closer. Each step is a part of the way to the point that the camera turns
-    /// around, so next to one in empty air the view would stop. Then it is what is seen behind it.
-    pub fn aim(&mut self) {
-        // The steps are still large enough.
-        if self.distance > self.walk.speed {
-            return;
+    /// Goes closer or further away over the next frames, by the logarithm of the factor, and by how
+    /// fast scrolling is.
+    pub fn zoom_softly(&mut self, amount: f32) {
+        let amount = amount * self.walk.scrolling;
+        if amount > 0.0 && !self.walk.is_zooming() {
+            self.find_way();
         }
+        self.walk.zoom(amount);
+    }
+
+    /// Before the view comes closer: looks for what is in the middle of it, so that the steps are
+    /// large far away from that and small close to it.
+    fn find_way(&mut self) {
+        let [near, far] = NEAREST;
+        self.nearest = (self.distance * 0.1).clamp(near, far);
         let center = self.looks_at();
         let mut selected =
             (self.selected.iter()).filter_map(|&index| self.document.objects.get(index));
-        let is_held = selected.any(|object| {
+        // What was focused on can have a hole in the middle.
+        let is_focused = selected.any(|object| {
             let middle = self.shown_transform(object).w_axis.truncate();
-            object.shape != Shape::Terrain && middle.distance(center) < self.size_of(object)
+            let size = self.size_of(object);
+            // The view is inside of what is larger, such as a wood.
+            size < self.distance * 2.0 && middle.distance(center) < size
         });
-        if is_held {
+        if is_focused || self.example.is_some() {
             return;
         }
-        // Looking through all that generators made would take too long.
-        let counts = |object: &Object| !matches!(object.shape, Shape::Dust | Shape::Generator);
-        let hit = self.hit_along(self.camera.forward(), counts);
-        // Towards the sky, it goes on as far as the keys would.
-        let far = hit.map_or(self.walk.speed, |(_, far)| far);
-        self.distance = self.distance.max(far.min(200_000.0));
+        // Going through all plants of a large wood would take too long.
+        let hit = self.hit_along(self.camera.forward(), |object| {
+            is_solid(object) && object.shape != Shape::Generator
+        });
+        match hit.filter(|(_, far)| far.is_finite()) {
+            // Something a bit further away can be the back of what was looked at.
+            Some((_, far)) if !(self.distance..self.distance * 1.5).contains(&far) => {
+                // Plants that are closer were left out, so not all of the way at once.
+                let most = (self.distance * 10.0).max(self.walk.speed);
+                self.distance = far.min(most).clamp(near, 200_000.0);
+                self.nearest = (self.distance * 0.1).clamp(near, NEAREST[1]);
+            }
+            Some(_) => {}
+            None => {
+                // Towards the sky, it goes on at least as fast as with the keys.
+                self.distance = self.distance.max(self.walk.speed);
+                self.nearest = (self.distance * 0.1).max(self.walk.speed);
+            }
+        }
     }
 
     /// The object at a point in the window that is closest to the camera.
@@ -2103,6 +2165,9 @@ impl Editor {
             let inverse = self.shown_transform(object).inverse();
             let from = inverse.transform_point3(self.camera.position);
             let along = inverse.transform_vector3(direction);
+            if let Some(bent) = self.library.bent(object, self.shown_time()) {
+                return Some((index, bent.hit(from, along)?));
+            }
             hit_box(from, along, self.library.corners(object))?;
             Some((index, self.library.hit(object, from, along)?))
         });
@@ -2138,10 +2203,14 @@ impl Editor {
     /// camera.
     pub fn outline(&self, object: &Object) -> Option<Vec<Pos2>> {
         let transform = self.shown_transform(object);
-        let points = self.library.outer_points(object).iter();
-        let points: Option<Vec<_>> = points
-            .map(|&point| self.viewport.project(transform.transform_point3(point)))
-            .collect();
+        let seen = |point| self.viewport.project(transform.transform_point3(point));
+        let points: Option<Vec<_>> = match self.library.bent(object, self.shown_time()) {
+            Some(bent) => bent.points().map(seen).collect(),
+            None => {
+                let points = self.library.outer_points(object).iter();
+                points.copied().map(seen).collect()
+            }
+        };
         Some(around(points?))
     }
 

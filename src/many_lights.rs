@@ -69,6 +69,7 @@ pub struct Inputs<'a> {
     pub views: &'a wgpu::BindingResource<'a>,
     pub gbuffer: &'a [TextureView; 3],
     pub depth: &'a TextureView,
+    pub traits: &'a TextureView,
 }
 
 pub struct ManyLights {
@@ -200,6 +201,7 @@ fn bind_rays(
             (11, inputs.clusters.as_entire_binding()),
             (12, view(output)),
             (13, inputs.views.clone()),
+            (14, view(inputs.traits)),
             (23, data.uvs.as_entire_binding()),
             (24, view(&data.colors)),
             (25, view(&data.values)),

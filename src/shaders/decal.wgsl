@@ -106,13 +106,10 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
         let at = GraphPlace(
             place.uv, place.uv_x, place.uv_y, place.x, place.y, position, normal,
             normalize(frame.camera_position.xyz - position), frame.jitter.z,
-            image_lies(normal, place));
+            graph_lies(normal, place), decal.model, 0.5, 1.0, FAR_BEHIND, vec3f(0.0));
         alpha *= saturate(graph_mask(material.graph, material.parameters, at));
         let made = run_graph(material.graph, material.parameters, at);
-        surface.color = saturate(made.color);
-        surface.roughness = clamp(made.roughness, 0.03, 1.0);
-        let bump = normalize(vec3f(made.normal.xy, max(made.normal.z, 0.001)));
-        surface.normal = bumpy_normal(normal, bump.xy * 0.5 + 0.5, place);
+        surface = graph_surface(surface, made, place);
     } else {
         let sizes = mat2x2f(place.uv_x, place.uv_y);
         surface = add_images(surface, material, place, sizes);

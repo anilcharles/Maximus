@@ -2,7 +2,8 @@ use maximus::*;
 
 script! {
     /// Walks with W A S D or the arrow keys, runs with Shift and jumps with Space. The camera
-    /// follows, and the mouse turns it.
+    /// follows, and the mouse turns it. A character with animations stands, walks, runs and jumps with
+    /// those that have such names.
     pub struct Player {
         /// Meters per second.
         pub speed: f32 = 4.0,
@@ -14,21 +15,46 @@ script! {
         pub camera_distance: f32 = 5.0,
         /// How far above its middle the camera looks, in meters.
         pub camera_height: f32 = 0.7,
+        /// How much damage the player takes until the game starts again.
+        pub health: f32 = 100.0,
         /// Whoever falls below this height starts again.
         pub lowest: f32 = -30.0,
         home: Vec3 = Vec3::ZERO,
         moving: Vec3 = Vec3::ZERO,
         fall: f32 = 0.0,
         on_floor: bool = false,
+        in_air: f32 = 0.0,
+        idle: String = String::new(),
+        walk: String = String::new(),
+        run: String = String::new(),
+        air: String = String::new(),
     }
 }
 
 const GRAVITY: f32 = 20.0;
+/// Seconds from one animation to the next.
+const FADE: f32 = 0.2;
+
+/// The animation with one of these words in its name. The shortest name is the plainest one.
+fn animation(all: &[String], words: &[&str]) -> String {
+    let fits = |word: &&str| {
+        let names = all
+            .iter()
+            .filter(|name| name.to_lowercase().contains(*word));
+        names.min_by_key(|name| name.len()).cloned()
+    };
+    words.iter().find_map(fits).unwrap_or_default()
+}
 
 impl Script for Player {
     fn start(&mut self, me: Object) {
         self.home = me.position();
         camera::follow(me, self.camera_distance, self.camera_height);
+        let all = me.animations();
+        self.idle = animation(&all, &["idle", "stand", "breath"]);
+        self.walk = animation(&all, &["walk"]);
+        self.run = animation(&all, &["run", "jog", "sprint"]);
+        self.air = animation(&all, &["fall", "jump", "air"]);
     }
 
     fn update(&mut self, me: Object, dt: f32) {
@@ -70,10 +96,62 @@ impl Script for Player {
 
         if way != Vec3::ZERO {
             me.face(me.position() + self.moving);
+            // Characters in files look the other way than everything else.
+            if !me.animations().is_empty() {
+                me.turn(vec3(0.0, 180.0, 0.0));
+            }
         }
+        self.animate(me, dt);
         if me.position().y < self.lowest {
             me.set_position(self.home);
             self.fall = 0.0;
+        }
+    }
+
+    fn hurt(&mut self, _me: Object, damage: f32, _by: Object) {
+        self.health -= damage;
+        show(format!("Health: {:.0}", self.health.max(0.0)));
+        if self.health <= 0.0 {
+            restart();
+        }
+    }
+}
+
+impl Player {
+    fn animate(&mut self, me: Object, dt: f32) {
+        if [&self.idle, &self.walk, &self.run, &self.air]
+            .iter()
+            .all(|name| name.is_empty())
+        {
+            return;
+        }
+        // Small steps down a stair are no jump.
+        self.in_air = if self.on_floor { 0.0 } else { self.in_air + dt };
+        if self.in_air > 0.15 && !self.air.is_empty() {
+            if self.idle.is_empty() {
+                // Standing may have stopped it.
+                me.set_animation_speed(1.0);
+            }
+            me.play_and_stay(&self.air, FADE);
+            return;
+        }
+        let all = [
+            (&*self.idle, 0.0),
+            (&*self.walk, self.speed),
+            (&*self.run, self.run_speed),
+        ];
+        let known: Vec<_> = all
+            .into_iter()
+            .filter(|(name, _)| !name.is_empty())
+            .collect();
+        let speed = self.moving.length();
+        if self.idle.is_empty() && speed < 0.1 {
+            me.set_animation_speed(0.0);
+        } else if !known.is_empty() {
+            if self.idle.is_empty() {
+                me.set_animation_speed(1.0);
+            }
+            me.mix(&known, speed, FADE);
         }
     }
 }

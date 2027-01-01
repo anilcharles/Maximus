@@ -29,21 +29,6 @@ fn ray_direction(uv: vec2f) -> vec3f {
     return normalize(world_position(uv, 0.01) - frame.camera_position.xyz);
 }
 
-// How much light a meter takes away.
-fn fog_density(height: f32) -> f32 {
-    return frame.horizon.w * exp(-clamp(height * frame.air.x, -4.0, 60.0));
-}
-
-// The same for all the way to somewhere.
-fn fog_depth(start: f32, end: f32, distance: f32) -> f32 {
-    let rise = (end - start) * frame.air.x;
-    var average = fog_density((start + end) * 0.5);
-    if abs(rise) > 0.01 {
-        average = abs(fog_density(start) - fog_density(end)) / abs(rise);
-    }
-    return average * distance;
-}
-
 fn spread(c: f32, g: f32) -> f32 {
     let d = 1.0 + g * g - 2.0 * g * c;
     return (1.0 - g * g) / (4.0 * PI * d * sqrt(d));

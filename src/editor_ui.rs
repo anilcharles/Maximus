@@ -33,6 +33,7 @@ use crate::{
     scene_tabs::SceneAct,
     scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
+    scripts::Start,
     settings::{PRESETS, SCALES, Settings},
     still_denoiser,
     technique_ui::NOT_TRACED,
@@ -48,6 +49,11 @@ pub const COMMAND: &str = if cfg!(target_os = "macos") {
     "⌘ "
 } else {
     "Ctrl "
+};
+pub const ALT: &str = if cfg!(target_os = "macos") {
+    "⌥ "
+} else {
+    "Alt "
 };
 pub const SHIFT: &str = if cfg!(target_os = "macos") {
     "⇧ "
@@ -370,8 +376,9 @@ impl Editor {
             menu_line(ui);
             let command = Command::Code(CodeAct::AddPlayer);
             self.item(ui, "Add Player", "", editable, command);
-            let command = Command::Code(CodeAct::New(Vec::new()));
-            self.item(ui, "New Code File", "", editable, command);
+            let command = Command::Code(CodeAct::AddEnemy);
+            self.item(ui, "Add Enemy", "", editable, command);
+            self.new_code_items(ui, editable);
             let command = Command::Code(CodeAct::Import);
             self.item(ui, "Import Code File…", "", editable, command);
             let missing = self.builds.can_set_up();
@@ -824,7 +831,8 @@ impl Editor {
                 // Next to the tools in a small window, there is only room for the chosen one, or
                 // for none. The menus at the top and a right click in the scene have them too.
                 let room = ui.available_width();
-                if room >= 350.0 {
+                let speed = self.speed_button_width(ui);
+                if room >= 350.0 + speed {
                     self.mode_buttons(ui);
                 } else if room >= 105.0 {
                     self.mode_menu(ui);
@@ -833,6 +841,8 @@ impl Editor {
                 if ui.available_width() >= self.view_button_width(ui) {
                     self.view_button(ui);
                 }
+                // A menu that isn't drawn isn't open either.
+                self.shows_speeds = ui.available_width() >= speed && self.speed_button(ui);
             });
         });
         self.mesh_bar(ui);
@@ -905,6 +915,7 @@ impl Editor {
     }
 
     fn navigate(&mut self, ui: &Ui, response: &Response) {
+        let scrolling = self.walk.scrolling;
         let moved = ui.input(|input| input.pointer.delta());
         if response.dragged_by(PointerButton::Middle) {
             self.pan(moved);
@@ -935,18 +946,9 @@ impl Editor {
             return;
         }
         let events = ui.input(|input| input.events.clone());
-        let is_closer = |event: &Event| match event {
-            Event::Zoom(factor) => *factor > 1.0,
-            Event::MouseWheel { delta, .. } => delta.y > 0.0,
-            _ => false,
-        };
-        // Once for each turn of the wheel.
-        if !self.walk.is_zooming() && events.iter().any(is_closer) {
-            self.aim();
-        }
         for event in events {
             match event {
-                Event::Zoom(factor) => self.walk.zoom(factor.ln()),
+                Event::Zoom(factor) => self.zoom_softly(factor.max(0.01).ln()),
                 Event::MouseWheel {
                     unit,
                     delta,
@@ -954,12 +956,12 @@ impl Editor {
                     ..
                 } => match unit {
                     // A trackpad. Only a mouse wheel moves in whole lines.
-                    MouseWheelUnit::Point if modifiers.shift => self.pan(delta),
+                    MouseWheelUnit::Point if modifiers.shift => self.pan(delta * scrolling),
                     MouseWheelUnit::Point if modifiers.command || modifiers.ctrl => {
-                        self.walk.zoom(delta.y * 0.01);
+                        self.zoom_softly(delta.y * 0.01);
                     }
-                    MouseWheelUnit::Point => self.walk.turn(delta),
-                    _ => self.walk.zoom(delta.y * 0.12),
+                    MouseWheelUnit::Point => self.walk.turn(delta * scrolling),
+                    _ => self.zoom_softly(delta.y * 0.12),
                 },
                 _ => {}
             }
@@ -1334,6 +1336,7 @@ impl Editor {
                 }
             });
         }
+        self.character_section(ui, index, object);
         self.script_sections(ui, object);
         if object.shape == Shape::Terrain {
             self.terrain_section(ui, index, object);
@@ -1477,9 +1480,17 @@ impl Editor {
                     object.subsurface != usual.subsurface,
                     |ui| {
                         let limits = 0.0..=crate::subsurface::FURTHEST;
-                        value_bar(ui, &mut object.subsurface, limits, false, " mm", Some(usual.subsurface)).on_hover_text(
-                            "How far light gets inside, as in skin, which has about 4 mm. Seen with \
-                             the technique Subsurface scattering, and not for what glows",
+                        value_bar(
+                            ui,
+                            &mut object.subsurface,
+                            limits,
+                            false,
+                            " mm",
+                            Some(usual.subsurface),
+                        )
+                        .on_hover_text(
+                            "How far light gets inside, as in skin, which has about 4 mm. Realtime \
+                             needs the technique Subsurface scattering. Not for what glows",
                         );
                     },
                 );
@@ -1919,7 +1930,7 @@ impl Editor {
                         self.act(Act::Import(None));
                     }
                     if ui.button("New Code File").clicked() {
-                        self.code_act(CodeAct::New(Vec::new()));
+                        self.code_act(CodeAct::New(Vec::new(), Start::Script));
                     }
                     if ui.button("New Material").clicked() {
                         self.act(Act::New(Vec::new()));
@@ -2074,14 +2085,22 @@ impl Editor {
         });
     }
 
+    fn new_code_items(&mut self, ui: &mut Ui, editable: bool) {
+        for start in [Start::Script, Start::Enemy, Start::Game] {
+            let command = Command::Code(CodeAct::New(Vec::new(), start));
+            self.item(ui, start.label(), "", editable, command);
+        }
+    }
+
     /// What a right click in the assets offers, where nothing has a menu of its own.
     pub fn create_menu(&mut self, ui: &mut Ui, editable: bool) {
         let folder = FolderAct::New(Kind::Assets, Vec::new());
         self.new_folder_item(ui, "New Folder", folder, editable);
         let command = Command::Material(Act::New(Vec::new()));
         self.item(ui, "New Material", "", editable, command);
-        let command = Command::Code(CodeAct::New(Vec::new()));
-        self.item(ui, "New Code File", "", editable, command);
+        let command = Command::Material(Act::NewFunction);
+        self.item(ui, "New Material Function", "", editable, command);
+        self.new_code_items(ui, editable);
         menu_line(ui);
         let keys = format!("{SHIFT}{COMMAND}I");
         let command = Command::Material(Act::Import(None));
@@ -2721,9 +2740,9 @@ pub const EXPLAINED: [Technique; 29] = [
         name: "subsurface",
         title: "Subsurface scattering",
         about: "Light gets into skin and wax, which makes them soft.",
-        more: "For objects and materials whose Subsurface is above 0. Light comes out next to \
-               where it went in, red light the furthest. Only sees what is in the picture. Path \
-               tracing leaves it out.",
+        more: "For objects whose Subsurface is above 0, and materials with the Shading Model \
+               Subsurface. Light comes out next to where it went in, red light the furthest. Only \
+               sees what is in the picture. Path tracing always shows it.",
         is_light: true,
     },
     Technique {
@@ -2884,6 +2903,82 @@ pub mod tests {
             editor.run_commands();
             assert_eq!(editor.document.materials.len(), before + 1, "{target:?}");
         }
+    }
+
+    #[test]
+    fn the_speeds_of_the_camera_are_above_the_viewport() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        let find = |texts: &Texts, name: &str| {
+            let found = texts.iter().find(|(text, _)| text == name);
+            found.map(|(_, at)| *at)
+        };
+        let button = find(&draw(&mut editor, &context, Vec::new()), "4 m/s").unwrap();
+        click(&mut editor, &context, button, PointerButton::Primary);
+        assert!(editor.shows_speeds);
+        for name in ["Camera speed", "Scroll speed"] {
+            let texts = draw(&mut editor, &context, Vec::new());
+            let from = find(&texts, name).unwrap() + vec2(110.0, 0.0);
+            let to = from + vec2(40.0, 0.0);
+            let press = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let moved = egui::Event::PointerMoved;
+            draw(&mut editor, &context, vec![moved(from), press(from, true)]);
+            draw(&mut editor, &context, vec![moved(to)]);
+            draw(&mut editor, &context, vec![press(to, false)]);
+            assert!(editor.shows_speeds, "it stays open");
+        }
+        assert!(editor.walk.speed > 5.0, "{}", editor.walk.speed);
+        assert!(editor.walk.scrolling > 1.2, "{}", editor.walk.scrolling);
+        // The button doesn't move under what is open.
+        let texts = draw(&mut editor, &context, Vec::new());
+        let text = crate::walk::speed_text(editor.walk.speed);
+        assert!((find(&texts, &text).unwrap().x - button.x).abs() < 12.0);
+        click(
+            &mut editor,
+            &context,
+            pos2(600.0, 400.0),
+            PointerButton::Primary,
+        );
+        draw(&mut editor, &context, Vec::new());
+        assert!(!editor.shows_speeds);
+    }
+
+    #[test]
+    fn scrolling_is_as_fast_as_was_chosen() {
+        let zoomed = |scrolling: f32| {
+            let mut editor = Editor::new(None, None);
+            editor.run_now(Command::New);
+            editor.walk.set_scrolling(scrolling);
+            let context = egui::Context::default();
+            apply_style(&context);
+            let at = egui::Event::PointerMoved(pos2(600.0, 400.0));
+            draw(&mut editor, &context, vec![at]);
+            let before = editor.distance;
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                // Away, because coming closer depends on what is there.
+                delta: vec2(0.0, -1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            };
+            draw(&mut editor, &context, vec![wheel]);
+            while editor.walk.is_moving() {
+                editor.move_view(1.0 / 60.0);
+            }
+            (editor.distance / before).ln()
+        };
+        let usual = zoomed(1.0);
+        assert!(usual > 0.0);
+        assert!((zoomed(3.0) / usual - 3.0).abs() < 0.01);
     }
 
     #[test]

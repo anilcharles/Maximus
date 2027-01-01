@@ -17,7 +17,7 @@ use crate::{
     editor_ui::CODE_FOLDER,
     file_window::Purpose,
     graph_ui::{Held, Menu, View},
-    material_graph::{Displacement, Graph, Kind, Pin, Value},
+    material_graph::{Blend, Displacement, Graph, Kind, Pin, Shading, Value},
     material_preview::Shown,
     materials::{ImageAsset, MaterialAsset, Source, by_id},
     model::Image,
@@ -31,6 +31,10 @@ pub enum Act {
     New(Vec<usize>),
     /// Makes a material that shows an image, for objects.
     FromImage(u32, Vec<usize>),
+    /// A material that others can use as a node.
+    NewFunction,
+    /// Makes a function of nodes of a material, which then uses it.
+    Collapse(u32, Vec<u32>),
     /// Makes an instance of a material. Objects can get it at once.
     Instance(u32, Vec<usize>),
     Rename(u32, String),
@@ -93,10 +97,19 @@ pub enum Edit {
     Note(u32, String),
     /// Lets the wire to an input go through a new point.
     Reroute(Pin, [f32; 2]),
+    /// Gives a Reroute a name, by which it can be used elsewhere.
+    NameReroute(u32),
+    /// Puts the nodes of a function in the place of the node that uses it.
+    Expand(u32),
+    /// What a function does.
+    About(String),
     /// How the displacement moves the surface.
     Displace(Displacement),
-    /// Whether there are holes, and from which value of the mask on.
-    Blend(bool, f32),
+    /// What happens to what is behind it, and from which value of the mask on it has no hole.
+    Blend(Blend, f32),
+    TwoSided(bool),
+    /// How light acts on it.
+    Shade(Shading),
     /// How much light shines through, and how far it gets inside.
     Inside(f32, f32),
     /// Removes the nodes that change nothing.
@@ -152,6 +165,9 @@ pub struct MaterialTabs {
     pub rename: bool,
     /// What the preview is put on: a ball, a cube or a plane.
     pub shape: usize,
+    /// Nodes that have nothing to do with the selected ones are nearly invisible.
+    pub only_related: bool,
+    pub show_code: bool,
     /// How far it was turned, in radians.
     pub turned: [f32; 2],
     pub pictures: HashMap<u32, (Arc<Image>, TextureHandle)>,
@@ -441,6 +457,13 @@ impl Editor {
 
     /// Does something with materials. Returns the id of what was made, if anything was.
     pub fn act_now(&mut self, act: Act) -> Result<Option<u32>, String> {
+        let result = self.do_act(act);
+        // What uses a function has to know how it is now.
+        self.document.link_functions();
+        result
+    }
+
+    fn do_act(&mut self, act: Act) -> Result<Option<u32>, String> {
         let unknown = |id: u32| format!("There is no material {id}.");
         match act {
             Act::New(objects) => {
@@ -460,6 +483,42 @@ impl Editor {
                     self.searches[1].clear();
                 }
                 return Ok(Some(id));
+            }
+            Act::NewFunction => {
+                let source = Source::Nodes {
+                    graph: Graph::new_function(),
+                    draft: None,
+                };
+                let folder = self.seen_asset_folder().filter(|_| !self.materials.quiet);
+                let id = self.document.add_material("Function", source);
+                self.document.material_mut(id)?.folder = folder;
+                if !self.materials.quiet {
+                    self.choose(Asset::Material(id));
+                    self.open_below(Below::Assets);
+                    self.searches[1].clear();
+                }
+                return Ok(Some(id));
+            }
+            Act::Collapse(id, nodes) => {
+                let known = self.document.material(id).ok_or_else(|| unknown(id))?;
+                let mut next = known.draft().ok_or("An instance has no nodes.")?.clone();
+                let folder = known.folder.clone();
+                let highest = self.document.materials.iter().map(|known| known.id).max();
+                let new = highest.unwrap_or(0) + 1;
+                if let Source::Nodes { graph, .. } = &known.source {
+                    next.reserved = graph.highest_id();
+                }
+                let (graph, node) = next.collapse(&nodes, new)?;
+                let source = Source::Nodes { graph, draft: None };
+                let made = self.document.add_material("Function", source);
+                self.document.material_mut(made)?.folder = folder;
+                self.document.link(&mut next);
+                self.take_graph(id, next)?;
+                if self.materials.shown == Some(id) && !self.materials.quiet {
+                    self.materials.nodes = vec![node];
+                    self.materials.say("Made a function of these nodes", false);
+                }
+                return Ok(Some(made));
             }
             Act::FromImage(image, objects) => {
                 let known = self
@@ -484,7 +543,7 @@ impl Editor {
                     object.is_some_and(|object| object.shape == Shape::Decal)
                 };
                 if input == "base_color" && !objects.is_empty() && objects.iter().all(is_decal) {
-                    graph.masked = true;
+                    graph.blend = Blend::Masked;
                     graph.connect(node, "a", 1, "opacity_mask")?;
                 }
                 let source = Source::Nodes { graph, draft: None };
@@ -537,7 +596,10 @@ impl Editor {
                 let known = self.document.material(id).ok_or_else(|| unknown(id))?;
                 let users = self.document.users(id);
                 let children = self.document.instances(id).count();
+                let callers = self.document.callers(id);
+                let caller = callers.map(|known| known.name.clone()).next();
                 let reason = match (users, children) {
+                    _ if let Some(caller) = caller => Some(format!("{caller} uses it as a node")),
                     (0, 0) => None,
                     (0, 1) => Some("a Material Instance follows it".into()),
                     (0, _) => Some(format!("{children} Material Instances follow it")),
@@ -704,6 +766,7 @@ impl Editor {
         let rename = matches!(
             edit,
             Edit::MakeParameter(_)
+                | Edit::NameReroute(_)
                 | Edit::Add {
                     kind: Kind::Comment,
                     ..
@@ -720,6 +783,8 @@ impl Editor {
                 for (setting, value) in settings {
                     next.set(node, &setting, value)?;
                 }
+                // Its function says which pins it has.
+                self.document.link(&mut next);
                 if let Some(pin) = wire {
                     let other = next.fitting(&pin, node);
                     next.join(&pin, &other.ok_or("Nothing of this node fits there.")?)?;
@@ -770,20 +835,28 @@ impl Editor {
                 made = Some(node);
                 selected = Some(vec![node]);
             }
+            Edit::NameReroute(node) => {
+                next.name_reroute(node)?;
+                selected = Some(vec![node]);
+            }
+            Edit::Expand(node) => selected = Some(next.expand(node)?),
+            Edit::About(about) => next.about = about.trim().into(),
             Edit::Displace(displacement) => next.displacement = displacement.limited(),
-            Edit::Blend(masked, clip) => {
+            Edit::TwoSided(two_sided) => next.two_sided = two_sided,
+            Edit::Blend(blend, clip) => {
                 if !clip.is_finite() {
                     return Err("That number is too large.".into());
                 }
-                (next.masked, next.clip) = (masked, clip);
+                (next.blend, next.clip) = (blend, clip);
             }
             Edit::Inside(translucent, subsurface) => {
                 if !translucent.is_finite() || !subsurface.is_finite() {
                     return Err("That number is too large.".into());
                 }
-                next.translucent = translucent.clamp(0.0, 1.0);
-                next.subsurface = subsurface.clamp(0.0, crate::subsurface::FURTHEST);
+                let subsurface = subsurface.clamp(0.0, crate::subsurface::FURTHEST);
+                next.let_in(translucent.clamp(0.0, 1.0), subsurface);
             }
+            Edit::Shade(shading) => next.shade(shading),
             Edit::Clean => {
                 let unused = next.unused();
                 next.remove(&unused);
@@ -794,19 +867,8 @@ impl Editor {
                 }
             }
         }
-        next.reserved = 0;
-        let Source::Nodes { graph, draft } = &mut self.document.material_mut(id)?.source else {
-            return Ok(None);
-        };
-        // Nothing has to be applied if the scene looks the same.
-        if graph.differs_only_in_layout(&next) || graph.looks_like(&next) {
-            let renamed = next.renamed(graph);
-            *graph = next;
-            *draft = None;
-            self.document.rename_values(id, &renamed);
-        } else {
-            *draft = Some(next);
-        }
+        self.document.link(&mut next);
+        self.take_graph(id, next)?;
         if self.materials.shown == Some(id) {
             self.materials.check(&self.document);
             if let Some(nodes) = selected.filter(|_| !self.materials.quiet) {
@@ -815,6 +877,69 @@ impl Editor {
             }
         }
         Ok(made)
+    }
+
+    /// Gives a material other nodes, which wait to be applied if the scene would look different.
+    fn take_graph(&mut self, id: u32, mut next: Graph) -> Result<(), String> {
+        next.reserved = 0;
+        let Source::Nodes { graph, draft } = &mut self.document.material_mut(id)?.source else {
+            return Ok(());
+        };
+        // Nothing has to be applied if the scene looks the same. What the results of a function are
+        // can't be seen in it.
+        let is_function = graph.is_function() || next.is_function();
+        if graph.differs_only_in_layout(&next) || !is_function && graph.looks_like(&next) {
+            let renamed = next.renamed(graph);
+            *graph = next;
+            *draft = None;
+            self.rename_everywhere(id, &renamed);
+        } else {
+            *draft = Some(next);
+        }
+        Ok(())
+    }
+
+    /// Lets instances keep the values of renamed parameters, also those of materials that use this
+    /// one as a function.
+    fn rename_everywhere(&mut self, id: u32, renamed: &[(String, String, bool)]) {
+        if renamed.is_empty() {
+            return;
+        }
+        let uses = |material: &&Arc<MaterialAsset>| {
+            matches!(&material.source, Source::Nodes { graph, .. }
+                if graph.linked.functions.contains_key(&id))
+        };
+        let users = self.document.materials.iter().filter(uses);
+        let names = |material: &MaterialAsset| -> Vec<String> {
+            let Source::Nodes { graph, .. } = &material.source else {
+                return Vec::new();
+            };
+            let parameters = graph.parameters().into_iter();
+            parameters.map(|node| node.title()).collect()
+        };
+        let users: Vec<(u32, Vec<String>)> = users
+            .map(|material| (material.id, names(material)))
+            .collect();
+        self.document.rename_values(id, renamed);
+        self.document.link_functions();
+        for (user, before) in users {
+            // It can have parameters of its own with the old name or the new one.
+            let Some(known) = self.document.material(user) else {
+                continue;
+            };
+            let names = names(known);
+            let renamed: Vec<_> = renamed
+                .iter()
+                .filter(|(_, new, _)| {
+                    let is_gone = renamed.iter().any(|(old, ..)| old == new);
+                    is_gone || !before.contains(new)
+                })
+                .map(|(old, new, is_left)| {
+                    (old.clone(), new.clone(), *is_left || names.contains(old))
+                })
+                .collect();
+            self.document.rename_values(user, &renamed);
+        }
     }
 
     fn apply(&mut self, id: u32) -> Result<(), String> {
@@ -830,7 +955,7 @@ impl Editor {
         let renamed = next.renamed(graph);
         *graph = next.clone();
         *draft = None;
-        self.document.rename_values(id, &renamed);
+        self.rename_everywhere(id, &renamed);
         Ok(())
     }
 
