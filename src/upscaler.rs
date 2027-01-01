@@ -122,7 +122,7 @@ pub use metal::{Sent, Upscaler};
 /// Other systems report a lost graphics card themselves.
 #[cfg(not(target_os = "macos"))]
 #[derive(Default)]
-pub struct Sent;
+pub struct Sent {}
 
 #[cfg(not(target_os = "macos"))]
 impl Sent {

@@ -1049,6 +1049,10 @@ impl Editor {
                 }
                 continue;
             }
+            // The view is in the middle of it, and its box would be lines across the whole picture.
+            if object.shape == Shape::Terrain {
+                continue;
+            }
             // Too close to see all of it, so only the edges of its box are cut off correctly.
             let corners = self.box_around(object);
             for corner in 0..8 {
