@@ -1,6 +1,6 @@
 //! The colors, fonts and controls that the editor is made of.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egui::{
     Align, Align2, Color32, CornerRadius, DragValue, FontData, FontDefinitions, FontFamily, FontId,
@@ -467,41 +467,50 @@ struct Listing {
     used: Option<usize>,
 }
 
+/// Shared, because a value in egui's memory is copied each time that it is read, and every entry reads
+/// it.
+type SharedListing = Arc<Mutex<Listing>>;
+
 fn listing_id() -> egui::Id {
     egui::Id::unique("listing the menus")
+}
+
+fn listing(ui: &Ui) -> Option<SharedListing> {
+    ui.data(|data| data.get_temp(listing_id()))
+}
+
+fn opened(listing: &SharedListing) -> MutexGuard<'_, Listing> {
+    listing.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Lists the entries of the menus that `menus` shows. Uses one of them if its place in
 /// that list is given, just as a click on it would.
 pub fn list_menus(ui: &mut Ui, used: Option<usize>, menus: impl FnOnce(&mut Ui)) -> Vec<MenuEntry> {
-    let listing = Listing {
+    let listing = SharedListing::new(Mutex::new(Listing {
         used,
         ..Listing::default()
-    };
-    ui.data_mut(|data| data.insert_temp(listing_id(), listing));
+    }));
+    ui.data_mut(|data| data.insert_temp(listing_id(), listing.clone()));
     hidden(ui, 245.0, menus);
-    let done = ui.data_mut(|data| data.remove_temp::<Listing>(listing_id()));
-    done.unwrap_or_default().found
+    ui.data_mut(|data| data.remove::<SharedListing>(listing_id()));
+    std::mem::take(&mut opened(&listing).found)
 }
 
 pub fn is_listing(ui: &Ui) -> bool {
-    ui.data(|data| data.get_temp::<Listing>(listing_id()).is_some())
+    listing(ui).is_some()
 }
 
 /// What the next entries are in, while the menus are listed.
 pub fn list_menu(ui: &Ui, name: &str) {
-    ui.data_mut(|data| {
-        if let Some(mut listing) = data.get_temp::<Listing>(listing_id()) {
-            listing.menu = name.into();
-            data.insert_temp(listing_id(), listing);
-        }
-    });
+    if let Some(listing) = listing(ui) {
+        opened(&listing).menu = name.into();
+    }
 }
 
 /// An entry of a menu. Returns true if it was chosen.
 pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: bool) -> bool {
-    let listed = ui.data_mut(|data| {
-        let mut listing = data.get_temp::<Listing>(listing_id())?;
+    if let Some(listing) = listing(ui) {
+        let mut listing = opened(&listing);
         let entry = MenuEntry {
             menu: listing.menu.clone(),
             name: name.into(),
@@ -511,10 +520,6 @@ pub fn menu_item(ui: &mut Ui, name: &str, keys: &str, chosen: bool, enabled: boo
         };
         let is_used = enabled && listing.used == Some(listing.found.len());
         listing.found.push(entry);
-        data.insert_temp(listing_id(), listing);
-        Some(is_used)
-    });
-    if let Some(is_used) = listed {
         return is_used;
     }
     ui.set_width(245.0);

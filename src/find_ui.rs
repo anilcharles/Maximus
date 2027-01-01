@@ -56,7 +56,7 @@ struct Group {
 
 /// How well a name fits what is typed, from 0 for not at all. Both are in lower case.
 fn fit(name: &str, about: &str, words: &str) -> u32 {
-    let (name, about) = (name.to_lowercase(), about.to_lowercase());
+    let name = name.to_lowercase();
     if name.starts_with(words) {
         4
     } else if name.split_whitespace().any(|word| word.starts_with(words)) {
@@ -64,6 +64,7 @@ fn fit(name: &str, about: &str, words: &str) -> u32 {
     } else if name.contains(words) {
         2
     } else {
+        let about = about.to_lowercase();
         let has = |word: &str| name.contains(word) || about.contains(word);
         u32::from(words.split_whitespace().all(has))
     }
