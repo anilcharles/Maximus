@@ -66,8 +66,21 @@ impl Kind {
 
     /// What a part most likely is, going by its name. None if it doesn't look loose.
     pub fn of_name(name: &str) -> Option<Self> {
-        let name = name.to_lowercase();
-        let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+        // Whole words or the start of one, so that a chair isn't hair and a landscape no cape.
+        let mut spaced = String::new();
+        let mut was_small = false;
+        for letter in name.chars() {
+            if letter.is_uppercase() && was_small {
+                spaced.push(' ');
+            }
+            was_small = letter.is_lowercase();
+            spaced.extend(letter.to_lowercase());
+        }
+        let names: Vec<&str> = (spaced.split(|letter: char| !letter.is_alphabetic())).collect();
+        let has = |words: &[&str]| {
+            let starts = |name: &&str| words.iter().any(|word| name.starts_with(word));
+            names.iter().any(starts)
+        };
         // Hair that is too short to swing.
         if has(&["eyebrow", "eyelash", "brow", "lash"]) {
             None
@@ -206,8 +219,12 @@ struct Link {
 pub struct Net {
     /// The mesh that it is made from.
     mesh: Weak<Mesh>,
+    /// The rest of the character, which it bumps into.
+    body: Vec<Weak<Mesh>>,
     /// The vertices of the mesh, which follow the points as if those were joints.
     pub skin: Vec<SkinVertex>,
+    /// Where the points are in the space of the object when nothing plays.
+    rests: Vec<Vec3>,
     /// Where the points are before bones move them, and which those are.
     points: Vec<SkinVertex>,
     /// Those that are held go where the bones take them.
@@ -276,7 +293,7 @@ fn clusters(
 }
 
 /// The sticks in a body, one for each joint that enough of it follows.
-fn sticks(body: &[&Mesh], rig: &Rig) -> Vec<Stick> {
+fn sticks(body: &[&Arc<Mesh>], rig: &Rig) -> Vec<Stick> {
     // Where each joint turns.
     let turns: Vec<Vec3> = (rig.joints.iter())
         .map(|joint| joint.inverse.inverse().w_axis.truncate())
@@ -348,7 +365,7 @@ fn nearest_on([a, b]: [Vec3; 2], place: Vec3) -> (Vec3, f32) {
 
 impl Net {
     /// Nothing if the mesh has no bones. `body` is the rest of the character.
-    pub fn new(mesh: &Arc<Mesh>, loose: &Loose, body: &[&Mesh], rig: &Rig) -> Option<Self> {
+    pub fn new(mesh: &Arc<Mesh>, loose: &Loose, body: &[&Arc<Mesh>], rig: &Rig) -> Option<Self> {
         if mesh.skin.is_empty() {
             return None;
         }
@@ -585,6 +602,7 @@ impl Net {
         let room = room.collect();
         Some(Self {
             mesh: Arc::downgrade(mesh),
+            body: body.iter().map(|mesh| Arc::downgrade(mesh)).collect(),
             skin,
             held,
             down,
@@ -599,11 +617,17 @@ impl Net {
             sticks,
             room,
             points,
+            rests,
         })
     }
 
     pub fn is_of(&self, mesh: &Arc<Mesh>) -> bool {
         self.mesh.as_ptr() == Arc::as_ptr(mesh)
+    }
+
+    pub fn is_around(&self, body: &[&Arc<Mesh>]) -> bool {
+        let same = |(known, mesh): (&Weak<Mesh>, &&Arc<Mesh>)| known.as_ptr() == Arc::as_ptr(mesh);
+        self.body.len() == body.len() && self.body.iter().zip(body).all(same)
     }
 
     pub fn len(&self) -> usize {
@@ -815,6 +839,26 @@ impl Hanging {
         passed: f32,
     ) {
         let size = self.object.determinant().abs().cbrt();
+        // How much larger the way between two points is than it was modelled. An object can be stretched in
+        // one direction only.
+        let scale = glam::Mat3::from_mat4(self.object);
+        let axes = [scale.x_axis, scale.y_axis, scale.z_axis].map(Vec3::length);
+        let is_even = axes.iter().all(|axis| (axis - size).abs() < size * 1e-3);
+        let grown = |[a, b]: [usize; 2]| {
+            let way = net.rests[b] - net.rests[a];
+            match is_even || way == Vec3::ZERO {
+                true => size,
+                false => (scale * way).length() / way.length(),
+            }
+        };
+        let lengths = |links: &[Link]| -> Vec<f32> {
+            let one = |link: &Link| link.length * grown(link.ends.map(|at| at as usize));
+            links.iter().map(one).collect()
+        };
+        let (links, bends) = (lengths(&net.links), lengths(&net.bends));
+        let tethers: Vec<f32> = (net.tethers.iter().enumerate())
+            .map(|(at, &(from, way))| way * grown([from as usize, at]) * 1.02)
+            .collect();
         let steps = (passed * STEPS).ceil().max(1.0);
         let h = passed / steps;
         let touches = self.touches(net, loose, sticks, size);
@@ -835,8 +879,11 @@ impl Hanging {
         let lowest = sticks
             .iter()
             .flat_map(|(ends, radius)| ends.map(|end| end.y - radius));
-        let floor = lowest.fold(f32::MAX, f32::min);
-        let floor = if floor == f32::MAX { f32::MIN } else { floor };
+        // A robe can have no legs below it.
+        let own = follows.iter().flat_map(|places| places.iter());
+        let floor = lowest
+            .chain(own.map(|place| place.y))
+            .fold(f32::MAX, f32::min);
         let winds: Vec<Vec3> = (self.places.iter())
             .map(|place| air.at(*place + self.origin, self.time) * loose.wind)
             .collect();
@@ -882,20 +929,20 @@ impl Hanging {
                 self.places[at] += *speed * h;
                 self.places[at] = self.places[at].lerp(goal, back[at]);
             }
-            for link in &net.links {
+            for (link, length) in net.links.iter().zip(&links) {
                 // Only part of the way at once. If each went all the way, they would shake each other, and
                 // cloth that lies close to a body would never come to rest.
-                self.hold(net, link, size, 2.0);
+                self.hold(net, link, *length, 2.0);
             }
-            for link in &net.bends {
-                self.hold(net, link, size, give);
+            for (link, length) in net.bends.iter().zip(&bends) {
+                self.hold(net, link, *length, give);
             }
-            for (at, &(from, way)) in net.tethers.iter().enumerate() {
+            for (at, &(from, _)) in net.tethers.iter().enumerate() {
                 if net.held[at] {
                     continue;
                 }
                 let from = self.places[from as usize];
-                let (away, most) = (self.places[at] - from, way * size * 1.02);
+                let (away, most) = (self.places[at] - from, tethers[at]);
                 if away.length_squared() > most * most {
                     self.places[at] = from + away.normalize() * most;
                 }
@@ -934,7 +981,7 @@ impl Hanging {
     }
 
     /// Brings two points closer to how far apart they want to be. `give` is how easily they stay otherwise.
-    fn hold(&mut self, net: &Net, link: &Link, size: f32, give: f32) {
+    fn hold(&mut self, net: &Net, link: &Link, wanted: f32, give: f32) {
         let [a, b] = link.ends.map(|at| at as usize);
         let [free_a, free_b] = [a, b].map(|at| if net.held[at] { 0.0 } else { 1.0 });
         let between = self.places[b] - self.places[a];
@@ -943,7 +990,7 @@ impl Hanging {
         if length <= 1e-9 || sum <= 0.0 {
             return;
         }
-        let by = between * ((length - link.length * size) / (length * sum));
+        let by = between * ((length - wanted) / (length * sum));
         self.places[a] += by * free_a;
         self.places[b] -= by * free_b;
     }
@@ -1012,12 +1059,18 @@ impl Swinging {
         let distance = now.object.w_axis.truncate().distance(air.eye);
         let near = 1.0 - ((distance - FAR[0]) / (FAR[1] - FAR[0])).clamp(0.0, 1.0);
         if near <= 0.0 {
-            self.hanging = None;
+            // Another camera can be near it, so what is known stays.
             return Hanging::new(&self.net, &now).joints(&self.net, &now, 0.0);
         }
-        let follows = |known: &Hanging| (0.0..=0.5).contains(&(time - known.time));
+        let follows = |known: &Hanging| (time - known.time).abs() <= 0.5;
         let hanging = match self.hanging.take().filter(follows) {
-            Some(known) => self.hanging.insert(known),
+            Some(mut known) => {
+                // On the ruler, time can also go back. Then it swings on from how it was.
+                known.time = known.time.min(time - (known.time - time));
+                self.hanging.insert(known)
+            }
+            // Nobody sees how it starts there.
+            None if near < 0.5 => self.hanging.insert(Hanging::new(&self.net, &now)),
             None => {
                 // Any other moment: what came before it says how it hangs. Before the start, its owner stood
                 // still.
@@ -1034,7 +1087,8 @@ impl Swinging {
                 hanging
             }
         };
-        if time > hanging.time {
+        // Less time than that says nothing of how fast something goes, so it adds up first.
+        if time - hanging.time > 0.001 {
             hanging.step(&self.net, &self.loose, &now, air);
         } else {
             // Also while nothing moves, somebody can turn the whole character.
@@ -1133,7 +1187,7 @@ mod tests {
     }
 
     fn swinging(mesh: &Arc<Mesh>, loose: &Loose) -> Swinging {
-        let net = Net::new(mesh, loose, &[&body()], &rig()).unwrap();
+        let net = Net::new(mesh, loose, &[&Arc::new(body())], &rig()).unwrap();
         Swinging::new(Arc::new(net), loose.clone())
     }
 
@@ -1230,6 +1284,43 @@ mod tests {
         });
         println!("{moments:?} in the wind");
         assert!(moments.iter().sum::<f32>() / 6.0 > still + 0.06);
+    }
+
+    #[test]
+    fn it_fits_a_stretched_character_and_one_without_legs() {
+        let mesh = Arc::new(cloak(26, 24, 0.24));
+        let loose = Kind::Cloth.usual("Cloak");
+        let tall = |_| Mat4::from_scale(Vec3::new(1.0, 2.0, 1.0));
+        let low = |places: &[Vec3]| places.iter().fold(f32::MAX, |low, at| low.min(at.y));
+        let hangs = after(&mut swinging(&mesh, &loose), 2.0, 60.0, tall, &CALM);
+        assert!((low(&hangs) - 0.2).abs() < 0.05, "{}", low(&hangs));
+        // Only its upper body is a mesh.
+        let mut bust = body();
+        bust.skin.retain(|vertex| vertex.position[1] > 0.8);
+        let net = Net::new(&mesh, &loose, &[&Arc::new(bust)], &rig()).unwrap();
+        let mut one = Swinging::new(Arc::new(net), loose);
+        let hangs = after(&mut one, 2.0, 60.0, |_| Mat4::IDENTITY, &CALM);
+        assert!(low(&hangs) < 0.25, "{}", low(&hangs));
+        // Going back on the ruler, two pictures at almost the same time and a camera that is far away leave it
+        // as it is.
+        let stance = |time| Stance {
+            time,
+            object: Mat4::IDENTITY,
+            joints: vec![Mat4::IDENTITY],
+        };
+        let far = Breeze {
+            eye: Vec3::X * 500.0,
+            ..CALM
+        };
+        let mut before = one.hanging.as_ref().unwrap().places.clone();
+        for (time, breeze) in [(1.9, &CALM), (1.9001, &CALM), (1.91, &far), (1.92, &CALM)] {
+            one.update(&stance, time, breeze);
+            let now = one.hanging.as_ref().unwrap().places.clone();
+            let moved = now.iter().zip(&before).map(|(a, b)| a.distance(*b));
+            let most = moved.fold(0.0, f32::max);
+            assert!(most < 0.02, "{most} at {time}");
+            before = now;
+        }
     }
 
     #[test]
@@ -1348,5 +1439,7 @@ mod tests {
         assert_eq!(Kind::of_name("LongCloak"), Some(Kind::Cloth));
         assert_eq!(Kind::of_name("Eyelashes"), None);
         assert_eq!(Kind::of_name("Skin"), None);
+        assert_eq!(Kind::of_name("Chair"), None);
+        assert_eq!(Kind::of_name("landscape"), None);
     }
 }

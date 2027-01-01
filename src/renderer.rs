@@ -1058,10 +1058,8 @@ impl Renderer {
         } else {
             64
         };
-        let windy = frame.settings.has("wind");
-        let wind = windy.then(|| (self.scene.sky)(frame.time).weather.wind());
         self.breeze = Breeze {
-            wind: wind.unwrap_or_default(),
+            wind: (self.scene.sky)(frame.time).weather.wind(),
             eye: frame.camera.position,
         };
         let times = [frame.time, previous.time];

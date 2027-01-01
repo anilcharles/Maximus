@@ -152,7 +152,9 @@ fn graph_surface(plain: Surface, made: GraphResult, place: Place) -> Surface {
         if made.hair {
             surface.hair = true;
             // Strands run from the top of the image to its bottom.
-            surface.along = normalize(image_lies(plain.normal, place)[1] + vec3f(0.0, -1e-20, 0.0));
+            let strands = image_lies(plain.normal, place)[1];
+            let length = length(strands);
+            surface.along = select(basis(plain.normal)[1], strands / max(length, 1e-10), length > 1e-10);
             surface.stretch = 0.0;
             surface.metallic = 0.0;
             surface.messy = saturate(made.scatter);

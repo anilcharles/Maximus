@@ -203,9 +203,12 @@ impl Skinning {
             let before = match posed.last.take() {
                 Some((known, joints)) if known == previous_time => joints,
                 _ if time == previous_time => now.clone(),
-                // What swings wasn't followed back then.
-                _ if !posed.swinging.is_empty() => now.clone(),
-                _ => one.joints_at(previous_time),
+                _ => {
+                    let mut joints = one.joints_at(previous_time);
+                    // What swings wasn't followed back then.
+                    joints.extend(&now[joints.len()..]);
+                    joints
+                }
             };
             let (middle, end) = (posed.first + posed.count, posed.first + posed.count * 2);
             let mut differs = [false; 2];
@@ -301,18 +304,22 @@ fn swinging(scene: &Scene, last: Option<Skinning>) -> Vec<Vec<(usize, Swinging)>
                 let mut all = old[at].swinging.iter_mut();
                 all.find(|one| one.loose.part == loose.part && one.net.is_of(source))
             });
-            let fits = |known: &&Known| known.0 == Arc::as_ptr(source) && known.1.has_net_of(loose);
+            let is_body = |mesh: &&usize| !one.loose.iter().any(|(loose, _)| loose == *mesh);
+            let body = one.meshes.iter().filter(is_body);
+            let body: Vec<&Arc<Mesh>> = body.map(|&mesh| &scene.meshes[mesh]).collect();
+            let fits = |known: &&Known| {
+                known.0 == Arc::as_ptr(source)
+                    && known.1.has_net_of(loose)
+                    && known.2.is_around(&body)
+            };
             let known = nets.iter().find(fits).map(|known| known.2.clone());
             let known = known.or_else(|| {
-                let before = before.as_ref().filter(|one| one.loose.has_net_of(loose));
+                let before = before
+                    .as_ref()
+                    .filter(|one| one.loose.has_net_of(loose) && one.net.is_around(&body));
                 before.map(|one| one.net.clone())
             });
-            let net = known.or_else(|| {
-                let is_body = |mesh: &&usize| !one.loose.iter().any(|(loose, _)| loose == *mesh);
-                let body = one.meshes.iter().filter(is_body);
-                let body: Vec<&Mesh> = body.map(|&mesh| &*scene.meshes[mesh]).collect();
-                Net::new(source, loose, &body, &one.rig).map(Arc::new)
-            });
+            let net = known.or_else(|| Net::new(source, loose, &body, &one.rig).map(Arc::new));
             let Some(net) = net else {
                 continue;
             };

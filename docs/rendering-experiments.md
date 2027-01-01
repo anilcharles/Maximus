@@ -396,7 +396,8 @@ or with `--with high+occlusion`.
 
 Parts of a character can swing: a cloak, a skirt or hair. `src/cloth.rs` moves up to 1,400 points for each piece of cloth and
 1,600 for each part of hair on the processor, 480 times a second whatever the frame rate is. The graphics card then bends the mesh with
-them as it does with bones (`src/skinning.rs`), so shadows, motion blur and path tracing follow.
+them as it does with bones (`src/skinning.rs`), so shadows, motion blur and path tracing follow. The wind of the
+World tab moves them too, also without the technique `wind`, which is for plants.
 
 | Part | From |
 | --- | --- |

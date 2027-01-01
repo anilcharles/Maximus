@@ -2360,7 +2360,8 @@ impl Library {
 /// numbers are kept as `f32`, which is exact up to twice as much.
 const FILE_IMAGES: u32 = 1 << 23;
 
-/// Light acts on it as on hair. The rest is as the file of the model says.
+/// Light acts on it as on hair. The rest is as the file of the model says, but for bumps, because light only
+/// depends on where strands go.
 fn hair_graph(material: &Material) -> Graph {
     fill_hair(material).expect("every node has what is set and connected here")
 }
