@@ -12,7 +12,7 @@ use wgpu::BufferUsages as Usage;
 
 use crate::{
     mesh::{Mesh, Vertex},
-    scene::Scene,
+    scene::{Object, Scene},
     scene_data::MeshRange,
 };
 
@@ -63,6 +63,10 @@ pub struct Streaming {
     settled: Option<View>,
     /// Nothing was sent yet. After an edit, everything has to come back at once.
     is_new: bool,
+    /// Objects were somewhere else the last time.
+    is_edited: bool,
+    /// Made when the camera moves while nobody edits the scene.
+    places: Option<Places>,
 }
 
 /// Hands out parts of a buffer.
@@ -266,34 +270,154 @@ impl Geometry {
                 },
                 settled: None,
                 is_new: true,
+                is_edited: true,
+                places: None,
             }),
+        }
+    }
+}
+
+/// How large the parts of the world are that objects are sorted into, in meters.
+const CELL: f32 = 512.0;
+
+/// How large an object is, and how far its simplest version is from it.
+#[derive(Clone, Copy)]
+struct Ball {
+    center: Vec3,
+    radius: f32,
+    error: f32,
+}
+
+impl Ball {
+    fn of(object: &Object, mesh: &MeshRange, time: f32) -> Self {
+        let place = object.transform_at(time);
+        let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length_squared());
+        let scale = axes.into_iter().fold(0.0, f32::max).sqrt();
+        Self {
+            center: place.transform_point3(mesh.center),
+            radius: mesh.radius * scale,
+            error: mesh.lods.last().map_or(0.0, |(_, error)| *error) * scale,
+        }
+    }
+
+    fn urgency(&self, view: View) -> f32 {
+        let distance = (self.center.distance(view.position) - self.radius).max(0.1);
+        self.error / (view.detail * distance).max(1e-9)
+    }
+}
+
+/// The objects with one mesh in one part of the world.
+struct Cell {
+    /// Of the mesh in `Streaming::meshes`.
+    number: usize,
+    low: Vec3,
+    high: Vec3,
+    /// The largest of each.
+    radius: f32,
+    error: f32,
+    balls: Range<usize>,
+}
+
+/// Where the objects are, to find the closest without going through all of them.
+struct Places {
+    /// The objects that move, which can be anywhere.
+    moving: Vec<usize>,
+    cells: Vec<Cell>,
+    balls: Vec<Ball>,
+}
+
+impl Places {
+    fn new(moving: Vec<usize>, mut all: Vec<(usize, Ball)>) -> Self {
+        let cell = |(number, ball): &(usize, Ball)| {
+            let place = (ball.center / CELL).floor().as_ivec3();
+            (*number, place.x, place.z)
+        };
+        all.sort_unstable_by_key(cell);
+        let mut cells = Vec::new();
+        let mut first = 0;
+        for group in all.chunk_by(|a, b| cell(a) == cell(b)) {
+            let balls = || group.iter().map(|(_, ball)| ball);
+            cells.push(Cell {
+                number: group[0].0,
+                low: balls()
+                    .map(|ball| ball.center)
+                    .fold(Vec3::INFINITY, Vec3::min),
+                high: (balls().map(|ball| ball.center)).fold(Vec3::NEG_INFINITY, Vec3::max),
+                radius: balls().map(|ball| ball.radius).fold(0.0, f32::max),
+                error: balls().map(|ball| ball.error).fold(0.0, f32::max),
+                balls: first..first + group.len(),
+            });
+            first += group.len();
+        }
+        Self {
+            moving,
+            cells,
+            balls: all.into_iter().map(|(_, ball)| ball).collect(),
+        }
+    }
+
+    /// Raises what is in `urgent` to the most urgent object of each mesh.
+    fn find(&self, view: View, urgent: &mut [f32]) {
+        let most = |cell: &Cell| {
+            let closest = view.position.clamp(cell.low, cell.high);
+            let ball = Ball {
+                center: closest,
+                radius: cell.radius,
+                error: cell.error,
+            };
+            ball.urgency(view)
+        };
+        for cells in self.cells.chunk_by(|a, b| a.number == b.number) {
+            let known = &mut urgent[cells[0].number];
+            let mut order: Vec<_> = cells.iter().map(|cell| (most(cell), cell)).collect();
+            order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+            for (most, cell) in order {
+                if most <= *known {
+                    break;
+                }
+                let balls = self.balls[cell.balls.clone()].iter();
+                *known = balls.map(|ball| ball.urgency(view)).fold(*known, f32::max);
+            }
         }
     }
 }
 
 impl Streaming {
     /// How urgent each mesh is: above 1 if its simplest version looks different from the camera.
-    fn urgency(&self, scene: &Scene, meshes: &[MeshRange], view: View) -> Vec<f32> {
+    fn urgency(&mut self, scene: &Scene, meshes: &[MeshRange], view: View) -> Vec<f32> {
         let mut urgent = vec![0.0f32; self.meshes.len()];
-        for object in &scene.objects {
-            let Some(number) = self.numbers[object.mesh] else {
-                continue;
-            };
-            let mesh = &meshes[object.mesh];
-            let place = object.transform_at(view.time);
-            let axes = [place.x_axis, place.y_axis, place.z_axis].map(|axis| axis.length_squared());
-            let scale = axes.into_iter().fold(0.0, f32::max).sqrt();
-            let away = place.transform_point3(mesh.center).distance(view.position);
-            let distance = (away - mesh.radius * scale).max(0.1);
-            let error = mesh.lods.last().map_or(0.0, |(_, error)| *error) * scale;
-            urgent[number] = urgent[number].max(error / (view.detail * distance).max(1e-9));
+        let ball = |object: &Object| {
+            let number = self.numbers[object.mesh]?;
+            Some((number, Ball::of(object, &meshes[object.mesh], view.time)))
+        };
+        // While someone edits the scene, sorting everything would take longer than looking at it.
+        if std::mem::take(&mut self.is_edited) {
+            for (number, ball) in scene.objects.iter().filter_map(ball) {
+                urgent[number] = urgent[number].max(ball.urgency(view));
+            }
+            return urgent;
         }
+        let places = self.places.get_or_insert_with(|| {
+            let (moving, still) =
+                (0..scene.objects.len()).partition(|index| scene.objects[*index].motion.is_some());
+            let still: Vec<usize> = still;
+            let still = still.iter().map(|index| &scene.objects[*index]);
+            Places::new(moving, still.filter_map(ball).collect())
+        });
+        for (number, ball) in
+            (places.moving.iter()).filter_map(|index| ball(&scene.objects[*index]))
+        {
+            urgent[number] = urgent[number].max(ball.urgency(view));
+        }
+        places.find(view, &mut urgent);
         urgent
     }
 
     /// Call when objects are somewhere else, or there are others.
     pub fn objects_changed(&mut self) {
         self.settled = None;
+        self.places = None;
+        self.is_edited = true;
     }
 
     /// Whether a mesh with these lengths would fit if all of these were gone, gaps aside.
@@ -445,5 +569,40 @@ mod tests {
         assert_eq!(pool.take(6), Some(24..30));
         pool.give_back(&a);
         assert_eq!(pool.take(10), Some(10..20));
+    }
+
+    #[test]
+    fn the_most_urgent_object_is_found_without_looking_at_all() {
+        let random = &mut crate::random::Random::new(5);
+        let mut all: Vec<_> = (0..4000)
+            .map(|index| {
+                let center = Vec3::new(
+                    random.between(-3000.0, 3000.0),
+                    random.between(0.0, 900.0),
+                    random.between(-3000.0, 3000.0),
+                );
+                let ball = Ball {
+                    center,
+                    radius: random.between(0.1, 9.0),
+                    error: random.between(0.01, 0.3),
+                };
+                (index % 7, ball)
+            })
+            .collect();
+        let places = Places::new(Vec::new(), all.clone());
+        for step in 0..20 {
+            let view = View {
+                position: Vec3::new(step as f32 * 400.0 - 4000.0, 300.0, 50.0),
+                detail: 0.001,
+                time: 0.0,
+            };
+            let mut expected = [0.0f32; 8];
+            for (number, ball) in &mut all {
+                expected[*number] = expected[*number].max(ball.urgency(view));
+            }
+            let mut found = [0.0; 8];
+            places.find(view, &mut found);
+            assert_eq!(found, expected);
+        }
     }
 }
