@@ -4,12 +4,14 @@
 //! together, again and again, which gives a graph of clusters from exact to coarse. For every
 //! picture the graphics card picks clusters from it, each just exact enough for its distance, and
 //! draws them into the G-buffer, so that they are lit like everything else. After "A Deep Dive into
-//! Nanite Virtualized Geometry" (Karis et al., 2021), but the graphics card's own triangle drawing
-//! does all of it, because a software rasterizer needs 64-bit atomics that an M1 doesn't have.
+//! Nanite Virtualized Geometry" (Karis et al., 2021). Clusters of tiny triangles are drawn by a
+//! compute shader on graphics cards with 64-bit atomics: see small.rs. An M1 has none, and there the
+//! graphics card's own triangle drawing does all of it.
 //!
 //! Shadows and path tracing still use the meshes. See `docs/virtualized-geometry.md`.
 
 mod aggregate;
+pub mod small;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -20,8 +22,10 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, UVec2, Vec3, Vec4};
 use wgpu::BufferUsages as Usage;
+
+pub use small::SmallTriangles;
 
 use crate::{
     gfx,
@@ -42,7 +46,7 @@ const MOST_VISIBLE: u32 = 1 << 20;
 /// The most chunks of clusters that can be looked at in one frame.
 const MOST_CHUNKS: u64 = 1 << 22;
 /// The numbers of `Arguments` in shared.wgsl.
-const ARGUMENTS: usize = 21;
+const ARGUMENTS: usize = 22;
 /// The most triangles of each kind that there is room for. Plants are mostly of the last kind, and a
 /// forest draws about 27 million of theirs.
 const MOST_TRIANGLES: [u64; 3] = [8 << 20, 8 << 20, 32 << 20];
@@ -92,7 +96,8 @@ struct Params {
     first: [u32; 4],
     error_per_meter: f32,
     show_clusters: u32,
-    padding: [u32; 2],
+    small: f32,
+    padding: u32,
 }
 
 /// Must match `ClusterVertex` in draw.wgsl.
@@ -332,6 +337,7 @@ struct Buffers {
     empty_arguments: [u32; ARGUMENTS],
     /// How many groups of `cull_clusters` to run.
     dispatch: wgpu::Buffer,
+    small: Option<small::Buffers>,
 }
 
 pub struct VirtualizedGeometry {
@@ -339,6 +345,8 @@ pub struct VirtualizedGeometry {
     cull: [wgpu::ComputePipeline; 4],
     /// For clusters seen from the front only, from both sides, and with holes.
     draw: [wgpu::RenderPipeline; 3],
+    /// Draws clusters of tiny triangles, if the graphics card can do that.
+    small: Option<SmallTriangles>,
     params: wgpu::Buffer,
     buffers: Option<Buffers>,
     /// The scene's data is too large for this graphics card.
@@ -373,8 +381,13 @@ fn cull_source() -> String {
 }
 
 impl VirtualizedGeometry {
-    /// `draw` are the G-buffer's pipelines with `vs_cluster` of draw.wgsl.
-    pub fn new(device: &wgpu::Device, draw: [wgpu::RenderPipeline; 3]) -> Self {
+    /// `draw` are the G-buffer's pipelines with `vs_cluster` of draw.wgsl, and `resolve` the one with
+    /// resolve.wgsl, if `SmallTriangles::is_possible`.
+    pub fn new(
+        device: &wgpu::Device,
+        draw: [wgpu::RenderPipeline; 3],
+        resolve: Option<wgpu::RenderPipeline>,
+    ) -> Self {
         let module = gfx::shader(device, "virtualized culling", &cull_source());
         let cull =
             CULL_BINDINGS.map(|(entry, _)| gfx::compute_pipeline(device, entry, &module, entry));
@@ -387,6 +400,7 @@ impl VirtualizedGeometry {
         Self {
             cull,
             draw,
+            small: resolve.map(|resolve| SmallTriangles::new(device, resolve)),
             params,
             buffers: None,
             too_large: false,
@@ -404,8 +418,15 @@ impl VirtualizedGeometry {
     }
 
     /// The materials' graphs changed, and with them the shaders.
-    pub fn replace_pipelines(&mut self, draw: [wgpu::RenderPipeline; 3]) {
+    pub fn replace_pipelines(
+        &mut self,
+        draw: [wgpu::RenderPipeline; 3],
+        resolve: Option<wgpu::RenderPipeline>,
+    ) {
         self.draw = draw;
+        if let (Some(small), Some(resolve)) = (&mut self.small, resolve) {
+            small.resolve = resolve;
+        }
         self.buffers = None;
     }
 
@@ -610,7 +631,7 @@ impl VirtualizedGeometry {
             mapped_at_creation: false,
         });
         let chunks = storage("chunks", chunk_count.clamp(1, MOST_CHUNKS) * 12);
-        let visible = storage("visible clusters", u64::from(length) * 3 * 8);
+        let visible = storage("visible clusters", u64::from(length) * 4 * 8);
         let clusters = gfx::buffer(device, "clusters", &clusters, Usage::STORAGE);
         let numbers = gfx::buffer(device, "cluster data", &numbers, Usage::STORAGE);
         let vertices = gfx::buffer(device, "cluster vertices", &vertices, Usage::STORAGE);
@@ -675,6 +696,25 @@ impl VirtualizedGeometry {
             resources.extend(data.image_bindings([5, 6, 7]));
             gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
         });
+        let small = self.small.as_ref().map(|small| {
+            let parts = [
+                (0, frame_buffer),
+                (1, &data.objects),
+                (2, &data.materials),
+                (5, &arguments),
+                (7, &kinds),
+                (8, &data.parameters),
+                (9, &clusters),
+                (10, &visible),
+                (11, &numbers),
+                (12, &vertices),
+                (13, &self.params),
+            ];
+            small.bind(
+                device,
+                parts.map(|(number, part)| (number, part.clone())).into(),
+            )
+        });
         debug_assert!(u64::from(end) * 4 <= indices.size());
         Some(Buffers {
             cull,
@@ -685,7 +725,17 @@ impl VirtualizedGeometry {
             arguments,
             empty_arguments,
             dispatch,
+            small,
         })
+    }
+
+    /// Makes room for a picture of this size. Has to be called before `cull`.
+    pub fn fit(&mut self, device: &wgpu::Device, data: &SceneData, size: UVec2) {
+        if let (Some(small), Some(buffers)) = (&self.small, &mut self.buffers)
+            && let Some(own) = &mut buffers.small
+        {
+            small.fit(device, data, own, size);
+        }
     }
 
     /// Chooses the clusters of a frame.
@@ -712,7 +762,8 @@ impl VirtualizedGeometry {
                 false => choice.error_per_meter,
             },
             show_clusters: u32::from(choice.show_clusters),
-            padding: [0; 2],
+            small: self.small.as_ref().map_or(0.0, |small| small.size),
+            padding: 0,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let empty = bytemuck::bytes_of(&buffers.empty_arguments);
@@ -731,6 +782,9 @@ impl VirtualizedGeometry {
             }
         }
         drop(pass);
+        if let (Some(small), Some(buffers)) = (&self.small, &buffers.small) {
+            small.draw(encoder, profiler, buffers);
+        }
         if self.reading.load(Ordering::Acquire) == FREE {
             let size = self.lost.size();
             encoder.copy_buffer_to_buffer(&buffers.arguments, 0, &self.lost, 0, size);
@@ -749,6 +803,9 @@ impl VirtualizedGeometry {
             pass.set_bind_group(0, bindings, &[]);
             pass.draw_indexed_indirect(&buffers.arguments, kind as u64 * 20);
         }
+        if let (Some(small), Some(buffers)) = (&self.small, &buffers.small) {
+            small.resolve(pass, buffers);
+        }
     }
 
     /// Makes room for fewer triangles of each kind.
@@ -758,9 +815,8 @@ impl VirtualizedGeometry {
         self.objects_replaced();
     }
 
-    /// The clusters and triangles that the last frame drew.
     #[cfg(test)]
-    pub fn counts(&self, gpu: &crate::gpu::Gpu) -> (u32, u32) {
+    fn numbers(&self, gpu: &crate::gpu::Gpu) -> Vec<u32> {
         let buffers = self.buffers.as_ref().expect("drawn");
         let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -771,9 +827,33 @@ impl VirtualizedGeometry {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&buffers.arguments, 0, &readback, 0, readback.size());
         gpu.queue.submit([encoder.finish()]);
-        let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap());
-        assert_eq!(numbers[20], 0, "no room for some clusters");
-        (numbers[15..18].iter().sum(), numbers[19])
+        bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap())
+    }
+
+    /// The clusters that the last frame drew with small.wgsl.
+    #[cfg(test)]
+    pub fn small(&self, gpu: &crate::gpu::Gpu) -> u32 {
+        self.numbers(gpu)[20]
+    }
+
+    /// The clusters and triangles that the last frame drew.
+    #[cfg(test)]
+    pub fn counts(&self, gpu: &crate::gpu::Gpu) -> (u32, u32) {
+        let numbers = self.numbers(gpu);
+        assert_eq!(numbers[21], 0, "no room for some clusters");
+        (
+            numbers[15..18].iter().sum::<u32>() + numbers[20],
+            numbers[19],
+        )
+    }
+
+    /// Draws clusters smaller than this many pixels with the compute shader. False if it can't.
+    #[cfg(test)]
+    pub fn draw_small(&mut self, size: f32) -> bool {
+        (self.small.as_mut()).is_some_and(|small| {
+            small.size = size;
+            true
+        })
     }
 }
 
@@ -788,11 +868,14 @@ pub struct Choice {
     pub show_clusters: bool,
 }
 
+pub use small::resolve_source;
+
 /// The G-buffer's shader with the vertices of clusters. `gbuffer` is gbuffer.wgsl.
 pub fn draw_source(gbuffer: &str) -> String {
     format!(
-        "{gbuffer}{}{}",
+        "{gbuffer}{}{}{}",
         include_str!("virtualized_geometry/shared.wgsl"),
+        include_str!("virtualized_geometry/corners.wgsl"),
         include_str!("virtualized_geometry/draw.wgsl")
     )
 }
@@ -805,7 +888,7 @@ mod tests {
     #[test]
     fn every_shader_can_be_read() {
         let draw = draw_source(include_str!("shaders/gbuffer.wgsl"));
-        for source in [cull_source(), draw] {
+        for source in [cull_source(), draw, small::source()] {
             let source = gfx::full_source("", &source);
             // The graphs of materials add code of their own, which is tested with them.
             if !source.contains("run_graph(")

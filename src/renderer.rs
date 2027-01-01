@@ -40,7 +40,7 @@ use crate::{
     upscaler::{self, Upscaler},
     virtual_shadows::{self, VirtualShadows},
     virtual_textures::{WANTED_FORMAT, Wanted},
-    virtualized_geometry::{self, VirtualizedGeometry},
+    virtualized_geometry::{self, SmallTriangles, VirtualizedGeometry},
     visibility::{self, Visibility},
     water::{self, Water},
 };
@@ -1703,15 +1703,20 @@ impl Renderer {
         let shared = &mut self.shared;
         let virtualized = shared.virtualized.get_or_insert_with(|| {
             let tiles = shared.data.virtual_textures.is_some();
-            VirtualizedGeometry::new(device, create_cluster_pipelines(device, graphs, tiles))
+            let (draw, resolve) = create_cluster_pipelines(device, graphs, tiles);
+            VirtualizedGeometry::new(device, draw, resolve)
         });
-        virtualized.is_ready(
+        let is_ready = virtualized.is_ready(
             device,
             &self.scene,
             &shared.data,
             &shared.frame_buffer,
             !self.builds_in_background,
-        )
+        );
+        if is_ready {
+            virtualized.fit(device, &shared.data, self.targets.size);
+        }
+        is_ready
     }
 
     /// Chooses the probes to light in this frame. The first time, lights all of them.
@@ -2277,7 +2282,8 @@ fn replace_pipelines(
     let tiles = shared.data.virtual_textures.is_some();
     shared.shadows.graphs_replaced(device, graphs, tiles);
     if let Some(virtualized) = &mut shared.virtualized {
-        virtualized.replace_pipelines(create_cluster_pipelines(device, graphs, tiles));
+        let (draw, resolve) = create_cluster_pipelines(device, graphs, tiles);
+        virtualized.replace_pipelines(draw, resolve);
     }
     if let Some(impostors) = &mut shared.impostors {
         impostors.shaders_changed();
@@ -2301,15 +2307,24 @@ pub fn create_gbuffer_pipelines(
     gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_main", &buffers)
 }
 
-/// The same for the clusters of virtualized geometry, which read their own vertices.
+/// The same for the clusters of virtualized geometry, which read their own vertices. And the one for
+/// clusters of tiny triangles, if the graphics card can draw those with a shader.
 fn create_cluster_pipelines(
     device: &wgpu::Device,
     graphs: &Graphs,
     tiles: bool,
-) -> [wgpu::RenderPipeline; 3] {
+) -> ([wgpu::RenderPipeline; 3], Option<wgpu::RenderPipeline>) {
     let source = virtualized_geometry::draw_source(&gbuffer_source(graphs));
     let module = gfx::material_shader(device, "clusters", graphs, &source, tiles);
-    gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_cluster", &[])
+    let draw = gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_cluster", &[]);
+    let resolve = SmallTriangles::is_possible(device).then(|| {
+        let source = virtualized_geometry::resolve_source(&source);
+        let module = gfx::material_shader(device, "small clusters", graphs, &source, tiles);
+        let entries = ("vs_picture", "fs_small");
+        let formats = gbuffer_formats(graphs, tiles);
+        create_gbuffer_pipeline(device, &module, None, entries, &[], &formats)
+    });
+    (draw, resolve)
 }
 
 fn gbuffer_source(graphs: &Graphs) -> String {
@@ -3861,6 +3876,45 @@ mod tests {
             let difference = whole.sum().abs_diff(clustered.sum()) as f64 / whole.sum() as f64;
             println!("{name}: {clusters} clusters, {triangles} triangles, {difference}");
             assert!(difference < 0.02, "{name}: {difference}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn tiny_triangles_look_the_same_from_the_shader() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        if !SmallTriangles::is_possible(&gpu.device) {
+            println!("skipped: no 64-bit atomics");
+            return;
+        }
+        for name in ["demo", "outdoor", "stress"] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let canvas = Canvas::new(&gpu, SIZE);
+            let mut frame = frame(&renderer, 0.0);
+            frame.settings =
+                Settings::parse("none+sun+sky+culling+lod+virtualizedgeometry").unwrap();
+            let mut draw = |size: f32| {
+                renderer.prepare_clusters();
+                let virtualized = renderer.shared.virtualized.as_mut().unwrap();
+                assert!(virtualized.draw_small(size));
+                renderer.number = 0;
+                renderer.previous = None;
+                renderer.draw(&canvas.view, &frame, None);
+                let virtualized = renderer.shared.virtualized.as_ref().unwrap();
+                (
+                    canvas.read(&gpu).unwrap(),
+                    virtualized.counts(&gpu),
+                    virtualized.small(&gpu),
+                )
+            };
+            let (usual, counts, none) = draw(0.0);
+            let (shader, same_counts, some) = draw(64.0);
+            assert_eq!((none, counts), (0, same_counts), "{name}");
+            let difference = usual.difference(&shader);
+            println!("{name}: {some} of {} clusters, {difference}", counts.0);
+            assert!(some > 0, "{name}");
+            assert!(difference < 1.0, "{name}: {difference}");
         }
     }
 

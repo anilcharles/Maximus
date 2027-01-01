@@ -4,7 +4,7 @@ use std::{error::Error, fmt::Write};
 
 use wgpu::Features;
 
-use crate::processor;
+use crate::{processor, virtualized_geometry::small};
 
 /// Features the engine or a planned technique uses, and what for. Only the indirect draws are
 /// needed to run.
@@ -55,7 +55,7 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::SHADER_INT64_ATOMIC_MIN_MAX,
         "64-bit buffer atomics",
-        "Nanite-style software rasterizing",
+        "tiny triangles of virtualized geometry",
     ),
     (
         Features::EXPERIMENTAL_MESH_SHADER,
@@ -125,11 +125,17 @@ impl Gpu {
             max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
             ..wgpu::Limits::default()
         };
+        // Both or none: one alone is of no use.
+        let tiny = match adapter.features().contains(small::NEEDED) {
+            true => small::NEEDED,
+            false => Features::empty(),
+        };
         let plain = wgpu::DeviceDescriptor {
             required_features: adapter.features()
                 & (Features::TIMESTAMP_QUERY
                     | Features::TEXTURE_COMPRESSION_BC
                     | Features::CLIP_DISTANCES
+                    | tiny
                     | needed),
             required_limits: limits.clone(),
             ..Default::default()
@@ -270,6 +276,13 @@ impl Gpu {
             };
             line(format!("| {name} | {supported} | {purpose} |"));
         }
+        line(String::new());
+        let how = if features.contains(small::NEEDED) {
+            "a compute shader where they are tiny, and by the card's own triangle drawing elsewhere"
+        } else {
+            "the card's own triangle drawing. Drawing tiny ones faster needs 64-bit buffer atomics"
+        };
+        line(format!("Virtualized geometry draws triangles with {how}."));
         out
     }
 }

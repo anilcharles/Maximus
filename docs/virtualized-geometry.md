@@ -23,6 +23,14 @@ It is off in every preset. Switch it on in the **Render** tab under **Large Scen
 4. **Drawing.** The corners of the chosen triangles are written into an index buffer, so that a
    corner that several triangles share is only moved once. Three indirect draws put them into the
    G-buffer, so they are lit, shaded and upscaled like everything else.
+5. **Tiny triangles.** Graphics cards are made for large triangles. Clusters fewer than 48 pixels wide
+   are drawn by a compute shader instead, if the graphics card has 64-bit atomics. For each pixel it
+   keeps the nearest triangle as one number, the depth above and the triangle below. Then one large
+   triangle turns these numbers into the G-buffer. Clusters with holes,
+   such as leaves, and ones that come too close to the camera are still drawn the usual way.
+
+`maximus --gpu-info` says whether the graphics card can do step 5. Without it, step 4 draws everything.
+To measure, `MAXIMUS_SMALL_CLUSTERS` sets another width than 48, up to 64, and 0 switches it off.
 
 With `impostors` on too, small, distant objects are drawn as flat pictures instead of clusters.
 
@@ -36,7 +44,7 @@ takes a few frames, so a saved picture of such a view can have holes. The log sa
 
 | | M1 (Apple7) | Effect |
 |---|---|---|
-| 64-bit atomics | No. The [first are in M2](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) | No software rasterizer. The graphics card draws every triangle |
+| 64-bit atomics | No. The [first are in M2](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) | No step 5. The graphics card draws every triangle |
 | Mesh shaders | Yes, but no indirect draws of them before M3 | Clusters are drawn with a normal indirect draw |
 | Building ray tracing structures from clusters | Not in Metal or wgpu | Path tracing keeps whole meshes |
 
