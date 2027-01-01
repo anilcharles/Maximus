@@ -67,50 +67,77 @@ pub const NOT_TRACED: &str = "Does nothing in Path Traced.";
 /// What a path-traced picture has too.
 const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
 
-/// What is known about the speed of a technique, from docs/rendering-experiments.md,
-/// docs/virtualized-geometry.md, docs/virtual-texturing.md and docs/research.
-fn cost(name: &str) -> Option<(&'static str, Color32, &'static str)> {
+/// What is known about the speed of a technique: how much longer a frame of High takes with it in the
+/// scenes of docs/rendering-experiments.md, which has every number. Shown while it is off, or has no
+/// pass of its own that can be timed.
+fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
+    let measured = "Measured on a Mac with an M1 Max";
+    let costs = |range: &str| {
+        format!("{measured}: a frame of 2560 × 1440 takes {range} ms longer with it.")
+    };
+    let text = |text: &str| format!("{measured}: {text}");
     Some(match name {
         // Without them there is nothing to see, or nothing to measure.
         "sun" | "lights" | "sky" | "showclusters" => return None,
-        "shadows" | "gtao" | "gi" | LAMPS => (
-            "Costs time",
-            WARNING,
-            "Measured on a Mac with an M1 Max: a frame takes longer with it.",
+        "shadows" => ("Costs time", WARNING, costs("0.8 to 1.8")),
+        "gtao" => ("Costs time", WARNING, costs("0.7 to 1.1")),
+        "gi" => ("Costs time", WARNING, costs("1.7 to 3.5")),
+        LAMPS => ("Costs time", WARNING, costs("1.1 to 2.2")),
+        EVERY_LAMP => ("Costs time", WARNING, costs("3.2 to 5.4")),
+        "virtualshadows" => ("Costs time", WARNING, costs("0 to 6.1")),
+        "volumetrics" => ("Costs time", WARNING, costs("0.4 to 2.3")),
+        "contactshadows" => ("Costs time", WARNING, costs("0.2 to 1.6")),
+        "reflections" => ("Costs time", WARNING, costs("0.5 to 2.1")),
+        "depthoffield" => ("Costs time", WARNING, costs("1.8 to 3.6")),
+        "motionblur" => ("Costs time", WARNING, costs("0.9 to 2.1")),
+        "film" => ("Costs time", WARNING, costs("about 0.8")),
+        "subsurface" => ("Costs little", DIM, costs("about 0.3")),
+        "autoexposure" => ("Costs little", DIM, costs("0.1 to 0.2")),
+        "wind" => (
+            "Same speed",
+            DIM,
+            text(
+                "a frame takes as long with it in small scenes, and about 3 ms longer among very many plants.",
+            ),
         ),
         "virtualtexturing" => (
             "Costs time",
             WARNING,
-            "Measured on a Mac with an M1 Max: a frame takes longer, but it needs less graphics \
-             memory.",
+            text("a frame takes longer, but it needs less graphics memory."),
         ),
-        "culling" | "lod" | "clusters" => (
-            "Saves time",
-            GO,
-            "Measured on a Mac with an M1 Max: a frame is ready sooner with it.",
+        "culling" | "lod" | "clusters" => {
+            ("Saves time", GO, text("a frame is ready sooner with it."))
+        }
+        "occlusion" | "impostors" => (
+            "Large scenes",
+            DIM,
+            text(
+                "a frame is ready sooner with it in a large landscape, and up to 0.4 ms later in small scenes.",
+            ),
+        ),
+        "streaming" => (
+            "Less memory",
+            DIM,
+            text(
+                "as fast in small scenes, and less graphics memory in large ones, where it can be slower while the camera moves.",
+            ),
         ),
         "upscaling" => (
             "Saves time",
             GO,
-            "Measured on a Mac with an M1 Max: a frame is ready sooner with it, as long as Resolution \
-             is below 100%.",
+            text("a frame is ready sooner with it, as long as Resolution is below 100%."),
         ),
         "demandprobes" => (
-            "Same speed",
-            DIM,
-            "A prototype, measured on a Mac with an M1 Max: a frame takes from 7% less to 2% more time.",
+            "Saves time",
+            GO,
+            text("a frame is ready up to 1.5 ms sooner with it outdoors, and as soon indoors."),
         ),
         "virtualizedgeometry" => (
             "More memory",
             WARNING,
-            "Measured on a Mac with an M1 Max: about as fast, but it needs clearly more graphics \
-             memory.",
+            text("a frame takes 0.1 to 1.3 ms longer, and it needs clearly more graphics memory."),
         ),
-        _ => (
-            "Not measured",
-            DIM,
-            "Its speed on a Mac with an M1 Max is not measured yet.",
-        ),
+        _ => unreachable!("every technique was measured"),
     })
 }
 
@@ -278,7 +305,7 @@ impl Editor {
                        on several things at once, so a frame can get less faster than that without it.";
             return Some((milliseconds(time), TEXT, why.into()));
         }
-        cost(name).map(|(tag, color, why)| (tag.into(), color, why.into()))
+        cost(name).map(|(tag, color, why)| (tag.into(), color, why))
     }
 
     fn set_technique(&mut self, name: &str, on: bool) {
