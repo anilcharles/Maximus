@@ -20,8 +20,11 @@ use crate::{
     document::{Document, Library, Object, Shape},
     editor::Level,
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
+    music::SECTION,
+    music_player::{Place, is_in},
     physics::{Physics, STEP},
     scripts::{Built, Described},
+    synth::hit_word,
 };
 
 /// How much one step may do. Far more than any game needs, and still over in a few seconds.
@@ -225,6 +228,8 @@ struct Host {
     sounding: HashSet<u32>,
     /// Which sound of the assets each of them is, for those that scripts started.
     played: HashMap<u32, u32>,
+    /// Where the music is that plays.
+    music: HashMap<u32, (u32, Place)>,
     sounds: u32,
     /// The object whose script runs, for when it goes wrong.
     runs: usize,
@@ -283,6 +288,7 @@ impl Module {
             orders: Vec::new(),
             sounding: HashSet::new(),
             played: HashMap::new(),
+            music: HashMap::new(),
             sounds: 0,
             runs: 0,
         };
@@ -498,8 +504,13 @@ impl Game {
     }
 
     /// Tells scripts which sounds started, and which are over.
-    pub fn hear(&mut self, news: &[(u32, bool)]) {
+    /// `music` says where each is.
+    pub fn hear(&mut self, news: &[(u32, bool)], music: Vec<(u32, u32, Place)>) {
         let host = self.host_mut();
+        host.music.clear();
+        for (script, sound, place) in music {
+            host.music.entry(script).or_insert((sound, place));
+        }
         for &(sound, plays) in news {
             match plays {
                 true => host.sounding.insert(sound),
@@ -969,18 +980,61 @@ impl Host {
         self.order(order);
     }
 
-    /// Changes a parameter of a Sound Cue.
+    /// The sound of the assets that one is which a script knows.
+    fn asset_of(&self, sound: u32) -> Option<u32> {
+        let object = self.object(sound.wrapping_sub(OWN));
+        let own = object.and_then(|index| self.document.objects[index].sound.as_ref());
+        let played = self.played.get(&sound).copied();
+        own.and_then(|own| own.sound).or(played)
+    }
+
+    /// Starts a trigger of a synth, or a short hit of music.
+    fn hit_sound(&mut self, sound: u32, name: &str) {
+        let Some(id) = self.asset_of(sound).filter(|_| sound != NOTHING) else {
+            return;
+        };
+        let known = self.document.hits_of(id);
+        if known.iter().any(|known| word(known) == word(name)) {
+            self.order(SoundOrder::Hit(sound, hit_word(name)));
+        } else {
+            let called = self.document.sound(id).map_or("", |known| &known.name);
+            self.complain(format!(
+                "The sound {called} has no Trigger and no short hit called {name}."
+            ));
+        }
+    }
+
+    /// If music is in the section with this name.
+    fn is_in_section(&self, sound: u32, name: &str) -> bool {
+        let Some((id, place)) = self.music.get(&sound) else {
+            return false;
+        };
+        let music = self.document.sound(*id);
+        let music = music.and_then(|sound| sound.music.as_ref());
+        music.is_some_and(|music| is_in(music, place, word(name)))
+    }
+
+    /// Changes a parameter of a Sound Cue, a synth or music.
     fn set_sound(&mut self, sound: u32, name: &str, value: CueValue, said: &str) {
         if sound == NOTHING || matches!(value, CueValue::Number(number) if !number.is_finite()) {
             return;
         }
-        let object = self.object(sound.wrapping_sub(OWN));
-        let own = object.and_then(|index| self.document.objects[index].sound.as_ref());
-        let played = self.played.get(&sound).copied();
-        let Some(id) = own.and_then(|own| own.sound).or(played) else {
+        let Some(id) = self.asset_of(sound) else {
             return;
         };
         let called = self.document.sound(id).map_or("", |known| &known.name);
+        let sections = self.document.sections_of(id);
+        if word(name) == word(SECTION) && !sections.is_empty() {
+            let CueValue::Word(wanted) = value else {
+                return;
+            };
+            if sections.iter().any(|known| word(known) == wanted) {
+                self.order(SoundOrder::Set(sound, word(SECTION), value));
+            } else {
+                self.complain(format!("The music {called} has no section called {said}."));
+            }
+            return;
+        }
         let known = self.document.cue_parameters(id);
         let known = known.iter().find_map(|kind| match kind {
             CueKind::Parameter {
@@ -1469,6 +1523,27 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             };
             caller.data_mut().set_sound(sound, &name, value, &said);
             Ok::<_, wasmi::Error>(())
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "hit_sound",
+        |mut caller: Of, sound: u32, name: u32, length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            caller.data_mut().hit_sound(sound, &name);
+            Ok::<_, wasmi::Error>(())
+        },
+    )?;
+    linker.func_wrap(M, "beat", |caller: Of, sound: u32| {
+        (caller.data().music.get(&sound)).map_or(0.0, |(_, place)| place.beat)
+    })?;
+    linker.func_wrap(
+        M,
+        "is_in_section",
+        |mut caller: Of, sound: u32, name: u32, length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let is_in = caller.data().is_in_section(sound, &name);
+            Ok::<_, wasmi::Error>(u32::from(is_in))
         },
     )?;
     linker.func_wrap(
@@ -2500,6 +2575,79 @@ impl Game for Rules {
     }
 
     #[test]
+    fn scripts_change_synths_and_music() {
+        let code = r#"use maximus::*;
+script! {
+    pub struct Chase {
+        music: Sound = sound(""),
+    }
+}
+impl Script for Chase {
+    fn start(&mut self, _me: Object) {
+        self.music = sound("Chase").section("fight").section("Calmer");
+        self.music.hit("BOOM").hit("Bang");
+        sound("Coin").hit("Coin").set("Coin", 1.0);
+    }
+    fn update(&mut self, _me: Object, _dt: f32) {
+        log(format!("{} {} {}", self.music.is_in("Fight"), self.music.is_in("Calm"), self.music.beat()));
+    }
+}
+"#;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        let mut synth = Cue::first_synth();
+        let trigger = crate::synth::SynthKind::Trigger {
+            name: "Coin".into(),
+        };
+        synth.add(CueKind::Synth(trigger), [0.0; 2]);
+        let mut music = crate::music::Music::default();
+        music.sections[0].name = "Calm".into();
+        let fight = music.add_section().unwrap();
+        music.sections[1].name = "Fight".into();
+        music.add_hit("Boom", 7);
+        for (id, name, cue, music) in [
+            (7, "Coin", Some(synth), None),
+            (8, "Chase", None, Some(music)),
+        ] {
+            let mut sound = SoundAsset::of_cue(name.into(), Cue::default(), None);
+            (sound.id, sound.cue, sound.music) = (id, cue, music);
+            document.sounds.push(Arc::new(sound));
+        }
+        let id = document.add_script("test", Some(code));
+        document.attach(&[0], id).unwrap();
+        let mut test = Test::of(document);
+        test.play(0.1);
+        let expected = [
+            SoundOrder::Play(1, 8, At::Everywhere),
+            SoundOrder::Set(1, word(SECTION), CueValue::Word(word("Fight"))),
+            SoundOrder::Hit(1, hit_word("Boom")),
+            SoundOrder::Play(2, 7, At::Everywhere),
+            SoundOrder::Hit(2, hit_word("Coin")),
+        ];
+        assert_eq!(test.game().take_sound_orders(), expected);
+        let said = test.said();
+        for wrong in [
+            "no section called Calmer",
+            "no short hit called Bang",
+            "no parameter called Coin",
+        ] {
+            assert!(said.iter().any(|text| text.contains(wrong)), "{said:?}");
+        }
+        assert!(said.iter().any(|text| text == "false false 0"), "{said:?}");
+        let place = crate::music_player::Place {
+            beat: 8.5,
+            section: fight,
+            start: 8.0,
+            bars: 2,
+            next: None,
+        };
+        test.game().hear(&[(1, true)], vec![(1, 8, place)]);
+        test.play(0.2);
+        let said = test.said();
+        assert!(said.iter().any(|text| text == "true false 8.5"), "{said:?}");
+    }
+
+    #[test]
     fn scripts_play_change_and_stop_sounds() {
         let code = r#"use maximus::*;
 script! {
@@ -2539,6 +2687,7 @@ impl Script for Horn {
             name: "Hum".into(),
             file: "hum.ogg".into(),
             cue: None,
+            music: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,
@@ -2553,6 +2702,7 @@ impl Script for Horn {
             name: name.into(),
             choices: choices.iter().map(|name| name.to_string()).collect(),
             value: 0.0,
+            limits: None,
         };
         let mut cue = Cue::of_sounds(&[7]);
         cue.add(parameter("Ground", &["Stone", "Grass"]), [0.0; 2]);
@@ -2596,7 +2746,7 @@ impl Script for Horn {
                 .any(|text| text.contains("no group called Musik"))
         );
         assert_eq!(test.game().shown(), "true true");
-        test.game().hear(&[(1, false)]);
+        test.game().hear(&[(1, false)], Vec::new());
         test.play(0.2);
         assert_eq!(test.game().shown(), "false true");
         test.play(0.6);

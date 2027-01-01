@@ -1,19 +1,18 @@
 ---
 import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
-import editor from '../../assets/editor-mountains.jpg';
+import editor from '../../assets/editor-yard.jpg';
 import code from '../../assets/editor-code.jpg';
 ---
 <Feature id="editor" docs="#build" how="Build and start Maximus">
-  <div class="wrap big"><Shot first src={editor} alt="The Maximus editor with the snowy mountains open: the lake and the woods in the list on the left, the summit in the middle and the settings of the terrain on the right" /></div>
+  <div class="wrap big"><Shot first src={editor} alt="The Maximus editor with an old brick yard: its objects in folders on the left, the scene in the middle, the settings of the air, the camera and the look on the right, and the models in Assets below" /></div>
   <div class="wrap facts">
     <div><h2>Drag it in</h2><p>Shapes, lamps, cameras, terrain and water wait in Assets. Import your own models as glTF or FBX, with their textures and animations.</p></div>
     <div><h2>Change it live</h2><p>Every value in the Inspector acts on the scene at once. Drag a bar or type a number, and undo what you don't like.</p></div>
     <div><h2>Press Play</h2><p>The scene runs right where you built it. Stop puts everything back as it was.</p></div>
   </div>
   <section class="wrap feature">
-    <div><h2>One window, many tabs.</h2><p>Scenes, code, materials and Sound Cues each open in a tab. Press Ctrl K, or Cmd K on a Mac, to find any object, command or setting by its name.</p></div>
+    <div><h2>One window, many tabs.</h2><p>Scenes, code, materials, Sound Cues, synths and music each open in a tab. Press Ctrl K, or Cmd K on a Mac, to find any object, command or setting by its name.</p></div>
     <Shot half src={code} alt="A script open in a tab of the editor, with a tab of the scene beside it" />
   </section>
-  <section class="wrap aside"><h2>Works with AI tools.</h2><p>Connect a tool such as Claude Code, and it can build in the editor with you. You see each change, and can undo changes to the scene.</p></section>
 </Feature>

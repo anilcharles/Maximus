@@ -39,7 +39,10 @@ pub enum SoundAct {
     Delete(u32),
     /// Makes a Sound Cue, without opening it. It plays one of these sounds each time.
     NewCue(Vec<u32>),
-    /// Shows a cue in a tab, or closes its tab.
+    /// The same for a synth and for music.
+    NewSynth,
+    NewMusic,
+    /// Shows a cue, a synth or music in a tab, or closes its tab.
     OpenCue(u32),
     CloseCue(u32),
     /// Plays it in the editor, or stops it.
@@ -140,7 +143,7 @@ impl Editor {
                 let others = others.filter(|known| known.id != new.id);
                 let others: Vec<_> = others.map(|known| known.name.as_str()).collect();
                 new.name = free_name(&new.name, &others);
-                let (id, is_cue) = (new.id, new.cue.is_some());
+                let (id, is_cue) = (new.id, !new.has_file());
                 let known = std::mem::replace(self.document.sound_mut(id)?, new);
                 if is_cue && let Err(error) = self.document.check_cues_with(id) {
                     let text = format!("{} can't be like this: {error}.", known.name);
@@ -149,6 +152,8 @@ impl Editor {
                 }
             }
             SoundAct::NewCue(sounds) => return self.new_cue(&sounds).map(Some),
+            SoundAct::NewSynth => return Ok(Some(self.new_synth())),
+            SoundAct::NewMusic => return Ok(Some(self.new_music())),
             SoundAct::OpenCue(id) => self.open_cue(id)?,
             SoundAct::CloseCue(id) => self.close_cue(id)?,
             SoundAct::Duplicate(id) => {
@@ -183,7 +188,7 @@ impl Editor {
             }
             SoundAct::Listen(id) => {
                 let plays = self.hearing.previews(id);
-                // Otherwise Again and Again would take it for one that came to its end.
+                // Otherwise Loop would take it for one that came to its end.
                 self.cues.played = None;
                 self.hearing.preview((!plays).then_some(id));
             }
@@ -297,6 +302,7 @@ impl Editor {
             name: image_name(&path),
             file: path,
             cue: None,
+            music: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,

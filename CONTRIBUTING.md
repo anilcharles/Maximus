@@ -108,15 +108,23 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/cue_editor.rs` | What the editor does with cues: their tabs, selecting, copying and listening |
 | `src/cue_graph.rs` | The nodes and wires of a cue, and dragging them |
 | `src/cue_ui.rs` | What is around them: the preview, the details and the list of nodes |
+| `src/synth.rs` | The nodes of synths, which are kept and edited as cues are |
+| `src/synth_player.rs` | Computing a synth, on the thread of the sound device |
+| `src/synth_ui.rs` | What only synths have in their tab: pictures of what is heard, and their details |
+| `src/music.rs` | Music as it is saved: sections, layers, loops and short hits |
+| `src/music_player.rs` | Playing music on the beat, on the thread of the sound device |
+| `src/music_ui.rs` | The tab of music |
+| `src/made.rs` | What synths and music have in common while they play: volume, pitch, pauses and changes |
+| `src/made_tools.rs` | What AI tools can do with synths and music |
 | `src/figures.rs` | What the ready-made objects of a game look like |
 | `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
 | `src/shared.rs` | What all scenes of a project have together: code, sounds, the Mixer, reusable objects, and their materials and models |
-| `src/scripts.rs` | Code files: compiling them with the person's own Rust, and what is known about them |
+| `src/scripts.rs` | Scripts: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
 | `src/player_script_old.rs` | The player before it had health, to find it in older scenes |
 | `src/game.rs` | Running the compiled scripts while a scene plays |
-| `src/code_editor.rs` | What the editor does with code files, and how it plays them |
+| `src/code_editor.rs` | What the editor does with scripts, and how it plays them |
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |
 | `src/script_tools.rs` | What AI tools can do with code |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
@@ -198,6 +206,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/forest.py` | Building the forest in the picture at the top |
 | `docs/denoise.py` | Cleaning a path-traced picture that was saved with few samples |
 | `docs/wood.py` | Building the fir wood on the website's page about procedural generation |
+| `docs/yard.py`, `docs/harbor.py` | Building the brick yard and the harbor on the website's pages about features |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
 | `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |

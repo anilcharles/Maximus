@@ -398,7 +398,7 @@ impl Editor {
             let (mut translucent, mut subsurface) = (graph.translucent, graph.subsurface);
             if graph.shading == Shading::Foliage {
                 let hint = "How much light shines through to the other side, as in a leaf";
-                wide_property(ui, "Light Through", NAMES, false, |ui| {
+                wide_property(ui, "Translucency", NAMES, false, |ui| {
                     value_bar(ui, &mut translucent, 0.01..=1.0, false, "", Some(0.4))
                         .on_hover_text(hint);
                 });
@@ -413,7 +413,7 @@ impl Editor {
                 let is_off = !self.settings.has("subsurface");
                 if is_off {
                     ui.label(soft(
-                        "Realtime doesn't show this yet, because Subsurface scattering is off.",
+                        "Realtime doesn't show this yet, because Subsurface Scattering is off.",
                     ));
                     turn_on = ui.button("Turn On in Render").clicked();
                 }
@@ -1404,7 +1404,7 @@ impl Editor {
                     let needed = self.document.shared().materials.contains(&id);
                     // Something shared needs it, so there is no choice.
                     let is_fixed = needed && !material.shared;
-                    property(ui, "In all", false, |ui| {
+                    property(ui, "In All", false, |ui| {
                         let mut shared = needed;
                         ui.add_enabled_ui(!is_fixed, |ui| {
                             check(ui, &mut shared, "");
@@ -1460,7 +1460,7 @@ impl Editor {
                     } else {
                         ui.label(soft("The file could not be read."));
                     }
-                    property(ui, "Used by", false, |ui| {
+                    property(ui, "Used By", false, |ui| {
                         let readers = self.document.readers(id).join(", ");
                         let text = match readers.is_empty() {
                             true => "No material".into(),

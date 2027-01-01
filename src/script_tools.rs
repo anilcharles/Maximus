@@ -211,7 +211,9 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
                 unheard.follow(game.document(), order, here);
                 ahead.sounds.push((here, order));
             }
-            game.hear(&unheard.over(here));
+            let over = unheard.over(here);
+            let music = unheard.beats(game.document(), here);
+            game.hear(&over, music);
         }
         now += STEP;
         ahead.time = time - began;
@@ -260,7 +262,7 @@ fn find_file(editor: &Editor, name: &str) -> Result<u32, String> {
     let known = scripts.find(|script| script.name == wanted);
     known
         .map(|script| script.id)
-        .ok_or_else(|| format!("No code file is called {name:?}."))
+        .ok_or_else(|| format!("No script is called {name:?}."))
 }
 
 /// If the code can run, and what is wrong with it otherwise.

@@ -85,10 +85,10 @@ impl Property {
             Self::Rotation => "Rotation",
             Self::Scale => "Scale",
             Self::Color => "Color",
-            Self::Rough => "Rough",
-            Self::Glow => "Glow",
-            Self::Power => "Power",
-            Self::Reach => "Reach",
+            Self::Rough => "Roughness",
+            Self::Glow => "Emissive",
+            Self::Power => "Intensity",
+            Self::Reach => "Range",
             Self::Sound => "Sound",
         }
     }

@@ -1,4 +1,4 @@
-//! Sounds as they are saved: the files and Sound Cues in the assets, what an object plays, how a sound gets quieter
+//! Sounds as they are saved: the files, Sound Cues, synths and music in the assets, what an object plays, how a sound gets quieter
 //! with the distance, and how a place sounds. speakers.rs plays them, and hearing.rs says what is
 //! heard when.
 
@@ -16,6 +16,7 @@ use crate::{
     cues::{Cue, CueKind, DOPPLER},
     document::{Document, Object},
     mixer::{PRIORITY, USUAL_PRIORITY},
+    music::Music,
 };
 
 /// The limits of the numbers. The inspector and the AI tools have the same.
@@ -35,17 +36,20 @@ pub const CLEAR: f32 = 20_000.0;
 /// What is left of it behind a wall, and far away in thick air.
 const DULL: f32 = 600.0;
 
-/// A file with a sound, or a cue.
+/// A file with a sound, or what makes one: a cue, a synth or music.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct SoundAsset {
     pub id: u32,
     pub name: String,
-    /// Empty for a cue.
+    /// Empty for those without one.
     #[serde(default, skip_serializing_if = "is_empty")]
     pub file: PathBuf,
-    /// Chooses and changes other sounds, instead of having a file.
+    /// Chooses and changes other sounds, or computes one, instead of having a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue: Option<Cue>,
+    /// Loops that go together on the beat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<Music>,
     /// 1 is as loud as the file.
     #[serde(default = "one")]
     pub volume: f32,
@@ -81,6 +85,7 @@ impl SoundAsset {
             name,
             file: PathBuf::new(),
             cue: Some(cue),
+            music: None,
             volume: 1.0,
             pitch: 1.0,
             repeats: false,
@@ -90,6 +95,57 @@ impl SoundAsset {
             priority: USUAL_PRIORITY,
             attenuation: None,
             folder,
+        }
+    }
+
+    pub fn of_music(name: String, music: Music, folder: Option<String>) -> Self {
+        Self {
+            cue: None,
+            music: Some(music),
+            ..Self::of_cue(name, Cue::default(), folder)
+        }
+    }
+
+    pub fn has_file(&self) -> bool {
+        self.cue.is_none() && self.music.is_none()
+    }
+
+    /// If it plays others by rules.
+    pub fn is_cue(&self) -> bool {
+        self.cue.as_ref().is_some_and(|cue| !cue.is_synth())
+    }
+
+    pub fn is_synth(&self) -> bool {
+        self.cue.as_ref().is_some_and(Cue::is_synth)
+    }
+
+    /// If it is computed while it plays.
+    pub fn is_computed(&self) -> bool {
+        self.is_synth() || self.music.is_some()
+    }
+
+    /// The sounds that it is made of.
+    pub fn inside(&self) -> impl Iterator<Item = u32> {
+        let cue = self.cue.iter().flat_map(Cue::sounds);
+        cue.chain(self.music.iter().flat_map(Music::sounds))
+    }
+
+    pub fn icon(&self) -> crate::icons::Icon {
+        match (self.is_cue(), self.is_synth(), &self.music) {
+            (true, ..) => crate::icons::CUE,
+            (_, true, _) => crate::icons::SYNTH,
+            (.., Some(_)) => crate::icons::MUSIC,
+            _ => crate::icons::SOUND,
+        }
+    }
+
+    /// What it is called in the editor.
+    pub fn kind(&self) -> &'static str {
+        match (self.is_cue(), self.is_synth(), &self.music) {
+            (true, ..) => "Sound Cue",
+            (_, true, _) => "Synth",
+            (.., Some(_)) => "Music",
+            _ => "Sound",
         }
     }
 }
@@ -652,6 +708,15 @@ impl Document {
             }
         }
         for sound in &mut self.sounds {
+            if let Some(music) = &sound.music
+                && music.sounds().any(|id| !sounds.contains(&id))
+            {
+                let music = Arc::make_mut(sound).music.as_mut().expect("it has one");
+                music.keep_sounds(|id| sounds.contains(&id));
+            }
+            if sound.music.is_some() {
+                continue;
+            }
             let Some(cue) = &sound.cue else {
                 if is_empty(&sound.file) {
                     return Err(format!("the sound {:?} has no file", sound.name));
@@ -659,26 +724,27 @@ impl Document {
                 continue;
             };
             let is_gone = |kind: &CueKind| match kind {
-                CueKind::Sound { sound } => sound.is_some_and(|id| !sounds.contains(&id)),
                 CueKind::Attenuation { attenuation } => {
                     attenuation.is_some_and(|id| !has_attenuation(&id))
                 }
-                _ => false,
+                kind => kind
+                    .sound()
+                    .flatten()
+                    .is_some_and(|id| !sounds.contains(&id)),
             };
             if cue.nodes.iter().any(|node| is_gone(&node.kind)) {
                 let cue = Arc::make_mut(sound).cue.as_mut().expect("it has one");
                 for node in cue.nodes.iter_mut().filter(|node| is_gone(&node.kind)) {
                     match &mut node.kind {
-                        CueKind::Sound { sound } => *sound = None,
                         CueKind::Attenuation { attenuation } => *attenuation = None,
-                        _ => {}
+                        kind => drop(kind.sound_mut().map(Option::take)),
                     }
                 }
             }
         }
         for sound in &self.sounds {
             self.check_cue(sound.id)
-                .map_err(|error| format!("the sound cue {:?} is broken: {error}", sound.name))?;
+                .map_err(|error| format!("{:?} is broken: {error}", sound.name))?;
         }
         let reusables = self.reusables.iter_mut();
         let reusables = reusables.filter(|known| known.object.sounds().next().is_some());
