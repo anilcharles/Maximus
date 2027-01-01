@@ -26,11 +26,11 @@ Go through this for every change to the website before calling it done.
      `docs/wood.py`, select Fir Wood and switch to Path Traced. The second one has seed 8
    - the yard: the scenes of `docs/yard.py`. `editor-yard.jpg`, `editor-models.jpg`, `editor-animation.jpg`,
      `editor-cameras.jpg` and `editor-cue.jpg` show Old Yard in the editor at a scale of 2.4, `editor-mixer.jpg`
-     and `editor-physics.jpg` while it plays, and `editor-physics-after.jpg` once all has landed
+     and `editor-physics.jpg` while it plays, and `editor-physics-after.jpg` once all has landed, switched to Path Traced
    - `fire.jpg` is Yard by Night, `harbor.jpg` and the `look-*.jpg` the scene of `docs/harbor.py`, drawn with
      `--bench --pictures-only --quick --with none+sun+lights+sky+shadows+culling+lod+gtao+film+volumetrics+lampshadows+contactshadows`.
      Water, smoke and sparks only show in realtime. The looks are those of `src/sky.rs`
-   - `peaks.jpg` is a part of the summit at the top
+   - `peaks.jpg` is a part of the summit at the top, 2720x1700 pixels from 900, 230
    - `ai-tools.jpg`: Settings > AI Tools, switched off so that it shows no key
    - the forest, `src/assets/forest.jpg`: the scene of `docs/forest.py`, drawn with
      `--reference --size 3840x2160 --samples 8`, then cleaned with `docs/denoise.py`. `docs/images/forest.jpg`

@@ -3,14 +3,14 @@
 import { Image } from 'astro:assets';
 import { FEATURES } from '../features';
 import { url } from '../engine';
-interface Props { features: readonly (typeof FEATURES)[number][]; level?: 'h2' | 'h3'; small?: boolean }
-const { features, level: Heading = 'h3', small } = Astro.props;
+interface Props { features: readonly (typeof FEATURES)[number][]; level?: 'h2' | 'h3'; small?: boolean; first?: boolean }
+const { features, level: Heading = 'h3', small, first } = Astro.props;
 const sizes = small ? '(max-width: 620px) 100vw, (max-width: 1000px) 50vw, 398px' : '(max-width: 620px) 100vw, 608px';
 ---
 <div class:list={['cards', { small }]}>
-  {features.map(({ id, name, line, picture }) => (
+  {features.map(({ id, name, line, picture }, at) => (
     <a href={url(`features/${id}/`)}>
-      <Image src={picture} widths={[480, 800, 1240, 1700].filter((width) => width <= picture.width)} {sizes} quality={88} alt="" />
+      <Image src={picture} widths={[480, 800, 1240, 1700].filter((width) => width <= picture.width)} {sizes} quality={88} loading={first && at < 2 ? 'eager' : 'lazy'} alt="" />
       <Heading>{name}</Heading><p>{line}</p>
     </a>
   ))}

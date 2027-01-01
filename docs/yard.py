@@ -2,7 +2,7 @@
 physics, animation, sound, cameras and fire.
 
 A yard in front of an old brick wall, with crates that fall when it plays, a fire and a few sounds. The models,
-the surfaces and the sky are from https://polyhaven.com, which are CC0. The sounds are made here.
+the surfaces and the sky are from https://polyhaven.com, which are CC0. The sounds are made here. Needs Pillow.
 
     python3 docs/yard.py
     cargo run --release -- --open "target/yard/Old Yard.json"
@@ -246,6 +246,8 @@ def main():
     }
     (OUT / "Old Yard.json").write_text(json.dumps(scene, indent=1) + "\n")
 
+    print(len(objects), "objects in", OUT / "Old Yard.json")
+
     # The same yard by night, without the smoke, seen from beside the fire.
     for thing in objects:
         if thing["name"] == "Sun":
@@ -261,7 +263,7 @@ def main():
     scene["world"].update(exposure=1.3, bloom=0.35)
     scene["view"] = {"from": [0.3, 1.15, 3.4], "to": [-2.9, 1.2, -1.6]}
     (OUT / "Yard by Night.json").write_text(json.dumps(scene, indent=1) + "\n")
-    print(len(objects), "objects in", OUT / "Old Yard.json")
+    print(len(objects), "objects in", OUT / "Yard by Night.json")
 
 
 if __name__ == "__main__":

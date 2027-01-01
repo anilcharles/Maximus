@@ -1,6 +1,6 @@
 """Makes target/yard/Harbor.json, the scene that the website shows for water, mist and light.
 
-A sailing ship at a pier in the evening. The models and the sky are from https://polyhaven.com, which are CC0.
+A sailing ship at a pier in the evening. The models and the sky are from https://polyhaven.com, which are CC0. Needs Pillow.
 
     python3 docs/harbor.py
     cargo run --release -- --open target/yard/Harbor.json --with high+volumetrics
