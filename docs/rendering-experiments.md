@@ -438,17 +438,17 @@ Trunks, images that repeat every meter, materials made of nodes, glowing, see-th
 their meshes, and so do rays. The lists are made in the background once it is switched on, and again
 for meshes that are edited.
 
-Time on the graphics card for a frame at 2560×1440, drawn at full size, on an RTX 5070 Ti:
+Time on the graphics card for a frame of the fir forest from `docs/forest.py` at 2560×1440:
 
-| Scene | `high` | with `voxeltrees` |
+| | `high` | with `voxeltrees` |
 |---|---|---|
-| The fir forest of `docs/forest.py` | 13.21 ms | 7.32 ms |
-| `outdoor` | 2.88 ms | 2.79 ms |
-| `stress` | 1.42 ms | 1.43 ms |
+| M1 Max | 40.2 ms | 26.3 ms |
+| RTX 5070 Ti, drawn at full size | 13.2 ms | 7.3 ms |
 
-In the forest, the G-buffer goes from 5.83 to 2.28 ms and the sun's shadow maps from 5.77 to 3.24 ms. A first version, which
-changed to voxels earlier, took an M1 Max from 39.2 to 19.0 ms there, but broke up grass close to the camera. Single
-tufts of grass in the middle distance look a little thinner than as meshes.
+On the 5070 Ti this is an earlier version, which changed thin grass to voxels sooner; on the M1 Max that one took 23.0 ms. Most
+of the gain is in the G-buffer: 18.9 to 7.8 ms on the M1 Max. Shadows gain a lot on the 5070 Ti (5.8 to 3.2 ms) and a little on
+the M1 Max (20.3 to 18.3 ms). Simple leaves, as in `outdoor` and `stress`, take as long as before. Voxels flicker no more than
+meshes in neighbouring frames. Low plants in the middle distance look a little grainy from close up.
 
 It is off in every preset. Switch it on in the Render tab, or with `--with high+voxeltrees`.
 

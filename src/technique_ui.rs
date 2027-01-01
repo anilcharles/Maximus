@@ -138,9 +138,9 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
         "voxeltrees" => (
             "Saves time",
             GO,
-            "Measured on an RTX 5070 Ti: a forest with detailed trees takes 45% less time. Simple \
-             scenes take as long as before."
-                .into(),
+            text(
+                "a forest with detailed trees takes a third less time. Simple scenes take as long as before.",
+            ),
         ),
         "demandprobes" => (
             "Saves time",
