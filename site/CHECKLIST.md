@@ -21,7 +21,7 @@ Go through this for every change to the website before calling it done.
    - the editor, `src/assets/editor-mountains.jpg`: the whole landscape is open, so its lake and woods are
      in the Hierarchy, Path Traced is on, and the view is that of the picture at the top. Its height maps
      need the branch feature/mountain-ground until that is in main
-   - the code and the nodes, cut out of `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`)
+   - the code and the nodes, cut out of `src/assets/editor-code.jpg` (open `docs/coins.json`, then `coin.rs`, with `WINIT_X11_SCALE_FACTOR=1.75`)
      and `assets/material-editor.png` by `node pictures.mjs --parts`
    - `src/assets/v8.webp`, the engine as the Assets page shows it, without the background
 
