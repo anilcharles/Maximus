@@ -1392,4 +1392,24 @@ mod tests {
         assert_eq!(ground.value(&said(Value::Word(word("Lava")))), 0.0);
         assert_eq!(ground.value(&said(Value::Number(1.0))), 1.0);
     }
+
+    #[test]
+    fn only_numbers_start_something_in_a_synth() {
+        let mut cue = Cue::first_synth();
+        let wave = cue.nodes[1].id;
+        let mut add = |kind| cue.add(CueKind::Synth(kind), [0.0; 2]).unwrap();
+        let envelope = add(SynthKind::Envelope);
+        let name = "Bang".into();
+        let trigger = add(SynthKind::Trigger { name });
+        let lines = SynthKind::Envelope.lines();
+        let is_start = |line: &Line| line.takes == synth::Takes::Start;
+        let start = lines.iter().position(is_start).unwrap();
+        cue.connect(envelope, start, Some(wave)).unwrap_err();
+        cue.check().unwrap();
+        cue.connect(envelope, start, Some(trigger)).unwrap();
+        cue.check().unwrap();
+        // As it could be in a file that was made by hand.
+        cue.node_mut(envelope).unwrap().inputs[start].from = Some(wave);
+        cue.check().unwrap_err();
+    }
 }
