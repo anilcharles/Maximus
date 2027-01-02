@@ -191,7 +191,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     // x: the first index, y: the first vertex, z: 1 if it is seen from both sides,
     // w: its first patch, or 0 if it has none
     let mesh = meshes[object.mesh];
-    if mesh.w != 0u {
+    if HAS_PATCHES && mesh.w != 0u {
         hit_patch(object, material, mesh.w + found.primitive_index, origin, direction, found.t, hit);
         return true;
     }

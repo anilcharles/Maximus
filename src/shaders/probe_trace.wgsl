@@ -1,5 +1,6 @@
 //#use rays
 //#use probes
+//#use patches
 // Follows rays from some of the probes to see how much light comes from where they hit. What the
 // probes knew before lights that place too, so light bounces once more with every turn.
 
