@@ -30,4 +30,8 @@ done. This is an explicit request to use that subagent.
 - Fix what it reports, or say why it is right as it is. Run it again only on what you fixed.
 - Put what it could not check in your final answer, in plain words.
 
+A new feature, or one made clearly better, is first judged by the `critic` subagent
+([.claude/agents/critic.md](.claude/agents/critic.md)), which compares it with the best engines. This
+is an explicit request to use that subagent too. What to do with its answer is in `how-we-work`.
+
 Not needed for changes nobody can notice: dependency bumps, CI, tests only, refactors.
