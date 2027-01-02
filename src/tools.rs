@@ -167,6 +167,8 @@ pub struct Order {
     pub size: UVec2,
     /// Follows light like this, instead of using the techniques.
     pub paths: Option<PathSettings>,
+    /// How the waters of a game are then.
+    pub waters: crate::currents::Shown,
     /// What to say about it, if there are several.
     pub about: String,
 }
@@ -977,7 +979,7 @@ const OBJECT: &[Field] = &[
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
          changes. Without an image it is a round stain. Terrain is hills with a valley, changed with \
-         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water is a level surface with waves. Smoke, fire and \
+         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water has waves, and things float in it. Smoke, fire and \
          sparks come out of the object's box, and dust, rain and snow fill it: see change_particles. Path tracing shows no water and no decals.",
     ),
     field(
@@ -1079,7 +1081,7 @@ const OBJECT: &[Field] = &[
     ),
     field(
         "mass",
-        Kind::Number(0.01, 1000.0),
+        Kind::Number(0.01, 100_000.0),
         "How heavy it is if its body is moving, in kilograms.",
     ),
     field(
@@ -1140,6 +1142,18 @@ const OBJECT: &[Field] = &[
         "cone_softness",
         Kind::Number(0.0, 1.0),
         "Which part of that cone gets darker toward the edge. 0 is a sharp edge.",
+    ),
+    field(
+        "floating",
+        Kind::Flag,
+        "Water only: whether things float in it or sink in the game, by their mass and size, characters swim, and both \
+         make waves. A cubic meter of wood has a mass of about 600, and of stone 2500.",
+    ),
+    field(
+        "current",
+        Kind::Number(0.0, 5.0),
+        "Water only: how fast it flows in the game, in meters per second. Downhill if it is turned, as a river, and along \
+         its own x axis if it is level. Needs floating.",
     ),
     field(
         "lamp_visible",
@@ -1355,6 +1369,13 @@ const NOT_FOR_TERRAIN: [&str; 18] = [
 
 /// Refuses what does nothing for a decal, water, particles or a terrain.
 fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
+    if shape != Shape::Water
+        && let Some(name) = ["current", "floating"]
+            .iter()
+            .find(|name| set.contains_key(**name))
+    {
+        return Err(format!("{name} is only for water"));
+    }
     let useless: &[&str] = match shape {
         Shape::Decal => &NOT_FOR_DECALS,
         Shape::Water => &NOT_FOR_WATER,
@@ -3102,6 +3123,7 @@ fn picture_of_asset(
             samples,
             ..editor.path_settings
         }),
+        waters: Default::default(),
         about: String::new(),
     }]))
 }
@@ -3148,6 +3170,14 @@ fn one_picture(
     if wanted.is_some() && given.clip.is_none() && editor.example.is_none() {
         ahead = Some(play_ahead(editor, time, hands, &Watch::default())?);
     }
+    let waters = match ahead.as_mut() {
+        Some(ahead) => {
+            let time = ahead.time;
+            let physics = ahead.physics.as_mut();
+            physics.map_or_else(Default::default, |physics| physics.show_waters(time))
+        }
+        None => Default::default(),
+    };
     let document = &editor.document;
     let mut seen = editor.camera;
     let scene = match (moves, &mut ahead) {
@@ -3187,6 +3217,7 @@ fn one_picture(
             samples,
             ..editor.path_settings
         }),
+        waters,
         about: String::new(),
     })
 }
@@ -4688,6 +4719,8 @@ pub mod tests {
         object["straight"] = json!(false);
         object["panorama"] = json!(false);
         object["soft"] = json!(0.0);
+        object["current"] = json!(0.0);
+        object["floating"] = json!(true);
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
@@ -4756,6 +4789,8 @@ pub mod tests {
             attached: _,
             // For change_sounds.
             sound: _,
+            current: _,
+            floating: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));

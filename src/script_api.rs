@@ -502,7 +502,7 @@ impl Body {
         }
         // One that stands only looks now and then if the floor is still there.
         self.stands -= dt;
-        if self.on_floor && velocity == Vec3::ZERO && self.stands > 0.0 {
+        if self.on_floor && velocity == Vec3::ZERO && self.stands > 0.0 && !me.swims() {
             return;
         }
         self.stands = random(0.2, 0.3);
@@ -2184,8 +2184,7 @@ impl Object {
         names.map(String::from).collect()
     }
 
-    /// Makes a shape of its face this strong in `fade` seconds, on top of its animations. 1 is as it was
-    /// modelled.
+    /// Makes a shape of its face this strong in `fade` seconds, on top of its animations. 1 is as modelled.
     pub fn set_face(self, shape: &str, strength: f32, fade: f32) -> bool {
         self.animate(5, shape, fade, strength)
     }
@@ -2301,8 +2300,8 @@ impl Object {
         unsafe { host::particles(self.0, 2, 0.0) };
     }
 
-    /// Remembers something about this object, such as a door that is open. It finds it again after
-    /// `load_game`, or when the player comes back to the scene. What was made while the game runs remembers nothing.
+    /// Remembers something about this object, such as an open door, for `load_game` and the next visit. Not
+    /// for copies.
     ///
     /// ```
     /// me.remember("open", true);
@@ -2369,6 +2368,10 @@ impl Object {
     /// Lets a character that collapsed get up again, where it lies.
     pub fn stand_up(self) {
         unsafe { host::body(self.0, 1) };
+    }
+
+    pub fn swims(self) -> bool {
+        unsafe { host::body(self.0, 4) != 0 }
     }
 
     /// If it collapsed and didn't get up again.
@@ -2489,8 +2492,19 @@ pub fn ray(from: Vec3, direction: Vec3, far: f32, without: Option<Object>) -> Op
     })
 }
 
-/// Presses a round hollow or a track into soft ground below, from one place to another, `width` meters wide.
-/// A `depth` of 1 is as deep as its Soft Ground. For craters, `from` is `to`.
+/// How deep a place is in water, below 0 above it, and how fast that flows.
+pub fn water(place: Vec3) -> Option<(f32, Vec3)> {
+    let mut way = [0.0; 2];
+    let deep = unsafe { host::water(place.x, place.y, place.z, f32::NAN, way.as_mut_ptr()) };
+    deep.is_finite().then(|| (deep, vec3(way[0], 0.0, way[1])))
+}
+
+/// Makes rings in water, as if so many kilograms fell in.
+pub fn splash(place: Vec3, strength: f32) {
+    unsafe { host::water(place.x, place.y, place.z, strength, std::ptr::null_mut()) };
+}
+
+/// Presses a track, or a hollow if `from` is `to`, into soft ground. A `depth` of 1 is all of it.
 pub fn press(from: Vec3, to: Vec3, width: f32, depth: f32) {
     unsafe { host::press(from.x, from.y, from.z, to.x, to.y, to.z, width, depth) }
 }
@@ -2968,6 +2982,7 @@ mod host {
             to_y: f32,
             to_z: f32,
         ) -> u32;
+        pub fn water(x: f32, y: f32, z: f32, strength: f32, way: *mut f32) -> f32;
         pub fn press(
             x: f32,
             y: f32,

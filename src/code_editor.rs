@@ -216,13 +216,14 @@ impl Document {
     }
 }
 
-/// The ready-made player before it had health, before it collapsed, before it knew controllers, and before
-/// health bars could show its health.
-const OLD_PLAYERS: [&str; 4] = [
+/// The ready-made player before it had health, before it collapsed, before it knew controllers, before
+/// health bars could show its health, and before it swam.
+const OLD_PLAYERS: [&str; 5] = [
     include_str!("player_script_old.rs"),
     include_str!("player_script_health.rs"),
     include_str!("player_script_keys.rs"),
     include_str!("player_script_controllers.rs"),
+    include_str!("player_script_water.rs"),
 ];
 
 /// How far the stick turns the camera in one second, to the side and up, in radians.
@@ -495,6 +496,9 @@ impl Editor {
         let before = self.game.as_ref().map(Game::time);
         if let Some(game) = &mut self.game {
             game.see(self.camera);
+        }
+        if let Some(physics) = &mut self.physics {
+            physics.see(self.camera.position);
         }
         physics::advance(&mut self.physics, &mut self.game, self.time);
         let Some(game) = &mut self.game else { return };

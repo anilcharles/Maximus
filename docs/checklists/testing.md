@@ -152,6 +152,8 @@ Do these by hand:
    change a number of the hills, save, and open the scene again: what was shaped is still there. Clear takes it away.
    Set its Soft Ground, drop a ball and a crate on it and walk over it with the ready-made player and with an animated character: they should leave prints, also after
    walking 50 m away and back, and in Path Traced. Stop: it should be smooth again.
+   Put Water over the river bed and drop crates of 1, 600 and 2500 kg into it: the last sinks, the others float, and rings spread. Walk in with the player: slower at
+   first, then swimming, and out again at the shore. Turn the water by 2 degrees with a Current of 1 m/s: crates drift downhill and around what stands in it.
 14. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
    the floor and comes back. Do it once with Path Traced too.
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that

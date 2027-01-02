@@ -2196,6 +2196,27 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             }
         },
     )?;
+    // How deep a place is, or a splash there if `strength` is a number.
+    linker.func_wrap(
+        M,
+        "water",
+        |mut caller: Of, x: f32, y: f32, z: f32, strength: f32, out: u32| {
+            let place = vec3(x, y, z);
+            let physics = caller.data_mut().physics.as_mut();
+            let Some(physics) = physics.filter(|_| place.is_finite()) else {
+                return Ok(f32::NAN);
+            };
+            if strength.is_finite() {
+                physics.splash(place, strength);
+                return Ok(f32::NAN);
+            }
+            let Some(found) = physics.water(place) else {
+                return Ok(f32::NAN);
+            };
+            write(&mut caller, out, &found.way.to_array())?;
+            Ok(found.surface - place.y)
+        },
+    )?;
     linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
         if let Some(index) = host.changeable(object) {
@@ -2211,6 +2232,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             0 => host.collapse(index),
             1 => host.get_up(index),
             2 => (host.physics.as_ref()).is_some_and(|physics| physics.is_lying(index)),
+            4 => (host.physics.as_ref()).is_some_and(|physics| physics.swims(index)),
             _ => host.leave_body(index),
         })
     })?;

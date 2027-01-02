@@ -1636,6 +1636,24 @@ impl Editor {
                     0.0..=5.0,
                     false,
                 );
+                check(ui, &mut object.floating, "Floating").on_hover_text(
+                    "While the game plays, things float in it or sink, as heavy as their Mass is for their size, \
+                     characters swim, and both make waves",
+                );
+                if object.floating {
+                    wide_number(
+                        ui,
+                        "Current",
+                        NAME,
+                        &mut object.current,
+                        0.0,
+                        crate::currents::CURRENT,
+                        false,
+                    );
+                    ui.label(soft(
+                        "Current is in meters per second, downhill if it is turned and along its red axis if it is level.",
+                    ));
+                }
                 ui.label(soft(
                     "The wind in the World tab makes the waves. Path tracing leaves water out.",
                 ));
@@ -1820,7 +1838,13 @@ impl Editor {
                 return;
             }
             if object.shape == Shape::Water {
-                ui.label(soft("Everything falls through water."));
+                ui.label(soft(match object.floating {
+                    true if !crate::currents::reacts(object) => {
+                        "Everything falls through water that is attached or moves by itself."
+                    }
+                    true => "Things float in it or sink, as heavy as they are for their size.",
+                    false => "Everything falls through it. Switch on Floating to change that.",
+                }));
                 return;
             }
             if object.shape == Shape::Grass {
@@ -1851,7 +1875,7 @@ impl Editor {
                 ui.label(soft("Collides without its dents and holes."));
             }
             if object.body == Body::Moving {
-                number(ui, "Mass", &mut object.mass, 1.0, 0.01..=1000.0, true);
+                number(ui, "Mass", &mut object.mass, 1.0, 0.01..=100_000.0, true);
             }
             if object.body == Body::Fixed || object.shape == Shape::Terrain {
                 let changed = object.soft != 0.0;

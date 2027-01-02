@@ -831,6 +831,7 @@ impl WindowTarget {
         frame: &Frame,
         size: UVec2,
         paths: Option<PathSettings>,
+        waters: crate::currents::Shown,
     ) -> Result<picture::Picture, Box<dyn Error>> {
         let processor = match paths {
             Some(paths) if self.needs_processor(paths) => Some(Gpu::of_processor()?),
@@ -840,6 +841,10 @@ impl WindowTarget {
         let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
         // There are only some while a game plays.
         renderer.marks.follow(&self.renderer.marks);
+        renderer.waters = match waters.headers.is_empty() {
+            true => self.renderer.waters.clone(),
+            false => waters,
+        };
         let canvas = Canvas::new(gpu, size);
         if let Some(paths) = paths {
             let frame = Frame {

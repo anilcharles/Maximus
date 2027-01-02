@@ -1,7 +1,7 @@
 //! Objects that fall and collide while a scene plays, with the library Rapier.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     f32::consts::TAU,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
@@ -32,6 +32,7 @@ use rapier3d::{
 
 use crate::{
     animation::{Animated, Moves, Property},
+    currents::{self, Found, Waters},
     document::{Body, Document, Library, Object, Shape},
     game::Game,
     limbs::Limbs,
@@ -117,6 +118,9 @@ pub struct Physics {
     routes: Routes,
     /// The bodies that nothing holds up, by the object that they belong to.
     lying: BTreeMap<usize, Ragdoll>,
+    waters: Waters,
+    /// Those that swam in the last step.
+    swimming: HashSet<usize>,
 }
 
 /// How much higher the step is that something would stand on a little further ahead, if there is one and
@@ -180,7 +184,8 @@ fn is_limb(collider: &Collider) -> bool {
 }
 
 impl Physics {
-    /// Nothing if no object moves and none has a script or a sound, because then nothing can happen.
+    /// Nothing if nothing can happen: no object moves, no water flows, no ground is soft, and none has a script or a
+    /// sound.
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
             object.body == Body::Moving
@@ -214,7 +219,14 @@ impl Physics {
             .iter()
             .any(|object| object.softness() > 0.0);
         let scripted = soft || document.has_running_scripts() || document.objects.iter().any(heard);
-        if !scripted && !document.objects.iter().any(falls) {
+        let (wet, flows) = (document
+            .objects
+            .iter()
+            .filter(|object| currents::reacts(object)))
+        .fold((false, false), |(_, flows), water| {
+            (true, flows || water.current > 0.0 && !water.hidden)
+        });
+        if !scripted && !flows && !document.objects.iter().any(falls) {
             return None;
         }
         let mut world = PhysicsWorld::new();
@@ -313,13 +325,14 @@ impl Physics {
                 });
             }
         }
-        if scripted {
-            // Nothing moves yet, but the first step of a script can already look around.
+        if scripted || wet {
+            // Nothing moves yet, but the first step of a script and water can already look around.
             world.integration_parameters.dt = 0.0;
             world.step();
             world.integration_parameters.dt = STEP;
         }
-        let is_needed = scripted || falling.iter().any(Option::is_some);
+        let waters = Waters::new(document, &world);
+        let is_needed = scripted || flows || falling.iter().any(Option::is_some);
         is_needed.then_some(Self {
             world,
             falling,
@@ -336,6 +349,8 @@ impl Physics {
             surfaces,
             routes: Routes::default(),
             lying: BTreeMap::new(),
+            waters,
+            swimming: HashSet::new(),
         })
     }
 
@@ -385,6 +400,7 @@ impl Physics {
             let next = pose(pushing.place_at(self.time + STEP));
             self.world.bodies[pushing.handle].set_next_kinematic_position(next);
         }
+        self.waters.step(&mut self.world, self.time);
         self.world.step();
         for body in self.lying.values_mut() {
             body.settle(&mut self.world);
@@ -395,6 +411,60 @@ impl Physics {
             Duration::ZERO => took,
             known => (known * 19 + took) / 20,
         };
+    }
+
+    /// The waters as they are at a moment that `advance` has reached.
+    pub fn show_waters(&mut self, time: f32) -> currents::Shown {
+        let part = 1.0 - ((self.time - time) / STEP).clamp(0.0, 1.0);
+        self.waters.show(part)
+    }
+
+    /// Large waters only move around the camera.
+    pub fn see(&mut self, camera: Vec3) {
+        self.waters.camera = camera;
+    }
+
+    /// The water at a place or below it.
+    pub fn water(&self, place: Vec3) -> Option<Found> {
+        self.waters.find(place, self.time)
+    }
+
+    pub fn swims(&self, index: usize) -> bool {
+        self.swimming.contains(&index)
+    }
+
+    pub fn splash(&mut self, place: Vec3, strength: f32) {
+        self.waters.splash(place, strength);
+    }
+
+    /// What someone with `bounds` from their feet to their head does in water with the speed that they want
+    /// to have. Returns whether they swim.
+    fn swim(&self, feet: Vec3, tall: f32, velocity: Vec3, swam: bool) -> (Vec3, bool) {
+        let middle = feet + Vec3::Y * tall * 0.5;
+        let Some((water, _)) = self.waters.around(middle, tall * 0.2, self.time) else {
+            return (velocity, false);
+        };
+        let deep = (water.surface - feet.y) / tall;
+        if deep <= 0.0 {
+            return (velocity, false);
+        }
+        let current = vec3(water.way.x, 0.0, water.way.y);
+        // Not again and again between both where the water is just as deep.
+        if deep < if swam { 0.6 } else { 0.72 } {
+            let slower = 1.0 - 0.5 * deep.min(1.0);
+            let carried = current * 0.25 * deep;
+            let level = velocity.with_y(0.0) * slower + carried;
+            return (level.with_y(velocity.y), false);
+        }
+        // The head stays above the water, and who jumps gets a bit higher.
+        let rise = ((deep - 0.82) * tall * 4.0).clamp(-1.5, 1.8);
+        let rise = if velocity.y > 1.0 {
+            velocity.y.min(3.0)
+        } else {
+            rise
+        };
+        let level = velocity.with_y(0.0) * 0.5 + current * 0.8;
+        (level.with_y(rise), true)
     }
 
     /// How long one step takes.
@@ -553,6 +623,7 @@ impl Physics {
     /// Puts an object somewhere. Returns what `take_over` does.
     pub fn put(&mut self, index: usize, place: (Vec3, Quat)) -> Option<bool> {
         let is_new = self.take_over(index)?;
+        self.waters.put(index, place, self.scales[index]);
         let falling = self.falling[index].as_mut()?;
         let body = &mut self.world.bodies[falling.handle];
         let is_far = place_from(body.position()).0.distance(place.0) > JUMP;
@@ -609,9 +680,19 @@ impl Physics {
         }
         let from = *body.next_position();
         self.routes.walks(handle);
-        let way = Vector::from_array((velocity * STEP).to_array());
         let collider = body.colliders().first().copied();
         let shape = collider.map(|collider| &self.world.colliders[collider]);
+        let bounds = shape.filter(|shape| !self.waters.is_empty() && !shape.is_sensor());
+        let (velocity, swims) = match bounds.map(|shape| shape.compute_aabb()) {
+            Some(bounds) => {
+                let center = bounds.center();
+                let feet = vec3(center.x, bounds.mins.y, center.z);
+                let tall = (bounds.maxs.y - bounds.mins.y).max(0.1);
+                self.swim(feet, tall, velocity, self.swimming.contains(&index))
+            }
+            None => (velocity, false),
+        };
+        let way = Vector::from_array((velocity * STEP).to_array());
         let Some(collider) = shape.filter(|collider| !collider.is_sensor()) else {
             let to = Pose::from_parts(from.translation + way, from.rotation);
             self.world.bodies[handle].set_next_kinematic_position(to);
@@ -712,6 +793,11 @@ impl Physics {
         walker.solve_character_collision_impulses(STEP, &mut queries, &*shape, mass, &hits);
         let to = Pose::from_parts(from.translation + moved.translation, from.rotation);
         world.bodies[handle].set_next_kinematic_position(to);
+        // Scripts let those fall faster and faster that stand on nothing.
+        match swims {
+            true => self.swimming.insert(index),
+            false => self.swimming.remove(&index),
+        };
         for hit in hits {
             let other = world
                 .colliders
@@ -721,7 +807,7 @@ impl Physics {
                 self.walked_into.push((index.min(other), index.max(other)));
             }
         }
-        Some((moved.grounded, is_new))
+        Some((moved.grounded || swims, is_new))
     }
 
     /// How high the floor is that an object stands on: where its lowest point is, or would be if it stood.
@@ -903,6 +989,9 @@ impl Physics {
         let scale = scale.map(|side| side.abs().max(1e-3));
         let by = scale / self.scales[index].map(|side| side.abs().max(1e-3));
         self.scales[index] = scale;
+        if let Some(place) = self.place_now(index) {
+            self.waters.put(index, place, scale);
+        }
         let falling = self.falling[index].as_mut()?;
         falling.scale = scale;
         let colliders = self.world.bodies[falling.handle].colliders().to_vec();
@@ -926,6 +1015,7 @@ impl Physics {
             self.world.bodies[handle].set_enabled(!hidden);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
         }
+        self.waters.set_hidden(index, hidden);
     }
 
     pub fn is_hidden(&self, index: usize) -> bool {
@@ -934,6 +1024,7 @@ impl Physics {
     }
 
     pub fn remove(&mut self, index: usize) {
+        self.waters.set_hidden(index, true);
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
             self.routes.forget(handle);
@@ -1113,7 +1204,8 @@ impl Physics {
         let objects = scene.objects.iter_mut().map(|object| &mut object.motion);
         let lights = scene.lights.iter_mut().map(|light| &mut light.motion);
         let emitters = (scene.emitters.iter_mut()).map(|emitter| &mut emitter.source.motion);
-        for motion in objects.chain(lights).chain(emitters) {
+        let waters = scene.waters.iter_mut().map(|water| &mut water.motion);
+        for motion in objects.chain(lights).chain(emitters).chain(waters) {
             let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };

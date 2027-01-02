@@ -27,6 +27,7 @@ mod cue_graph;
 mod cue_player;
 mod cue_ui;
 mod cues;
+mod currents;
 mod daylight;
 mod decals;
 mod demo_ui;
@@ -371,8 +372,13 @@ impl App {
             let editor = &mut self.editor;
             call.run(|tool, given| {
                 tools::run(editor, tool, given, |order| {
-                    let picture =
-                        target.picture(order.scene, &order.frame, order.size, order.paths);
+                    let picture = target.picture(
+                        order.scene,
+                        &order.frame,
+                        order.size,
+                        order.paths,
+                        order.waters,
+                    );
                     let mut file = Vec::new();
                     let written = picture.and_then(|picture| picture.write(&mut file));
                     written
@@ -539,6 +545,7 @@ impl App {
         target.wait_for_screen(self.editor.vsync);
         self.editor.leave_tracks();
         target.renderer.marks.follow(&self.editor.marks);
+        target.renderer.waters = self.editor.shown_waters();
         self.editor.can_hdr = target.show_brighter(self.editor.hdr, self.editor.hdr_limit);
         let is_measured = self.editor.measured_since.is_some();
         let times = self.editor.show_frame_rate || self.editor.shows_costs() || is_measured;

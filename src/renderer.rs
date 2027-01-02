@@ -409,6 +409,8 @@ pub struct Renderer {
     brighter: Option<Brighter>,
     /// What is pressed into soft ground.
     pub marks: Marks,
+    /// How the waters of a running game are now.
+    pub waters: crate::currents::Shown,
     /// The picture gets used to other light slowly. For the window, because everything else shows
     /// single pictures.
     pub takes_time: bool,
@@ -603,6 +605,7 @@ impl Renderer {
             particles: None,
             brighter: None,
             marks: Marks::default(),
+            waters: crate::currents::Shown::default(),
             takes_time: false,
             measures: false,
             shown_at: None,
@@ -1081,6 +1084,8 @@ impl Renderer {
             views: shared.visibility.views(),
             shadow_map: &shared.shadows.map,
             shadow_sampler: &shared.shadows.sampler,
+            shown: &self.waters,
+            places: &self.scene.water_places,
             linear_sampler: &shared.linear_sampler,
             environment: &shared.panorama.view,
             environment_sampler: &shared.panorama.sampler,
@@ -1849,8 +1854,10 @@ impl Renderer {
             let place = glass::Place::BehindWater;
             glass.draw(encoder, &inputs, &from, place, &mut profiler);
         }
-        if let Some(water) = &self.targets.water {
-            water.draw(encoder, &self.water_inputs(), &mut profiler);
+        if let Some(mut water) = self.targets.water.take() {
+            let (device, queue) = (&self.device, &self.queue);
+            water.draw(device, queue, encoder, &self.water_inputs(), &mut profiler);
+            self.targets.water = Some(water);
         }
         if let Some((air, pipelines)) = self.targets.air.as_ref().zip(shared.air.as_ref()) {
             let inputs = air::Inputs {
@@ -7016,6 +7023,85 @@ mod tests {
         save_for_a_look(&dark, "leaves-dark");
         println!("leaves in path tracer: {}", green.difference(&dark));
         assert!(green.difference(&dark) > 0.5);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn water_moves_around_what_is_in_it() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = glam::UVec2::new(640, 360);
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let cube = |position: Vec3, scale: Vec3, color: [f32; 3]| Object {
+            position,
+            scale,
+            color,
+            ..Object::new(Shape::Cube)
+        };
+        let sand = [0.45, 0.36, 0.24];
+        let mut document = Document::default();
+        document.objects.drain(..3);
+        let down = Vec3::Z * -4.0;
+        // A river with rocks and a tree trunk, which runs downhill between two banks.
+        let mut water = Object::new(Shape::Water);
+        (water.scale, water.rotation) = (Vec3::new(40.0, 1.0, 9.0), down);
+        (water.current, water.sway) = (1.5, 0.3);
+        let mut bed = cube(Vec3::Y * -1.0, Vec3::new(60.0, 1.0, 30.0), sand);
+        bed.rotation = down;
+        let bank = |side: f32| Object {
+            rotation: Vec3::new(-25.0 * side, 0.0, -4.0),
+            ..cube(
+                Vec3::new(0.0, -0.2, side * 5.0),
+                Vec3::new(60.0, 1.0, 5.0),
+                [0.16, 0.22, 0.07],
+            )
+        };
+        document.objects.extend([water, bed, bank(1.0), bank(-1.0)]);
+        for (x, z, wide) in [
+            (-2.0, -1.0, 0.9),
+            (1.5, 1.2, 0.7),
+            (4.0, -1.4, 0.8),
+            (-5.0, 1.0, 0.6),
+        ] {
+            let mut rock = Object::new(Shape::Sphere);
+            rock.position = Vec3::new(x, -0.45 - x * 0.07, z);
+            (rock.scale, rock.color) = (Vec3::splat(wide), [0.3; 3]);
+            document.objects.push(rock);
+        }
+        document.objects.push(Object {
+            body: crate::document::Body::Moving,
+            mass: 180.0,
+            ..cube(
+                Vec3::new(-6.0, 1.2, -0.5),
+                Vec3::new(1.6, 0.4, 0.4),
+                [0.3, 0.16, 0.07],
+            )
+        });
+        let camera = Camera::new(Vec3::new(9.0, 3.4, 3.4), Vec3::new(0.0, -0.6, 0.0));
+        let mut physics = crate::physics::Physics::new(&document, &library).unwrap();
+        let scene = library.scene_in_play(&document, Moves::Game, Some(&physics), None);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let draw = |physics: &mut crate::physics::Physics, renderer: &mut Renderer, time: f32| {
+            physics.advance(time);
+            let _ = physics.show_waters(time - 0.01);
+            renderer.waters = physics.show_waters(time);
+            physics.place(&mut renderer.scene, time);
+            let settings = "none+sun+sky+culling+lod+shadows+gtao";
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let first = draw(&mut physics, &mut renderer, 0.05);
+        save_for_a_look(&first, "moving-water-start");
+        let later = draw(&mut physics, &mut renderer, 5.0);
+        save_for_a_look(&later, "moving-water");
+        let change = later.difference(&first);
+        println!("moving water changes {change}");
+        assert!(change > 2.0, "{change}");
     }
 
     #[test]

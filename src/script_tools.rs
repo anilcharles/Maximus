@@ -354,7 +354,10 @@ pub fn play_ahead(
             _ => None,
         };
         let played = game.as_ref().map_or(document, Game::document);
-        let falls = |object: &Object| object.body == Body::Moving && !object.hidden;
+        let falls = |object: &Object| {
+            let flows = crate::currents::reacts(object) && object.current > 0.0;
+            (object.body == Body::Moving || flows) && !object.hidden
+        };
         let physics = if game.is_some() || played.objects.iter().any(falls) {
             Physics::new(played, library)
         } else {
@@ -463,6 +466,11 @@ pub fn play_ahead(
             let speed = game.look_speed();
             camera.look((x + right) * speed, (y + down) * speed);
             game.see(camera);
+        }
+        if let Some(physics) = &mut ahead.physics {
+            let game = ahead.game.as_ref().filter(|game| game.moves_camera());
+            let camera = game.map_or(editor.camera, |game| game.camera(physics, own));
+            physics.see(camera.position);
         }
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
         if let Some(game) = &mut ahead.game {

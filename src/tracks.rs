@@ -17,6 +17,7 @@ use wgpu::BufferUsages;
 use crate::{
     animation::Moves,
     characters::{Actor, Cast, Characters},
+    currents::Shown,
     editor::{Editor, Play},
     game::Game,
     gfx,
@@ -501,6 +502,13 @@ impl Editor {
         };
         let characters = self.game.as_ref().map(Game::characters);
         self.trackers.follow(&around, characters, &mut self.marks);
+    }
+
+    /// The waters as they are in the picture that comes next.
+    pub fn shown_waters(&mut self) -> Shown {
+        let time = self.time;
+        let physics = (self.physics.as_mut()).filter(|_| self.play != Play::Stopped);
+        physics.map_or_else(Shown::default, |physics| physics.show_waters(time))
     }
 
     /// For a new start, and another scene.
