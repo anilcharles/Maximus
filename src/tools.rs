@@ -2076,9 +2076,10 @@ struct ViewSettings {
     grid: Option<bool>,
     /// Whether dragging an object moves it in steps.
     snapping: Option<bool>,
-    /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
-    /// for a picture, and the memory that is used. Only that time tells what a setting costs while
-    /// `vsync` is on. Path Traced always shows the samples of the picture instead of the frame rate.
+    /// Whether the frame rate is shown over the scene, with the times that the processor (CPU, its
+    /// main thread without waiting) and the graphics card (GPU) work on a picture, and the memory that
+    /// is used. Only these times tell what a setting costs while `vsync` is on. Path Traced always
+    /// shows the samples of the picture instead of the frame rate.
     show_frame_rate: Option<bool>,
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.

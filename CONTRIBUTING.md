@@ -220,6 +220,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/memory.rs` | How much memory Maximus uses, and the computer has |
+| `src/processor_time.rs` | How long the processor works on a frame, without waiting |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
