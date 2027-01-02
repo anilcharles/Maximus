@@ -495,9 +495,7 @@ impl SharedTerrain {
     pub fn hit(&self, from: Vec3, along: Vec3) -> Option<f32> {
         let reaches = |mesh: &&Arc<Mesh>| {
             let [low, high] = mesh.corners();
-            let (a, b) = ((low - from) / along, (high - from) / along);
-            let (near, far) = (a.min(b).max_element(), a.max(b).min_element());
-            near <= far && far > 0.0
+            crate::mesh::hit_box(from, along, [low, high]).is_some()
         };
         let meshes = self.drawn().meshes.iter().filter(reaches);
         let hits = meshes.filter_map(|mesh| mesh.hit(from, along));

@@ -15,6 +15,7 @@ use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2};
 use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use winit::window::Window;
 
+use crate::mesh::hit_box;
 use crate::{
     agents::Agents,
     animation::{Moves, nearest_angles},
@@ -2755,13 +2756,6 @@ fn snapped(place: Vec3, step: f32) -> Vec3 {
 /// False for what other things aren't put on.
 fn is_solid(object: &Object) -> bool {
     object.shape != Shape::Decal && !object.shape.is_particles()
-}
-
-/// How far a ray goes until it is in a box, in lengths of `along`.
-fn hit_box(from: Vec3, along: Vec3, [low, high]: [Vec3; 2]) -> Option<f32> {
-    let (a, b) = ((low - from) / along, (high - from) / along);
-    let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
-    (enter <= leave && leave > 0.0).then_some(enter.max(0.0))
 }
 
 impl Drag {

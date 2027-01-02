@@ -24,7 +24,7 @@ use crate::{
     sound_files::SoundFile,
     sound_tools::find_sound,
     synth_player::{self, Clip, Clips},
-    synth_ui::{BARS, FRAMES, TONES, bars},
+    synth_ui::{BARS, FRAMES, TONES, bars, tones},
     technique_ui::{GROUPS, PATH_TRACED, cost, needed_by, presets_with},
     tools::{
         Nothing, Outcome, asset_file, find_all, needs_editing, needs_list, point, seen_from, shown,
@@ -201,9 +201,13 @@ fn ray_at(camera: &Camera, size: UVec2, place: Vec2) -> Vec3 {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StandObjects {
-    /// The names of the objects. Each stands on what is below it, but not on another one of these: to stack
-    /// things, call this once for each layer.
+    /// The names of the objects, or of folders with objects. Each stands on what is below it, but not on another one
+    /// of these: to stack things, call this once for each layer.
     objects: Vec<String>,
+    /// Keeps them as they are to each other, for a building or a car that is made of several objects: all move by
+    /// the same amount, until the lowest of them are nowhere above the ground.
+    #[serde(default)]
+    together: bool,
     /// How many meters of them are in the ground, for the roots of a tree or a house on a slope. 0 if left out.
     #[serde(default)]
     sink: f32,
@@ -217,7 +221,21 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
     if !given.sink.is_finite() {
         return Err("`sink` has to be a number.".into());
     }
-    let places = find_all(editor, &given.objects)?;
+    if given.together && given.follow_slope {
+        return Err("Give either `together` or `follow_slope`.".into());
+    }
+    let mut names = Vec::new();
+    for name in &given.objects {
+        let objects = editor.document.objects.iter();
+        let is_object = objects.clone().any(|object| object.name == *name);
+        let inside = objects.filter(|object| object.folder.as_ref() == Some(name));
+        let inside: Vec<_> = inside.map(|object| object.name.clone()).collect();
+        match is_object || inside.is_empty() {
+            true => names.push(name.clone()),
+            false => names.extend(inside),
+        }
+    }
+    let places = find_all(editor, &names)?;
     // From here, everything is below. Not higher than needed, which would make it less exact.
     let others = editor
         .document
@@ -276,6 +294,32 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
         }));
         changed.push((place, object));
     }
+    if given.together {
+        let parts = changed.iter().map(|(place, object): &(usize, Object)| {
+            let before = &editor.document.objects[*place];
+            let low = box_of(editor, before)[0].y;
+            (low, object.position.y - before.position.y)
+        });
+        let parts: Vec<_> = parts.collect();
+        let lowest = places
+            .iter()
+            .map(|&place| box_of(editor, &editor.document.objects[place])[0].y);
+        let lowest = lowest.fold(f32::INFINITY, f32::min);
+        // What stands on the ground, and not a roof or a door handle.
+        let stands = parts.iter().filter(|(low, _)| *low < lowest + 0.1);
+        let by = stands.map(|(_, by)| *by).fold(f32::INFINITY, f32::min);
+        if !by.is_finite() {
+            return Err("There is nothing below the lowest of them.".into());
+        }
+        let on: std::collections::BTreeSet<_> =
+            moved.iter().map(|one| one["on"].to_string()).collect();
+        for &place in &places {
+            editor.document.objects[place].position.y += by;
+        }
+        let what = format!("Put {} objects on the ground together", places.len());
+        let answer = json!({ "moved_up_by": shown(&by), "objects": places.len(), "on": on });
+        return Ok(Outcome::Done(what, answer));
+    }
     for (place, object) in changed {
         editor.document.objects[place] = object;
     }
@@ -291,6 +335,14 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
 /// The lowest and highest x, y and z that an object reaches, before it moves.
 fn box_of(editor: &Editor, object: &Object) -> [Vec3; 2] {
     crate::tools::box_around(editor, object)
+}
+
+/// The places of the objects that scripts made and that are still there. `own` is how many the scene has.
+pub fn made_by_scripts(document: &Document, own: usize) -> Vec<usize> {
+    let places = own..document.objects.len();
+    places
+        .filter(|place| !document.objects[*place].hidden)
+        .collect()
 }
 
 /// Where an object is in a game or a clip, and how it moves.
@@ -342,16 +394,17 @@ pub fn get_game(editor: &mut Editor, given: GetGame) -> Result<Outcome, String> 
     let physics = editor.physics.as_ref();
     let own = editor.document.objects.len();
     let objects = document.objects.iter().enumerate();
-    let made = |index: usize, object: &Object| index >= own && !object.hidden;
+    let made = made_by_scripts(document, own);
+    let made = |index: usize| made.binary_search(&index).is_ok();
     for name in &given.objects {
         if !document.objects.iter().any(|object| object.name == *name) {
             return Err(format!("No object is called {name:?} in the game now."));
         }
     }
     let wanted = objects.filter(|(index, object)| match given.objects.is_empty() {
-        true => made(*index, object),
+        true => made(*index),
         // Copies can have the same name.
-        false => given.objects.contains(&object.name) && (*index < own || made(*index, object)),
+        false => given.objects.contains(&object.name) && (*index < own || made(*index)),
     });
     let all: Vec<_> = wanted.map(|(index, _)| index).collect();
     let listed = all.iter().take(PAGE);
@@ -535,7 +588,7 @@ pub struct CheckSound {
     values: serde_json::Map<String, Value>,
 }
 
-/// One channel of a sound, as loud as the louder side.
+/// The first seconds of a file, and how long all of it is.
 fn samples(path: &std::path::Path, most: f32) -> Result<(Clip, f32), String> {
     let failed = |error| format!("Could not read {}: {error}", path.display());
     let mut file = SoundFile::open(path).map_err(failed)?;
@@ -659,7 +712,8 @@ pub fn check_sound(editor: &mut Editor, given: CheckSound) -> Result<Outcome, St
 
 /// What can be said about a sound without ears.
 fn heard(left: &[f32], right: &[f32], rate: f32) -> Value {
-    let decibels = |level: f32| (level > 1e-5).then(|| (200.0 * level.log10()).round() / 10.0);
+    let tenths = |decibels: f32| f64::from((decibels * 10.0).round()) / 10.0;
+    let decibels = |level: f32| (level > 1e-5).then(|| tenths(20.0 * level.log10()));
     let both = || left.iter().zip(right);
     let peak = both().fold(0f32, |most, (a, b)| most.max(a.abs()).max(b.abs()));
     let level = |from: usize, to: usize| {
@@ -689,17 +743,20 @@ fn heard(left: &[f32], right: &[f32], rate: f32) -> Value {
     let mut short = mono.clone();
     short.resize(FRAMES, 0.0);
     if peak >= 1e-4 {
-        let bars = bars(loudest.map_or(&short[..], |part| &part[..]), rate);
+        let part = loudest.map_or(&short[..], |part| &part[..]);
+        let bars = bars(part, rate);
         let tone =
             |bar: usize| TONES[0] * (TONES[1] / TONES[0]).powf((bar as f32 + 0.5) / BARS as f32);
-        let strongest = (0..BARS).max_by(|a, b| bars[*a].total_cmp(&bars[*b]));
+        let all = tones(part);
+        let strongest = (0..all.len()).max_by(|a, b| all[*a].total_cmp(&all[*b]));
+        let step = rate / FRAMES as f32;
         let band = |low: f32, high: f32| {
             let inside = (0..BARS).filter(|bar| (low..high).contains(&tone(*bar)));
             let most = inside.map(|bar| bars[bar]).fold(0.0, f32::max);
             // The bars go from -60 dB to the loudest.
-            ((most * 60.0 - 60.0) * 10.0).round() / 10.0
+            tenths(most * 60.0 - 60.0)
         };
-        answer["strongest_hertz"] = strongest.map(|bar| tone(bar).round()).into();
+        answer["strongest_hertz"] = strongest.map(|place| (place as f32 * step).round()).into();
         answer["tones_db"] = json!({
             "bass_below_200": band(0.0, 200.0),
             "middle_200_to_2000": band(200.0, 2000.0),
@@ -823,6 +880,51 @@ mod tests {
     }
 
     #[test]
+    fn no_ray_slips_through_the_ground() {
+        let mut editor = editor();
+        let hills = json!({ "objects": [{ "name": "Hills", "shape": "terrain", "position": [3060, 0, 0] }] });
+        call(&mut editor, "add_objects", hills).unwrap();
+        // Right at the edges of its triangles and parts.
+        let places = (0..400).map(|at| json!([3060 + at % 40 - 20, 900, at / 40 - 5]));
+        let given = json!({ "below": places.collect::<Vec<_>>() });
+        let found = call(&mut editor, "find_surface", given).unwrap();
+        let missed = found["below"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|one| one.is_null());
+        assert_eq!(missed.count(), 0);
+    }
+
+    #[test]
+    fn a_building_stays_whole() {
+        let mut editor = editor();
+        let things = json!({ "objects": [
+            { "name": "Hills", "shape": "terrain", "position": [3000, 0, 0] },
+            { "name": "Left", "shape": "cube", "position": [3098, 301.5, 100], "scale": [0.2, 3, 4] },
+            { "name": "Right", "shape": "cube", "position": [3102, 301.5, 100], "scale": [0.2, 3, 4] },
+            { "name": "Roof", "shape": "cube", "position": [3100, 303.1, 100], "scale": [5, 0.2, 5] },
+        ]});
+        call(&mut editor, "add_objects", things).unwrap();
+        let folder = json!({ "list": "objects", "action": "add", "folder": "House",
+            "items": ["Left", "Right", "Roof"] });
+        call(&mut editor, "change_folders", folder).unwrap();
+        let given = json!({ "objects": ["House"], "together": true });
+        let answer = call(&mut editor, "stand_objects", given).unwrap();
+        let up = answer["moved_up_by"].as_f64().unwrap() as f32;
+        let places: Vec<_> = editor.document.objects.iter().rev().take(3).collect();
+        for (object, before) in places.iter().zip([303.1, 301.5, 301.5]) {
+            assert!((object.position.y - before - up).abs() < 1e-3);
+        }
+        let below = json!({ "below": [[3098, 900, 100], [3102, 900, 100]], "without": ["Left", "Right", "Roof"] });
+        let below = call(&mut editor, "find_surface", below).unwrap();
+        let heights = below["below"].as_array().unwrap().iter();
+        let heights = heights.map(|one| one["position"][1].as_f64().unwrap() as f32);
+        let lowest = heights.fold(f32::INFINITY, f32::min);
+        assert!((300.0 + up - lowest).abs() < 0.02, "{answer} {below}");
+    }
+
+    #[test]
     fn things_are_seen_moving() {
         let mut editor = editor();
         let ball = json!({ "objects": [{ "name": "Ball", "shape": "sphere", "position": [30, 20, 0],
@@ -839,7 +941,7 @@ mod tests {
         assert!(heights.is_sorted_by(|a, b| a > b), "{end}");
         assert!(end["objects"][0]["velocity"][1].as_f64().unwrap() < -9.0);
         for wrong in [
-            json!({ "seconds": 1, "every": 0.1 }),
+            json!({ "seconds": 1, "every": 0.0 }),
             json!({ "seconds": 60, "every": 0.02, "objects": ["Ball"] }),
         ] {
             assert!(call(&mut editor, "try_game", wrong).is_err());

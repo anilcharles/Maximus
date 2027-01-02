@@ -8,12 +8,13 @@ use serde_json::{Value, json};
 
 use crate::{
     animation::Moves,
+    camera::SENSITIVITY,
     code_editor::CodeAct,
     document::{Body, Document, Library, Object, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS, Memories},
     hearing::{Order, Unheard},
-    look_tools::where_now,
+    look_tools::{made_by_scripts, where_now},
     material_editor::Asset,
     physics::{self, Physics, STEP},
     scripts::{API, Outcome as Build, Start, Value as Setting, module_name},
@@ -92,15 +93,22 @@ pub struct TryGame {
     /// What is pressed, and when. The scene itself stays as it is.
     #[serde(default)]
     keys: Vec<Held>,
+    /// How the mouse moves, and when, which turns the camera and aims.
+    #[serde(default)]
+    mouse: Vec<MouseMove>,
     /// The names of objects whose places at the end are wanted.
     #[serde(default)]
     objects: Vec<String>,
-    /// Says where these objects are every so many seconds, too, to see how they move: 0.5 for example.
+    /// Says every so many seconds, 0.5 for example, where these objects are, where those are that scripts made,
+    /// and what the game shows on the screen.
     every: Option<f32>,
 }
 
 /// The most moments that one call gives.
 const MOMENTS: f32 = 120.0;
+
+/// How many of the objects that scripts made are written down for each moment.
+const MOST_MADE: usize = 20;
 
 /// What is written down while the game goes on.
 #[derive(Default)]
@@ -121,6 +129,38 @@ pub struct Held {
     from: f32,
     /// To the end if left out.
     until: Option<f32>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MouseMove {
+    /// How many degrees to the right a camera that follows an object turns, or to the left if it is negative. For
+    /// scripts, mouse() gives 8.7 for each degree.
+    #[serde(default)]
+    right: f32,
+    /// The same down, or up if it is negative.
+    #[serde(default)]
+    down: f32,
+    /// In seconds since the start of the game. 0 if left out. A script can only follow the mouse once it has started, so
+    /// 0.1 is better for that.
+    #[serde(default)]
+    from: f32,
+    /// Until then it moves evenly. All at once if left out.
+    until: Option<f32>,
+}
+
+impl MouseMove {
+    /// How far the mouse moves between two moments.
+    fn between(&self, now: f32, next: f32) -> [f32; 2] {
+        let part = match self.until.filter(|until| *until > self.from) {
+            Some(until) => {
+                let done = |time: f32| ((time - self.from) / (until - self.from)).clamp(0.0, 1.0);
+                done(next) - done(now)
+            }
+            None => f32::from((now..next).contains(&self.from)),
+        };
+        [self.right, self.down].map(|degrees| degrees.to_radians() / SENSITIVITY * part)
+    }
 }
 
 /// The game as it is after some time, without anyone seeing it.
@@ -148,10 +188,25 @@ impl Ahead {
         let objects = objects.filter(|(_, object)| watch.objects.contains(&object.name));
         let objects = objects
             .map(|(place, _)| where_now(document, self.physics.as_ref(), place, Moves::Game, time));
-        let moment = json!({
+        let mut moment = json!({
             "time": (f64::from(since_start) * 1000.0).round() / 1000.0,
             "objects": objects.collect::<Vec<_>>(),
         });
+        let own = match &self.elsewhere {
+            Some((document, _)) => document.objects.len(),
+            None => editor.document.objects.len(),
+        };
+        let made = made_by_scripts(document, own);
+        if !made.is_empty() {
+            let places = made.iter().take(MOST_MADE);
+            let places = places
+                .map(|place| where_now(document, self.physics.as_ref(), *place, Moves::Game, time));
+            moment["made"] = places.collect();
+            moment["made_count"] = made.len().into();
+        }
+        if let Some(game) = self.game.as_ref().filter(|game| !game.shown().is_empty()) {
+            moment["shown"] = game.shown().into();
+        }
         self.path.push(moment);
     }
 
@@ -172,7 +227,7 @@ impl Ahead {
 pub fn play_ahead(
     editor: &mut Editor,
     time: f32,
-    keys: &[Held],
+    (keys, mouse): (&[Held], &[MouseMove]),
     watch: &Watch,
 ) -> Result<Ahead, String> {
     let keys = keys.iter().map(|held| {
@@ -182,6 +237,15 @@ pub fn play_ahead(
         Ok::<_, String>((buttons[0], held.from..until))
     });
     let keys: Vec<(Button, _)> = keys.collect::<Result<_, _>>()?;
+    if let Some(wrong) = mouse
+        .iter()
+        .find(|moved| !moved.right.is_finite() || !moved.down.is_finite())
+    {
+        return Err(format!(
+            "The mouse can't move by {} and {}.",
+            wrong.right, wrong.down
+        ));
+    }
     let mut build = None;
     if editor.document.has_running_scripts() {
         let found = editor.builds.wait(&editor.document.scripts);
@@ -257,11 +321,17 @@ pub fn play_ahead(
             }
         }
         let own = now - began + STEP * 0.5;
+        let moved = mouse.iter().map(|moved| moved.between(now, now + STEP));
+        let [right, down] = moved.fold([0.0; 2], |[x, y], [right, down]| [x + right, y + down]);
+        if let Some(game) = &mut ahead.game {
+            game.input.mouse = [right, down];
+        }
         // Scripts ask where the camera is, to aim for example.
         if let (Some(game), Some(physics)) = (&mut ahead.game, &ahead.physics)
             && game.moves_camera()
         {
-            let camera = game.camera(physics, own);
+            let mut camera = game.camera(physics, own);
+            camera.look(right, down);
             game.see(camera);
         }
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
@@ -662,9 +732,6 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         return Err(format!("The time should be up to {LONGEST_FALL} seconds."));
     }
     if let Some(every) = given.every {
-        if given.objects.is_empty() {
-            return Err("`every` needs the names of `objects`.".into());
-        }
         if !(every >= STEP && given.seconds / every <= MOMENTS) {
             return Err(format!(
                 "`every` should be at least {STEP:.3}, and not give more than {MOMENTS} moments."
@@ -675,7 +742,7 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         objects: given.objects.clone(),
         every: given.every,
     };
-    let mut ahead = play_ahead(editor, given.seconds, &given.keys, &watch)?;
+    let mut ahead = play_ahead(editor, given.seconds, (&given.keys, &given.mouse), &watch)?;
     let mut answer = json!({});
     let mut things = Vec::new();
     for name in &given.objects {
@@ -857,6 +924,42 @@ impl Script for Lift {
         assert!(editor.document.objects.last().unwrap().scripts.is_empty());
         call(&mut editor, "undo", json!({})).unwrap();
         assert!(editor.document == undo);
+    }
+
+    #[test]
+    fn the_mouse_turns_the_view_and_aims() {
+        let mut editor = editor();
+        let code = "use maximus::*;\n\nscript! { pub struct Aim {} }\n\nimpl Script for Aim {\n    \
+                    fn start(&mut self, me: Object) { camera::follow(me, 3.0, 1.0); }\n    \
+                    fn update(&mut self, _me: Object, _dt: f32) {\n        \
+                    let way = camera::forward();\n        \
+                    show(format!(\"{:.0} {:.0}\", way.x * 10.0, mouse().0));\n    }\n}\n";
+        let given = json!({ "file": "aim.rs", "code": code });
+        call(&mut editor, "change_code", given).unwrap();
+        let cube =
+            json!({ "objects": [{ "shape": "cube", "name": "Aim", "position": [0, 20, 0] }] });
+        call(&mut editor, "add_objects", cube).unwrap();
+        let give = json!({ "objects": ["Aim"], "file": "aim.rs" });
+        call(&mut editor, "change_scripts", give).unwrap();
+        let mut ask = |mouse: Value| {
+            let given = json!({ "seconds": 1, "every": 0.25, "mouse": mouse });
+            let end = call(&mut editor, "try_game", given).unwrap();
+            let shown = |value: &Value| -> f32 {
+                let text = value["shown"].as_str().unwrap();
+                text.split(' ').next().unwrap().parse().unwrap()
+            };
+            assert!(end["path"][2]["shown"].is_string(), "{end}");
+            shown(&end)
+        };
+        // It starts looking along -z, so the right is +x.
+        assert!(ask(json!([])).abs() < 1.5);
+        let evenly = json!([{ "right": 90, "from": 0.1, "until": 0.6 }]);
+        let at_once = json!([{ "right": 90, "from": 0.1 }]);
+        let back = json!([{ "right": 90, "from": 0.1 }, { "right": -90, "from": 0.5 }]);
+        for (mouse, wanted) in [(evenly, 10.0), (at_once, 10.0), (back, 0.0)] {
+            let found = ask(mouse);
+            assert!((found - wanted).abs() < 1.5, "{found}");
+        }
     }
 
     #[test]

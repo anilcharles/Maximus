@@ -24,7 +24,7 @@ pub const TONES: [f32; 2] = [30.0, 12_000.0];
 const WIRED: Color32 = Color32::from_rgb(47, 66, 40);
 
 /// How strong each tone of a sound is, by the place of its frequency. `sound` has a power of two frames.
-fn tones(sound: &[f32]) -> Vec<f32> {
+pub fn tones(sound: &[f32]) -> Vec<f32> {
     let count = sound.len();
     debug_assert!(count.is_power_of_two());
     let bits = count.trailing_zeros();
