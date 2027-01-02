@@ -45,6 +45,7 @@ mod environment;
 mod export;
 mod export_ui;
 mod exposure;
+mod faces;
 mod figures;
 mod file_assets;
 mod file_ui;

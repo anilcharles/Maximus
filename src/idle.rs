@@ -107,6 +107,11 @@ impl Facts {
                 "Everything in this scene is too rough to mirror. Lower the Roughness of a material.",
             ),
             (
+                "rayreflections",
+                self.mirrors && on("reflections"),
+                "It adds to Reflections, which are off or find nothing smooth in this scene.",
+            ),
+            (
                 "subsurface",
                 self.scatters,
                 "Nothing in this scene is like skin or wax. Raise Scatter Radius of an object, or choose \

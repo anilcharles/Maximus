@@ -16,7 +16,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, reflections by rays of what is not in the picture, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water and shaped by hand. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, simple leaves for light rays, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -58,7 +58,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Ray queries | Reported on macOS 15 or newer, but **the chip has no ray tracing hardware**, so they run in software | The flag must never be read as "has hardware ray tracing" |
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
-| Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
+| Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU. For meshes with up to 8 objects, the CPU leaves out those that no view can need |
 | Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
 | Mesh shaders | Reported | Of little use for virtualized geometry: no indirect draws of them before M3. It uses ordinary draws, see [virtualized geometry](virtualized-geometry.md) |
 | Timers at pass boundaries | Yes | Every pass can be timed |
@@ -538,7 +538,7 @@ and crosses up to 64 pixels at once where nothing is in the way (Uludag, 2014, a
 is already lit. Rough surfaces mirror a blurred version of it, and very rough ones only the probes and
 the sky, as before. Nothing is random, so it needs no denoiser, and works without upscaling too.
 
-What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
+What the camera doesn't see can't be mirrored this way (see *Reflections of what is not in the picture* below): the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
 What has **Emissive** is left out, as in the path tracer, because the lamp inside it already has a highlight. The
 first picture is drawn twice, so that saved pictures have reflections too.
@@ -552,6 +552,24 @@ samples of the path tracer, from 0 to 255, on a software graphics card:
 
 It takes 0.5 to 2.2 ms on the M1 Max, see "What every setting costs", so it is off in every preset but Cinematic. Switch it on in the Render
 tab, or with `--with high+reflections`.
+
+### Reflections of what is not in the picture
+
+With `rayreflections` (**Ray Reflections** in the Render tab) in addition to `reflections`, each pixel of a smooth surface whose
+reflection is not in the picture follows a ray instead: to what is behind the camera, below a table or around a corner. What it hits is
+lit by the sun, all lamps, the probes and the sky. One shadow ray goes to the sun and one to a lamp picked at random, so the shadows of several lamps are noisy until upscaling has gathered some frames. So a mirror in a mirror shows only the sky and what the probes know.
+
+Each pixel follows one ray in the middle of what it mirrors. For rougher surfaces, a second pass blurs what the rays and the picture found
+together, as wide as the roughness and the distance of what is mirrored ask for. From a roughness of 0.45 on it fades out, and at 0.65 no ray is followed.
+
+Two plates in front of the camera and colored things behind it, compared with 128 samples of the path tracer in blocks of
+8 × 8 pixels, from 0 to 255, on a software graphics card. Much of what is left is light that the plates throw on the floor, which realtime doesn't have:
+
+| | Reflections | With Ray Reflections |
+|---|---|---|
+| Sun, lamp, sky and bounced light | 11.3 | 7.8 |
+
+It needs a graphics card that can trace rays. Water and glass don't use it yet. **Not timed on a real graphics card**, so no preset has it.
 
 ### Impostors
 
@@ -1335,7 +1353,7 @@ graphics memory are as before.
 
 Compressing takes about 0.2 s for each texture of 2048×2048 with 4 cores, and about four times as long
 for the largest, 4096×4096. The result is kept in a file, so that only
-happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
+happens the first time: after that, the five models take 0.6 s. The files take 8 GiB at most, and the
 ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
 
 ### Rejected or not tested
@@ -1404,12 +1422,14 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   real one, and so is fog.
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
   streaming and displacement by a material leave them out.
-  On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
+  On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080,
+  measured when each frame still waited for their shapes.
   So in the window and while `--bench` measures, those more than 6 m from the camera take turns: in each frame, at most about 200,000 of
   their triangles are prepared for rays, fewer if they have many meshes, and the nearer ones have a turn more often. In a crowd of 74 with 23,000
   triangles each, one 25 m away waits about 20 frames. Until then, bounced light and the shadows of `manylights` show it in its last
   pose, in the right place. Other shadows, path tracing and saved pictures are exact. How much faster that is on a Mac was not
-  measured yet.
+  measured yet. There, a frame doesn't wait for the new shapes either: rays hit the last one for a few more frames, also of
+  characters nearby, and each character takes its ray data in graphics memory twice.
 - Each character that moves by itself needs its own copy of its meshes. When those don't all fit, as with about 75 detailed
   ones on a graphics card with small buffers, the others share up to 16 copies for each look, animation and speed, each at
   another place in the animation (`src/crowds.rs`). Their cloaks and hair then don't swing, and a script can't change what they play.

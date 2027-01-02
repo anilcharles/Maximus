@@ -18,7 +18,7 @@ use image::RgbaImage;
 const VERSION: &[u8; 8] = b"MXBC7 02";
 const EXTENSION: &str = "bc7";
 /// The most bytes that all files take. The ones that weren't used for the longest time go first.
-const MOST_BYTES: u64 = 2 << 30;
+const MOST_BYTES: u64 = 8 << 30;
 
 pub struct TextureCache {
     folder: PathBuf,

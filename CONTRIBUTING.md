@@ -189,6 +189,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/character_tools.rs` | What AI tools can do with them |
 | `src/cloth.rs` | Cloaks, skirts and hair that swing as a character moves and in the wind |
 | `src/skinning.rs` | Bending their meshes on the graphics card |
+| `src/faces.rs` | Shapes of faces (morph targets), blinking, and mouths that follow a voice |
 | `src/mcp.rs` | The server that AI tools connect to |
 | `src/agents.rs`, `src/agents_ui.rs` | AI agents that run in the editor: starting them, and their panel |
 | `src/terminal.rs`, `src/terminal_ui.rs` | The terminal they run in, and how it looks |
@@ -229,7 +230,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/path_methods.rs` | What each method of path tracing remembers. Their shaders are in `src/shaders/path_methods/` |
 | `src/renderer.rs` | Drawing the scene with `wgpu` |
-| `src/visibility.rs` | Choosing what to draw, on the graphics card |
+| `src/visibility.rs` | Choosing what to draw, on the graphics card. The processor only leaves out what can't be seen for sure |
 | `src/virtual_textures.rs` | Keeping only the parts of images that can be seen on the graphics card: [how it works](docs/virtual-texturing.md) |
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/impostors.rs` | Drawing small, distant objects as flat pictures |
@@ -249,7 +250,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |
-| `src/reflections.rs` | Mirroring what else is in the picture |
+| `src/reflections.rs` | Mirroring what else is in the picture, and with rays what is not |
 | `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling, with MetalFX or `shaders/upscale.wgsl` |
 | `src/dlss.rs`, `src/dlss/ngx.rs` | NVIDIA DLSS: its modes, upscaling and made-up frames. Only with `--features dlss` |

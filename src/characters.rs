@@ -2,7 +2,7 @@
 //! about that while the scene plays.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
 };
@@ -14,6 +14,7 @@ use crate::{
     attached::{Hold, Place},
     cloth::{Kind, Loose},
     document::{Document, Library},
+    faces::{self, Said as SaidAloud, SharedVoice},
     limbs::{Legs, Limbs},
     mesh::Mesh,
     particle_settings::{Said, SharedSaid},
@@ -50,6 +51,11 @@ pub struct Animator {
     /// The sound that plays when one of its feet lands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
+    /// Its eyes blink by themselves, if its face has a shape for that.
+    pub blinks: bool,
+    /// How strong shapes of its face are, by their names, in addition to what its animations do.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub face: BTreeMap<String, f32>,
     /// Its parts that swing, such as a cloak and hair. Each part is there once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub loose: Vec<Loose>,
@@ -68,6 +74,8 @@ impl Default for Animator {
             collapses: true,
             files: Vec::new(),
             steps: None,
+            blinks: true,
+            face: BTreeMap::new(),
             loose: Vec::new(),
         }
     }
@@ -83,14 +91,25 @@ impl Animator {
         if !SPEEDS.contains(&self.speed) || !STARTS.contains(&self.start) {
             return Err("has an impossible animation speed or start".into());
         }
+        if !self
+            .face
+            .values()
+            .all(|strength| faces::STRENGTHS.contains(strength))
+        {
+            return Err("has an impossible strength in its face".into());
+        }
         self.loose.iter().try_for_each(Loose::check)
     }
 
     /// As it is kept with an object. A building whose door doesn't turn is drawn as quickly as any other
     /// without one.
     pub fn kept(self, rig: &Rig) -> Option<Self> {
-        let is_still =
-            self.clip.is_empty() && self.files.is_empty() && !rig.bends && self.loose.is_empty();
+        let is_still = self.clip.is_empty()
+            && self.files.is_empty()
+            && !rig.bends
+            && self.face.is_empty()
+            && !(self.blinks && rig.face.can_blink())
+            && self.loose.is_empty();
         (!is_still).then_some(self)
     }
 
@@ -104,7 +123,8 @@ impl Animator {
             )*};
         }
         take!(
-            clip, speed, repeats, start, in_place, carries, stands, collapses, files, steps, loose
+            clip, speed, repeats, start, in_place, carries, stands, collapses, files, steps,
+            blinks, face, loose
         );
     }
 }
@@ -143,7 +163,10 @@ impl Cast {
         }
         let clips: Vec<_> = clips.into_iter().map(Arc::new).collect();
         let vertices = meshes.iter().flat_map(|mesh| &mesh.skin);
-        let reach = skeleton::reach(vertices.clone(), rig.joints.len());
+        let moved: Vec<_> = (meshes.iter())
+            .flat_map(|mesh| faces::farthest(mesh))
+            .collect();
+        let reach = skeleton::reach(vertices.clone().chain(&moved), rig.joints.len());
         let mut parts: Vec<String> = Vec::new();
         for mesh in meshes.iter().filter(|mesh| !mesh.skin.is_empty()) {
             if !parts.contains(&mesh.name) {
@@ -205,6 +228,11 @@ impl Cast {
             playing.skip(animator.start);
         }
         playing.set_speed(time, animator.speed);
+        for (name, strength) in &animator.face {
+            if let Some(shape) = self.rig.face.find(name) {
+                playing.set_face(time, shape, *strength, 0.0);
+            }
+        }
         playing
     }
 }
@@ -245,6 +273,14 @@ impl Actor {
             cast,
             playing: Arc::new(RwLock::new(playing)),
         }
+    }
+
+    /// Lets it blink, if it can and should. Each `seed` does it at other times.
+    pub fn live(self, animator: &Animator, seed: usize) -> Self {
+        if animator.blinks && self.cast.rig.face.can_blink() {
+            self.change(|playing| playing.blink(seed as u64));
+        }
+        self
     }
 
     /// Where all its bones are, before the object's own transform.
@@ -294,6 +330,19 @@ pub enum Order {
         value: f32,
     },
     Speed(f32),
+    /// Lets a shape of its face go to a strength.
+    Face {
+        shape: String,
+        strength: f32,
+    },
+    /// Lets its mouth follow a voice.
+    Speak {
+        voice: SharedVoice,
+        speed: f32,
+        repeats: bool,
+    },
+    /// The voice that its mouth follows plays in another way.
+    Speech(SaidAloud),
 }
 
 impl Characters {
@@ -310,7 +359,8 @@ impl Characters {
                 characters.held.insert(index, hold);
                 // One that never moves can hold something too.
                 let owner = document.objects[hold.owner].animator.as_ref();
-                let actor = || Actor::new(cast, owner.unwrap_or(&usual), 0.0);
+                let animator = owner.unwrap_or(&usual);
+                let actor = || Actor::new(cast, animator, 0.0).live(animator, hold.owner);
                 characters.actors.entry(hold.owner).or_insert_with(actor);
                 if owner.is_none() {
                     characters.still.insert(hold.owner);
@@ -326,7 +376,7 @@ impl Characters {
             if object.animator.is_none() {
                 characters.still.insert(index);
             }
-            let actor = Actor::new(cast, animator, 0.0);
+            let actor = Actor::new(cast, animator, 0.0).live(animator, index);
             characters.actors.insert(index, actor);
         }
         characters
@@ -443,7 +493,8 @@ impl Characters {
     /// An object has a copy now, which starts from the beginning.
     pub fn copy(&mut self, from: usize, to: usize, animator: &Animator, time: f32) {
         if let Some(cast) = self.actors.get(&from).map(|actor| actor.cast.clone()) {
-            self.actors.insert(to, Actor::new(cast, animator, time));
+            let actor = Actor::new(cast, animator, time).live(animator, to);
+            self.actors.insert(to, actor);
             if self.still.contains(&from) {
                 self.still.insert(to);
             }
@@ -510,6 +561,35 @@ impl Characters {
                 actor.change(|playing| playing.set_speed(time, *speed));
             }
             Order::Speed(_) => return Err("its speed is no number".into()),
+            Order::Face { shape, strength } => {
+                let face = &cast.rig.face;
+                let found = face.find(shape).ok_or_else(|| {
+                    let names = face.shapes.join(", ");
+                    format!("its face has no {shape:?}, only: {names}")
+                })?;
+                if !strength.is_finite() {
+                    return Err("the strength for its face is no number".into());
+                }
+                let (low, high) = (*faces::STRENGTHS.start(), *faces::STRENGTHS.end());
+                let strength = strength.clamp(low, high);
+                actor.change(|playing| playing.set_face(time, found, strength, manner.fade));
+            }
+            Order::Speech(said) => {
+                actor.change(|playing| playing.change_speech(time, *said));
+                return Ok(false);
+            }
+            Order::Speak {
+                voice,
+                speed,
+                repeats,
+            } => {
+                // Without a mouth that opens, it is only heard.
+                if !cast.rig.face.can_talk() {
+                    return Ok(false);
+                }
+                let (speed, repeats) = (*speed, *repeats);
+                actor.change(|playing| playing.speak(time, voice.clone(), speed, repeats));
+            }
         }
         Ok(!matches!(order, Order::Speed(_)) && self.still.remove(&object))
     }

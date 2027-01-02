@@ -38,8 +38,8 @@ pub const FILMBACKS: [(Filmback, &str, [f32; 2]); 5] = [
     (Filmback::Square, "Square", [24.0, 24.0]),
 ];
 
-/// How long it is remembered which cameras are behind something.
-const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// How long it is at least and at most remembered which cameras are behind something.
+const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(2)];
 
 /// The focal lengths that a camera can have, in millimeters.
 pub const LENSES: RangeInclusive<f32> = 12.0..=200.0;
@@ -375,7 +375,7 @@ impl Editor {
         let covered = self.covered(painter, &cameras);
         for (index, transform, object) in cameras {
             let selected = self.selected.contains(&index);
-            // Behind something else, it is only hinted at.
+            // Behind something else than a character, it is only hinted at.
             let hidden = !selected && covered.contains(&index);
             self.paint_body(painter, &transform, if hidden { 0.3 } else { 1.0 });
             let color = if selected {
@@ -389,36 +389,41 @@ impl Editor {
     }
 
     /// The cameras that are behind something else. That takes long in a large scene, so it is only
-    /// looked up a few times each second.
+    /// looked up a few times each second, and less often the longer it takes.
     fn covered(&self, painter: &Painter, cameras: &[(usize, Mat4, Object)]) -> Vec<usize> {
         if cameras.is_empty() {
             return Vec::new();
         }
         let id = egui::Id::unique("covered cameras");
-        let known: Option<(Instant, usize, Vec<usize>)> =
+        let known: Option<(Instant, Duration, usize, Vec<usize>)> =
             painter.ctx().data(|data| data.get_temp(id));
-        if let Some((since, count, covered)) = known
-            && since.elapsed() < LOOK_AGAIN
+        if let Some((since, pause, count, covered)) = known
+            && since.elapsed() < pause
             && count == cameras.len()
         {
-            painter.ctx().request_repaint_after(LOOK_AGAIN);
+            painter.ctx().request_repaint_after(pause);
             return covered;
         }
+        let start = Instant::now();
         let middle = |transform: &Mat4| transform.transform_point3(Vec3::Z * 0.6);
         let covered = cameras.iter().filter(|(index, transform, _)| {
             !self.selected.contains(index) && self.is_covered(middle(transform))
         });
         let covered: Vec<usize> = covered.map(|(index, ..)| *index).collect();
-        let found = (Instant::now(), cameras.len(), covered.clone());
+        let pause = (start.elapsed() * 50).clamp(LOOK_AGAIN[0], LOOK_AGAIN[1]);
+        let found = (Instant::now(), pause, cameras.len(), covered.clone());
         painter.ctx().data_mut(|data| data.insert_temp(id, found));
         covered
     }
 
-    /// If something that is not a camera is in front of a place.
+    /// If something that is not a camera is in front of a place. Characters don't count: finding out
+    /// where their animation bends them takes long in a crowd.
     fn is_covered(&self, place: Vec3) -> bool {
         let along = place - self.camera.position;
-        self.hit_along(along, |object| object.shape != Shape::Camera)
-            .is_some_and(|(_, far)| far < 1.0)
+        self.hit_along(along, |object| {
+            object.shape != Shape::Camera && object.animator.is_none()
+        })
+        .is_some_and(|(_, far)| far < 1.0)
     }
 
     /// The solid part, as triangles from the back to the front.
