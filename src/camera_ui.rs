@@ -9,7 +9,7 @@ use egui::{
 use crate::{
     cameras::{F_STOPS, FILMBACKS, LENSES},
     document::{Object, Shape},
-    editor::{Command, Editor, Play, View},
+    editor::{Command, Editor, Mode, Play, View},
     editor_ui::{COMMAND, SHIFT, label_at},
     icons,
     walk::{
@@ -31,6 +31,15 @@ fn pilot_keys() -> String {
 
 /// The height of the line with the name above the picture of a camera.
 pub const PREVIEW_TITLE: f32 = 24.0;
+
+/// How many times as bright as white lamps and the sun can get on the screen. Some screens promise more
+/// than they can show.
+pub const HDR_LIMITS: [Option<f32>; 6] =
+    [None, Some(1.5), Some(2.0), Some(3.0), Some(4.0), Some(6.0)];
+
+pub fn hdr_limit_text(limit: Option<f32>) -> String {
+    limit.map_or("Automatic".into(), |limit| format!("Up to {limit}x White"))
+}
 
 impl Editor {
     /// The menu of the viewport, which is about what it looks through.
@@ -77,10 +86,39 @@ impl Editor {
         if menu_item(ui, "VSync", "", self.vsync, true) {
             self.vsync = !self.vsync;
         }
+        self.hdr_item(ui);
         self.camera_speeds(ui);
         let open = self.pictures.asks_size;
         if menu_item(ui, "High Resolution Screenshot…", "", open, true) {
             self.commands.push(Command::ShowScreenshot);
+        }
+    }
+
+    /// In several menus.
+    pub fn hdr_item(&mut self, ui: &mut Ui) {
+        let makes_up = self.most_frames > 1 && self.settings.frames > 1;
+        let hint = match self.can_hdr {
+            false => "Not on this screen",
+            true if makes_up && self.mode() == Mode::Realtime => "Not with Frame Generation",
+            true => "",
+        };
+        if menu_item(ui, "HDR", hint, self.hdr && self.can_hdr, self.can_hdr) {
+            self.hdr = !self.hdr;
+        }
+        if self.hdr && self.can_hdr {
+            sub_menu(ui, "HDR Highlights", |ui| {
+                for limit in HDR_LIMITS {
+                    if menu_item(
+                        ui,
+                        &hdr_limit_text(limit),
+                        "",
+                        self.hdr_limit == limit,
+                        true,
+                    ) {
+                        self.hdr_limit = limit;
+                    }
+                }
+            });
         }
     }
 

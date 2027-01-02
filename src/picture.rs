@@ -175,7 +175,7 @@ impl Picture {
         Ok(Self { size, rgb })
     }
 
-    /// The same part as the texture has it, with four bytes for each pixel. Also returns how many
+    /// The same part as the texture has it. Also returns how many
     /// bytes there are from one row to the next.
     pub fn read_rows(
         gpu: &Gpu,
@@ -183,7 +183,8 @@ impl Picture {
         corner: UVec2,
         size: UVec2,
     ) -> Result<(u32, Vec<u8>), Box<dyn Error>> {
-        let bytes_per_row = (size.x * 4).next_multiple_of(256); // As copies require.
+        let pixel = texture.format().block_copy_size(None).unwrap_or(4);
+        let bytes_per_row = (size.x * pixel).next_multiple_of(256); // As copies require.
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picture"),
             size: u64::from(bytes_per_row) * u64::from(size.y),

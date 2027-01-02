@@ -1071,6 +1071,25 @@ runs that agreed within 1.5%. Measured on 1 January 2027, when High had no deman
 Smoothing costs more than the rays, so that is where to save time next. Places with more than 256 lamps are not measured there.
 It is off in every preset, because a frame takes half as long again with it. Switch it on in the Render tab, or with `--with high+manylights`.
 
+### HDR screens
+
+`Render > HDR` shows what is brighter than white that way, if the screen can. The window then has 16 bits for each color (linear, where 1 is
+the white of a page), and asks the system four times a second how much brighter it gets. Off at first.
+
+- **Two pictures.** The usual one is made as always, for screenshots, previews and made-up frames. A second one for the window takes one more
+  pass over the picture, and 8 bytes for each pixel (29 MB at 2560x1440).
+- **Without film tones**, the Khronos tone mapper ends at the brightness of the screen instead of at 1. It changes nothing below 0.76.
+- **With film tones**, AgX ends at white by design. What is brighter than white in the scene gets brighter again, by more the brighter it is.
+- **Limit**: eight times white, or the sun would be hard to look at on a dimmed MacBook Pro, which allows 16 times. `HDR Highlights` sets a lower one, because some monitors
+  promise more than they can show.
+- **Frame Generation** makes frames up from the usual picture, so in Realtime nothing is brighter while it does. The same goes for the path tracer on the
+  processor.
+- **Linux** has none: `wgpu` 31 can't tell there how bright a screen gets.
+
+In `night` with a screen four times as bright as white, lamps reached 3.5 times white, and 4 times with film tones. Medium tones were off by 0.26 of
+255 from the usual picture, which is what rounding to 8 bits does. Checked by reading the pictures with a program that stands in for a graphics
+card: nobody has looked at it on an HDR screen yet, and it wasn't timed on a real graphics card. Colors outside of sRGB are not used.
+
 ### Methods for path tracing
 
 **Method** in the Render tab chooses how **Path Traced** follows light. The

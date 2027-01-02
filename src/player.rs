@@ -15,6 +15,7 @@ use egui::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    camera_ui::{HDR_LIMITS, hdr_limit_text},
     editor::{Command, Editor, Play},
     editor_ui::label_at,
     export::{CODE, FILES, FORMAT, GAME, Game, ICON, PROJECT},
@@ -63,6 +64,10 @@ pub struct Choices {
     pub stick_speed: u32,
     pub stick_inverted: bool,
     pub no_vsync: bool,
+    /// On screens that can do it.
+    pub hdr: bool,
+    /// Of `HDR_LIMITS`.
+    pub hdr_limit: Option<f32>,
 }
 
 impl Default for Choices {
@@ -76,6 +81,8 @@ impl Default for Choices {
             stick_speed: 100,
             stick_inverted: false,
             no_vsync: false,
+            hdr: false,
+            hdr_limit: None,
         }
     }
 }
@@ -127,6 +134,8 @@ enum Row {
     InvertStick,
     FullScreen,
     Vsync,
+    Hdr,
+    HdrLimit,
     Back,
     Again,
 }
@@ -142,6 +151,8 @@ pub struct Player {
     state: State,
     /// The page of the menu that is open.
     menu: Option<Page>,
+    /// If the screen can show what is brighter than white.
+    can_hdr: bool,
     /// The row that the keys are at.
     row: usize,
     /// A key has just opened the menu, and must not choose something in it too.
@@ -259,6 +270,7 @@ impl Player {
             state: State::Loading(0),
             menu: None,
             row: 0,
+            can_hdr: false,
             is_new: false,
             loudness: None,
             next: None,
@@ -332,6 +344,8 @@ impl Player {
                 Row::InvertStick,
                 Row::FullScreen,
                 Row::Vsync,
+                Row::Hdr,
+                Row::HdrLimit,
                 Row::Back,
             ],
             _ => &[Row::Continue, Row::Settings, Row::Quit],
@@ -353,6 +367,9 @@ impl Player {
             Row::InvertStick => on(self.choices.stick_inverted),
             Row::FullScreen => on(!self.is_windowed()),
             Row::Vsync => on(!self.choices.no_vsync),
+            Row::Hdr | Row::HdrLimit if !self.can_hdr => Some("Not on this screen".into()),
+            Row::Hdr => on(self.choices.hdr),
+            Row::HdrLimit => Some(hdr_limit_text(self.choices.hdr_limit)),
             _ => None,
         }
     }
@@ -372,6 +389,8 @@ impl Row {
             Self::InvertStick => "Invert Controller",
             Self::FullScreen => "Full Screen",
             Self::Vsync => "VSync",
+            Self::Hdr => "HDR",
+            Self::HdrLimit => "HDR Highlights",
             Self::Back => "Back",
             Self::Again => "Start Again",
         }
@@ -392,6 +411,8 @@ impl Editor {
     pub fn become_player(&mut self, player: Player) {
         self.settings = player.settings();
         self.vsync = !player.choices.no_vsync;
+        self.hdr = player.choices.hdr;
+        self.hdr_limit = player.choices.hdr_limit;
         self.full_window = true;
         self.show_frame_rate = false;
         self.show_grid = false;
@@ -583,11 +604,30 @@ impl Editor {
                 self.vsync = !player.choices.no_vsync;
                 player.remember();
             }
+            Row::Hdr | Row::HdrLimit if !self.can_hdr => {}
+            Row::HdrLimit => {
+                let known = HDR_LIMITS
+                    .iter()
+                    .position(|one| *one == player.choices.hdr_limit);
+                let next = known.unwrap_or(0) as i32 + by;
+                let next = next.rem_euclid(HDR_LIMITS.len() as i32) as usize;
+                player.choices.hdr_limit = HDR_LIMITS[next];
+                self.hdr_limit = player.choices.hdr_limit;
+                player.remember();
+            }
+            Row::Hdr => {
+                player.choices.hdr = !player.choices.hdr;
+                self.hdr = player.choices.hdr;
+                player.remember();
+            }
         }
     }
 
     /// Draws the game and what is in front of it.
     pub fn show_player(&mut self, ui: &mut Ui) {
+        if let Some(player) = &mut self.player {
+            player.can_hdr = self.can_hdr;
+        }
         if let Some(Player {
             state: State::Loading(shown),
             ..

@@ -68,7 +68,7 @@ struct Frame {
     // What film.wgsl and tonemap.wgsl do to the finished picture. First x: how much bright things
     // glow, y: contrast, z: saturation, w: how much darker the corners are.
     // Then rgb: how much stronger each color gets, a: grain.
-    // Then x: 1 for the tones of film.
+    // Then x: 1 for the tones of film, y: how bright the screen gets, if the white of a page is 1.
     look: array<vec4f, 3>,
     // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
     // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle

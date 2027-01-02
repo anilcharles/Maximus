@@ -631,6 +631,12 @@ pub struct Editor {
     pub show_frame_rate: bool,
     /// Every frame waits for the screen.
     pub vsync: bool,
+    /// What is brighter than white is brighter on the screen, too, if `can_hdr`.
+    pub hdr: bool,
+    /// How many times as bright as white at most.
+    pub hdr_limit: Option<f32>,
+    /// If the screen can do that.
+    pub can_hdr: bool,
     pub frame_rate: FrameRate,
     /// Since when an AI tool measures how fast the scene is drawn.
     pub measured_since: Option<Instant>,
@@ -811,6 +817,9 @@ impl Editor {
             show_grid: true,
             show_frame_rate: preferences.frame_rate,
             vsync: !preferences.no_vsync,
+            hdr: preferences.hdr,
+            hdr_limit: preferences.hdr_limit,
+            can_hdr: false,
             frame_rate: FrameRate::default(),
             measured_since: None,
             memory: MemoryUse::default(),
@@ -955,6 +964,8 @@ impl Editor {
         known.snapping = self.snapping;
         known.frame_rate = self.show_frame_rate;
         known.no_vsync = !self.vsync;
+        known.hdr = self.hdr;
+        known.hdr_limit = self.hdr_limit;
         known.camera_speed = (self.walk.speed != USUAL_SPEED).then_some(self.walk.speed);
         known.scroll_speed =
             (self.walk.scrolling != USUAL_SCROLLING).then_some(self.walk.scrolling);

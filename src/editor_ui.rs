@@ -394,6 +394,7 @@ impl Editor {
             if menu_item(ui, "VSync", "", self.vsync, true) {
                 self.vsync = !self.vsync;
             }
+            self.hdr_item(ui);
             let command = Command::ShowSettings(Page::Render);
             self.item(ui, "Render Settings…", "", true, command);
             let command = Command::ShowSettings(Page::PathTracing);

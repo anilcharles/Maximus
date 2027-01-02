@@ -13,6 +13,7 @@ use wgpu::CurrentSurfaceTexture as Current;
 use winit::{dpi::PhysicalSize, window::Window};
 
 use crate::{
+    gfx,
     gpu::Gpu,
     material_preview::{Order, Previews},
     memory::MemoryUse,
@@ -27,7 +28,7 @@ use crate::{
     scene::Scene,
     scene_data::{Edit, Keeping},
     settings::Settings,
-    ui_painter::{Picture, UiPainter},
+    ui_painter::{BRIGHT_FORMAT, Picture, UiPainter},
 };
 
 /// The window, and everything that draws to it.
@@ -36,6 +37,11 @@ pub struct WindowTarget {
     gpu: Gpu,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// What the window has on a usual screen.
+    usual_format: wgpu::TextureFormat,
+    bright: Option<Bright>,
+    /// What the screen can do, and when it was asked.
+    asked_screen: Option<(Instant, Option<Screen>)>,
     pub renderer: Renderer,
     /// Draws the viewport instead of the renderer while path tracing.
     path_tracer: Option<Live>,
@@ -70,6 +76,67 @@ pub struct WindowTarget {
     presented: Option<(Picture, Instant)>,
     /// Times frames while the frame rate or what a technique costs is shown, or an AI tool measures.
     timer: Option<FrameTimer>,
+}
+
+/// How bright a screen gets.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Screen {
+    /// Compared with the white of a page.
+    white: f32,
+    /// The number that this white has in the window.
+    page: f32,
+}
+
+/// The sun would be hard to look at on a screen that can do more.
+const MOST_WHITE: f32 = 8.0;
+/// How often to ask for it, because it changes with the brightness that the person sets.
+const ASK_SCREEN: Duration = Duration::from_millis(250);
+/// The same while it only matters for the menu.
+const ASK_UNUSED_SCREEN: Duration = Duration::from_secs(3);
+
+impl Screen {
+    /// Nothing if it gets no brighter than the white of a page.
+    fn of(info: &wgpu::DisplayHdrInfo) -> Option<Self> {
+        let now = info.tone_map_headroom()?;
+        // A Mac only makes room for more once a window asks for it.
+        let most = (info.headroom).and_then(|headroom| headroom.potential);
+        if most.unwrap_or(now).max(now) < 1.05 {
+            return None;
+        }
+        // On Windows, 1 is 80 candelas for each square meter, whatever white is.
+        let nits = (info.luminance).and_then(|luminance| luminance.sdr_white_nits);
+        // So small steps can't be seen, and everything would be drawn again for them.
+        let white = (now.clamp(1.0, MOST_WHITE) * 32.0).round() / 32.0;
+        let page = nits.map_or(1.0, |nits| nits / 80.0);
+        Some(Self { white, page })
+    }
+}
+
+/// What a window needs for a screen that gets brighter than the white of a page.
+struct Bright {
+    screen: Screen,
+    /// The brighter version of the viewport.
+    picture: wgpu::TextureView,
+    /// If something was drawn to it.
+    is_filled: bool,
+    /// If that was for a screen that got as bright.
+    is_current: bool,
+    /// If the interface shows that one.
+    is_shown: bool,
+}
+
+impl Bright {
+    fn new(device: &wgpu::Device, size: UVec2, screen: Screen) -> Self {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let size = (size.x, size.y);
+        Self {
+            screen,
+            picture: gfx::texture(device, "bright viewport", size, BRIGHT_FORMAT, usage),
+            is_filled: false,
+            is_current: false,
+            is_shown: false,
+        }
+    }
 }
 
 /// How long the window can stay as it is. After that it is drawn again, in case the system lost it.
@@ -280,7 +347,10 @@ impl WindowTarget {
             window,
             gpu,
             surface,
+            usual_format: config.format,
             config,
+            bright: None,
+            asked_screen: None,
         }
     }
 
@@ -305,6 +375,67 @@ impl WindowTarget {
             self.presented = None;
             self.config.present_mode = mode;
             self.surface.configure(&self.gpu.device, &self.config);
+        }
+    }
+
+    /// Lets what is brighter than the white of a page be brighter on the screen, if `wanted` and the screen
+    /// can do that, but at most `limit` times as bright. Returns if it can.
+    pub fn show_brighter(&mut self, wanted: bool, limit: Option<f32>) -> bool {
+        let now = Instant::now();
+        let often = if wanted {
+            ASK_SCREEN
+        } else {
+            ASK_UNUSED_SCREEN
+        };
+        let known = (self.asked_screen).filter(|(asked, _)| now - *asked < often);
+        let (_, screen) = *self.asked_screen.insert(known.unwrap_or_else(|| {
+            let can = (self.surface.get_capabilities(&self.gpu.adapter))
+                .color_spaces(BRIGHT_FORMAT)
+                .contains(wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR);
+            let info = || self.surface.display_hdr_info(&self.gpu.adapter);
+            (now, can.then(info).and_then(|info| Screen::of(&info)))
+        }));
+        let used = screen.filter(|_| wanted).map(|screen| Screen {
+            white: screen.white.min(limit.unwrap_or(MOST_WHITE)),
+            ..screen
+        });
+        if used.is_some() != self.bright.is_some() {
+            use wgpu::SurfaceColorSpace::{Auto, ExtendedSrgbLinear};
+            (self.config.format, self.config.color_space) = match used {
+                Some(_) => (BRIGHT_FORMAT, ExtendedSrgbLinear),
+                None => (self.usual_format, Auto),
+            };
+            self.surface.configure(&self.gpu.device, &self.config);
+        }
+        let last = self.bright.as_ref().map(|bright| bright.screen);
+        if used != last {
+            self.presented = None;
+            self.rest = Rest::default();
+        }
+        let size = self.viewport_size();
+        self.bright = used.map(|screen| Bright {
+            screen,
+            is_current: used == last && self.bright.as_ref().is_some_and(|one| one.is_current),
+            ..(self.bright.take()).unwrap_or_else(|| Bright::new(&self.gpu.device, size, screen))
+        });
+        if self.bright.is_none() && last.is_some() {
+            self.show_viewport(false);
+        }
+        screen.is_some()
+    }
+
+    /// Lets the interface show what was drawn, or its brighter version.
+    fn show_viewport(&mut self, brighter: bool) {
+        let device = &self.gpu.device;
+        match self.bright.as_ref().filter(|_| brighter) {
+            Some(bright) => self.painter.show_texture(device, VIEWPORT, &bright.picture),
+            None => {
+                let drawn = plain_view(self.viewport.texture());
+                self.painter.show_texture(device, VIEWPORT, &drawn);
+            }
+        }
+        if let Some(bright) = &mut self.bright {
+            bright.is_shown = brighter;
         }
     }
 
@@ -359,7 +490,7 @@ impl WindowTarget {
         if !order.is_empty() || self.materials.is_waiting() {
             self.presented = None;
         }
-        let format = self.config.format;
+        let format = self.usual_format;
         (self.materials).draw(&self.gpu, &mut self.painter, format, order);
     }
 
@@ -384,7 +515,7 @@ impl WindowTarget {
             }
             Err(scene) => {
                 let size = self.viewport_size();
-                self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
+                self.renderer = Renderer::new(&self.gpu, *scene, self.usual_format, size);
                 keep_going(&mut self.renderer);
                 self.path_tracer = None;
                 self.previews.clear();
@@ -437,7 +568,7 @@ impl WindowTarget {
                     &self.gpu.device,
                     &mut self.painter,
                     preview(index),
-                    self.config.format,
+                    self.usual_format,
                     size,
                 ),
                 size,
@@ -485,7 +616,7 @@ impl WindowTarget {
                 "is too large to be path traced on this graphics card. Choose a smaller size";
             return Err(too_large(reason));
         }
-        let format = self.config.format;
+        let format = self.usual_format;
         let view = create_shown(&self.gpu.device, &mut self.painter, STILL, format, size);
         let Source::PathTraced(paths) = still.source else {
             // Four pixels become one, which smooths the edges.
@@ -678,7 +809,7 @@ impl WindowTarget {
         if on_processor {
             if self.processor.is_none() {
                 let scene = self.renderer.scene.clone();
-                self.processor = Some(ProcessorTracer::new(scene, self.config.format));
+                self.processor = Some(ProcessorTracer::new(scene, self.usual_format));
             }
         } else if self.path_tracer.is_none() {
             self.path_tracer = Some(Live::new(&self.gpu, &self.renderer)?);
@@ -787,9 +918,12 @@ impl WindowTarget {
         self.changes_size = other_size && !self.settling.is_over(size, now);
         if other_size && !self.changes_size {
             self.settling.changed = Some(now);
-            let format = self.config.format;
+            let format = self.usual_format;
             self.viewport =
                 create_shown(&self.gpu.device, &mut self.painter, VIEWPORT, format, size);
+            if let Some(bright) = &mut self.bright {
+                *bright = Bright::new(&self.gpu.device, size, bright.screen);
+            }
             self.renderer.resize(size);
             self.rest = Rest::default();
         }
@@ -862,7 +996,9 @@ impl WindowTarget {
         let view = output.texture.create_view(&Default::default());
         let size = UVec2::new(self.config.width, self.config.height);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
-        self.painter.draw(device, queue, &view, size, interface);
+        let white = self.bright.as_ref().map_or(1.0, |one| one.screen.page);
+        self.painter
+            .draw(device, queue, &view, size, interface, white);
         self.window.pre_present_notify();
         queue.present(output);
     }
@@ -879,6 +1015,18 @@ impl WindowTarget {
         };
         self.shown_frames = 1;
         let mut moves = false;
+        let wanted = self.renderer.shown_for_each(frame.settings);
+        // Pictures that are made up, or come from the processor, are never brighter. Next to them, the
+        // drawn ones would flicker.
+        let makes_up = wanted > 1 && !rests && self.path_tracer.is_none();
+        let bright = (self.bright.as_ref())
+            .filter(|_| self.processor.is_none() && !makes_up)
+            .map(|bright| (bright.picture.clone(), bright.screen.white));
+        let (picture, white) = bright.unzip();
+        let white = white.unwrap_or(1.0);
+        self.renderer
+            .show_brighter(&self.viewport, picture.as_ref(), white);
+        let mut is_drawn = false;
         match (&mut self.path_tracer, &mut self.processor) {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
@@ -890,6 +1038,9 @@ impl WindowTarget {
             }
             (Some(path_tracer), _) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
+                // A finished picture isn't drawn again by itself.
+                is_drawn = self.bright.as_ref().is_some_and(|one| one.is_current)
+                    || path_tracer.show_again(&self.gpu, &self.renderer, &self.viewport);
             }
             _ if !self.rest.needs(frame) => self.is_resting = true,
             _ => {
@@ -898,6 +1049,7 @@ impl WindowTarget {
                 let profiler = self.timer.as_mut().and_then(FrameTimer::profiler);
                 self.renderer.draw(&self.viewport, frame, profiler);
                 self.renderer.takes_time = false;
+                is_drawn = true;
                 // A static picture is only drawn until it is finished.
                 moves = !rests;
                 if let Some(timer) = &mut self.timer {
@@ -905,7 +1057,14 @@ impl WindowTarget {
                 }
             }
         }
-        let wanted = self.renderer.shown_for_each(frame.settings);
+        if let Some(bright) = self.bright.as_mut().filter(|_| picture.is_some()) {
+            bright.is_filled |= is_drawn;
+            bright.is_current |= is_drawn;
+        }
+        let shows = (self.bright.as_ref()).is_some_and(|one| picture.is_some() && one.is_filled);
+        if self.bright.as_ref().is_some_and(|one| one.is_shown) != shows {
+            self.show_viewport(shows);
+        }
         let mut output = Some(output);
         if moves && wanted > 1 {
             let (start, each) = {
@@ -1025,6 +1184,38 @@ mod tests {
     use super::*;
     use crate::camera::Camera;
     use glam::Vec3;
+
+    #[test]
+    fn a_screen_tells_how_bright_it_gets() {
+        let info = |headroom: Option<[f32; 2]>, nits: Option<[f32; 2]>| wgpu::DisplayHdrInfo {
+            headroom: headroom.map(|[current, potential]| wgpu::DisplayHeadroom {
+                current: Some(current),
+                potential: Some(potential),
+                ..Default::default()
+            }),
+            luminance: nits.map(|[most, white]| wgpu::DisplayLuminance {
+                max_nits: Some(most),
+                sdr_white_nits: Some(white),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let screen = |white, page| Some(Screen { white, page });
+        assert_eq!(Screen::of(&info(None, None)), None, "nothing is known");
+        assert_eq!(Screen::of(&info(Some([1.0, 1.0]), None)), None);
+        // A Mac before and after it made room for more.
+        assert_eq!(Screen::of(&info(Some([1.0, 2.0]), None)), screen(1.0, 1.0));
+        assert_eq!(Screen::of(&info(Some([2.0, 2.0]), None)), screen(2.0, 1.0));
+        assert_eq!(
+            Screen::of(&info(Some([16.0, 16.0]), None)),
+            screen(8.0, 1.0)
+        );
+        assert_eq!(
+            Screen::of(&info(None, Some([1000.0, 200.0]))),
+            screen(5.0, 2.5)
+        );
+        assert_eq!(Screen::of(&info(None, Some([200.0, 200.0]))), None);
+    }
 
     #[test]
     fn made_up_pictures_come_evenly() {
