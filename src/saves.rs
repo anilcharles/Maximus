@@ -357,7 +357,7 @@ mod tests {
             ["con", "a  b", "Ä/..\\:%", "slot 1", "Slot 1", &*long]
         );
         let game = saves.game("con").unwrap();
-        assert_eq!((&*game.scene, &game.values), (("Roof", 1), &coins(9)));
+        assert_eq!((&*game.scene, &game.values), ("Roof", &coins(9)));
         assert_eq!(game.when().len(), 16, "{}", game.when());
         assert_eq!(saves.values()["best"], "12");
 
