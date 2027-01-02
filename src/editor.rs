@@ -2670,19 +2670,6 @@ impl Editor {
     }
 }
 
-/// Not every system adds the ending to a name typed without it, and then the scene would not be
-/// listed when opening one.
-pub fn with_ending(path: &Path) -> PathBuf {
-    let has_ending = path
-        .extension()
-        .is_some_and(|ending| ending.eq_ignore_ascii_case("json"));
-    let mut path = path.as_os_str().to_owned();
-    if !has_ending {
-        path.push(".json");
-    }
-    path.into()
-}
-
 /// What a key does. The menus show these too.
 fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
     let command = modifiers.command || modifiers.ctrl;
@@ -3248,19 +3235,6 @@ mod tests {
         let both = Rect::from_two_pos(place(1), place(2)).expand(2.0);
         let found = editor.objects_in(both);
         assert!(found.contains(&1) && found.contains(&2));
-    }
-
-    #[test]
-    fn a_saved_scene_always_has_its_ending() {
-        let cases = [
-            ("/a/first", "/a/first.json"),
-            ("/a/first.json", "/a/first.json"),
-            ("/a/FIRST.JSON", "/a/FIRST.JSON"),
-            ("/a/level 1.5", "/a/level 1.5.json"),
-        ];
-        for (typed, saved) in cases {
-            assert_eq!(with_ending(Path::new(typed)), Path::new(saved));
-        }
     }
 
     #[test]

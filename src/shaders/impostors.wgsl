@@ -56,8 +56,9 @@ fn choose(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     if uses(USE_CULLING) {
+        let reach = radius + sway_reach(object, center, radius);
         for (var i = 0u; i < 6u; i++) {
-            if dot(view.planes[i], vec4f(center, 1.0)) < -radius {
+            if dot(view.planes[i], vec4f(center, 1.0)) < -reach {
                 return;
             }
         }
@@ -118,7 +119,9 @@ fn vs_main(
     }
 
     var out: VertexOutput;
-    out.clip_position = frame.view_projection * vec4f(world, 1.0);
+    // The picture leans with the wind, as far as the mesh bends at its top and bottom.
+    let leaning = swayed(object, object.model, world, frame.jitter.z);
+    out.clip_position = frame.view_projection * vec4f(leaning, 1.0);
     out.object = number;
     out.eye = eye;
     out.at = columns * (world - center) * inverse;
@@ -217,9 +220,11 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     // A little closer to the light, because the mesh casts the shadow and isn't exactly here.
     let surface = in.eye + ray * (far / color.a) + normalize(normal) * 0.03;
     let place = impostor.center + surface * impostor.radius;
-    let clip = frame.view_projection * vec4f(transform_point(object.model, place), 1.0);
-    let previous = frame.previous_view_projection
-        * vec4f(transform_point(object.previous_model, place), 1.0);
+    let world = swayed(object, object.model, transform_point(object.model, place), frame.jitter.z);
+    let before = swayed(object, object.previous_model,
+        transform_point(object.previous_model, place), frame.wind.z);
+    let clip = frame.view_projection * vec4f(world, 1.0);
+    let previous = frame.previous_view_projection * vec4f(before, 1.0);
     let material = materials[object.material];
     var out: FragmentOutput;
     out.depth = clip.z / clip.w;

@@ -12,17 +12,18 @@ use rfd::{AsyncFileDialog, FileHandle};
 
 use crate::{
     code_editor::{CODE_FILES, CodeAct},
-    editor::{Command, Editor, Request, with_ending},
+    editor::{Command, Editor, Request},
     editor_windows::short,
     file_assets::FileKind,
     material_editor::{Act, IMAGE_FILES},
     pictures::{clean, full_path},
+    project_file::{ENDING, OLD_ENDING, with_ending},
     sound_editor::SoundAct,
     sounds::SOUND_FILES,
 };
 
 /// Names and endings of files.
-const SCENES: (&str, &[&str]) = ("Maximus scene", &["json"]);
+const SCENES: (&str, &[&str]) = ("Maximus project", &[ENDING, OLD_ENDING]);
 const MODELS: (&str, &[&str]) = ("3D model", &["gltf", "glb", "fbx"]);
 const PICTURES: (&str, &[&str]) = ("PNG picture", &["png"]);
 const SKIES: (&str, &[&str]) = ("HDRI", &["hdr", "exr"]);
@@ -127,7 +128,7 @@ impl Editor {
             }
             Purpose::Save(_) => {
                 let name = clean(&self.name());
-                let answer = dialog.set_file_name(format!("{name}.json")).save_file();
+                let answer = dialog.set_file_name(format!("{name}.{ENDING}")).save_file();
                 self.wait_for_file(purpose, async move { one(answer.await) });
             }
             Purpose::Folder | Purpose::ProjectFolder => {
@@ -358,7 +359,7 @@ mod tests {
     fn a_new_scene_is_saved_before_it_is_left() {
         let folder = std::env::temp_dir().join(format!("maximus-file-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("level.json");
+        let path = folder.join("level.maximus");
         let mut editor = changed_editor();
         let quit = || Purpose::Save(Some(Box::new(Command::Quit)));
         // Without a file, it stays open.

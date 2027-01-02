@@ -141,6 +141,20 @@ jobs:
           done
         env:
           RUST_LOG: maximus=info,warn
+      - name: On Windows, a double click on a project opens Maximus
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $program = "target/${{ matrix.target }}/debug/maximus.exe"
+          Start-Process $program --register -Wait
+          $project = "$env:RUNNER_TEMP\My Game.maximus"
+          Copy-Item docs/coins.json $project
+          Invoke-Item $project
+          Start-Sleep 15
+          $started = Get-CimInstance Win32_Process -Filter "Name = 'maximus.exe'"
+          $started.CommandLine
+          if ("$($started.CommandLine)" -notlike "*--open*My Game.maximus*") { throw "Maximus did not open the project" }
+          Stop-Process -Id $started.ProcessId
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'
         run: |

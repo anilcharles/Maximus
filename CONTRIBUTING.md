@@ -66,6 +66,9 @@ python3 docs/templates/pictures.py           # needs pip install bpy
 On Windows, a command line doesn't wait for a release build, because that opens no black window. To read what
 `--bench` and the like say, use `cargo run --release -- --bench`, or `start /wait maximus --bench`.
 
+A double click on a project, a file that ends in `.maximus`, opens Maximus. On a Mac, that needs an app, which `.github/mac_app.sh` makes.
+On Windows and Linux, a release tells the system when it starts. For a build of your own, run `cargo run --release -- --register` once.
+
 To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 
 ## Code
@@ -78,6 +81,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/technique_ui.rs`, `src/find_ui.rs` | The Render tab, and the window that finds anything |
 | `src/editor_windows.rs` | The start screen, settings and questions |
 | `src/new_project.rs` | Asking what a new project starts from, for its name and where it is stored |
+| `src/project_file.rs` | The files of projects, and letting the system open them with Maximus on a double click |
 | `src/templates.rs` | What a new project can start from, and writing its files |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
 | `src/widgets.rs` | The editor's colors, fonts and controls |
@@ -160,6 +164,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/skeleton.rs` | Bones, their animations, and fading, mixing and layering those |
 | `src/characters.rs` | What objects with a skeleton play, in the editor and in a game |
+| `src/crowds.rs` | Which characters of a large crowd share copies of their meshes |
 | `src/character_ui.rs` | How they look in the inspector |
 | `src/limbs.rs` | Legs that stand on slopes and steps, and which limbs a body falls with, found by the names and sizes of bones |
 | `src/ragdoll.rs` | How a body falls and comes to rest, with the joints between its limbs |
