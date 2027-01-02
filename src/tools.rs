@@ -703,8 +703,8 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         measure_speed,
-        "Measures for three seconds how long the processor and the graphics card work on a frame of what the person \
-         sees now, with the time of each technique, and the memory. move_camera and play choose what that is. \
+        "Measures how long the processor and the graphics card work on a frame of what the person \
+         sees now, with the time of each technique, and the memory. It waits three seconds, until the picture has settled. move_camera and play choose what that is. \
          To see what a change is worth, measure before and after it."
     ),
     tool!(
@@ -1765,7 +1765,7 @@ struct GetMessages {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TakePicture {
-    /// In pixels, from 64 to 1920. 960 if left out.
+    /// In pixels, from 64 to 1920. 960 if left out, or 540 for an `asset`.
     width: Option<u32>,
     /// In pixels, from 64 to 1080. 540 if left out, or what fits the camera, which can make the
     /// picture narrower too.
@@ -2888,7 +2888,7 @@ fn picture_of_asset(
     let size = [given.width.or(Some(540)), given.height];
     let view = (given.position, given.target);
     let (size, seen) = seen_from(editor, size, None, view, Moves::Game, 0.0)?;
-    let (document, camera) = studio(editor, asset)?;
+    let (document, camera) = studio(editor, asset, size.x as f32 / size.y as f32)?;
     let scene = editor.library.scene(&document, Moves::Game);
     // In the same light whatever the scene is drawn with, like the pictures in the Material Editor.
     let settings = Settings::parse("none+sun+sky+culling+shadows+upscaling+subsurface+scale100")?;

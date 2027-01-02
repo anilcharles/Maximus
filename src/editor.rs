@@ -587,7 +587,7 @@ pub struct Editor {
     pub frame_rate: FrameRate,
     /// Since when an AI tool measures how fast the scene is drawn.
     pub measured_since: Option<Instant>,
-    /// Only known while the frame rate is shown.
+    /// Only known while the frame rate is shown or an AI tool measures.
     pub memory: MemoryUse,
     /// The screen to choose a scene, instead of the editor.
     pub show_start: bool,

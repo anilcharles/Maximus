@@ -65,7 +65,7 @@ pub struct WindowTarget {
     pub was_skipped: bool,
     /// The interface in the window, and since when. Nothing if the window has to be drawn again.
     presented: Option<(Picture, Instant)>,
-    /// Times frames while the frame rate is shown.
+    /// Times frames while the frame rate or what a technique costs is shown, or an AI tool measures.
     timer: Option<FrameTimer>,
 }
 

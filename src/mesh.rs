@@ -622,16 +622,33 @@ pub fn side_of(normal: Vec3) -> u32 {
 
 /// How far a ray goes until it is in a box, in lengths of `along`.
 pub fn hit_box(from: Vec3, along: Vec3, [low, high]: [Vec3; 2]) -> Option<f32> {
-    // Straight along a side, 0 / 0 would be no number, and the ray would miss a box that it touches.
-    let along = Vec3::select(along.cmpeq(Vec3::ZERO), Vec3::splat(1e-20), along);
     let (a, b) = ((low - from) / along, (high - from) / along);
-    let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+    // Straight along a side, 0 / 0 would be no number, and the ray would miss a box that it touches.
+    let stays = along.cmpeq(Vec3::ZERO) & from.cmpge(low) & from.cmple(high);
+    let enter = Vec3::select(stays, Vec3::NEG_INFINITY, a.min(b)).max_element();
+    let leave = Vec3::select(stays, Vec3::INFINITY, a.max(b)).min_element();
     (enter <= leave && leave > 0.0).then_some(enter.max(0.0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rays_along_a_side_hit_the_box() {
+        let sides = [Vec3::NEG_ONE, Vec3::ONE];
+        for x in [-1.0, 0.0, 1.0] {
+            for z in [-1.0, 1.0] {
+                let from = Vec3::new(x, 5.0, z);
+                assert_eq!(hit_box(from, Vec3::NEG_Y, sides), Some(4.0));
+                assert_eq!(hit_box(from, Vec3::Y, sides), None);
+                assert_eq!(
+                    hit_box(from * Vec3::new(1.1, 1.0, 1.1), Vec3::NEG_Y, sides),
+                    None
+                );
+            }
+        }
+    }
 
     #[test]
     fn simpler_versions_get_smaller_and_less_exact() {

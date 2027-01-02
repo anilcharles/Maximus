@@ -1,7 +1,7 @@
 //! What AI tools see of a scene without a picture: what is at a point, how things move while the
 //! scene plays, how sounds are, and what drawing costs. Also what stands on the ground.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use glam::{Quat, UVec2, Vec2, Vec3};
 use schemars::JsonSchema;
@@ -14,7 +14,7 @@ use crate::{
     cue_player,
     cues::{self, Cue, CueKind, Values, word},
     document::{Document, Object, Shape},
-    editor::{Editor, Play},
+    editor::{Editor, Mode, Play},
     editor_ui::technique,
     file_assets::FileKind,
     game::Game,
@@ -33,6 +33,8 @@ use crate::{
 
 /// The most points that one call looks at.
 const MOST_POINTS: usize = 500;
+/// The editor stands still while it looks, which takes long on models with millions of triangles.
+const LONGEST_LOOK: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 4 });
 /// How many moving objects are listed at once.
 const PAGE: usize = 200;
 /// The first seconds of a sound that are looked at.
@@ -131,6 +133,11 @@ fn rounded(place: Vec3) -> Value {
 
 pub fn find_surface(editor: &mut Editor, given: FindSurface) -> Result<Outcome, String> {
     needs_list(editor)?;
+    if editor.play != Play::Stopped {
+        return Err("The scene is playing, and this finds things only where they start. get_game says where they \
+                    are now. Or stop it first: play with the action stop."
+            .into());
+    }
     let count = given.picture.len() + given.below.len() + given.lines.len();
     if count == 0 {
         return Err("Give points of a picture, places to look down from, or lines.".into());
@@ -142,14 +149,20 @@ pub fn find_surface(editor: &mut Editor, given: FindSurface) -> Result<Outcome, 
         true => Vec::new(),
         false => find_all(editor, &given.without)?,
     };
-    let describe = |from: Vec3, along: Vec3| match first_surface(editor, from, along, &without) {
-        Some(found) => json!({
+    let began = Instant::now();
+    let describe = |from: Vec3, along: Vec3| {
+        if began.elapsed() > LONGEST_LOOK {
+            return Err(TOO_SLOW.to_string());
+        }
+        let Some(found) = first_surface(editor, from, along, &without) else {
+            return Ok(Value::Null);
+        };
+        Ok(json!({
             "object": editor.document.objects[found.index].name,
             "position": rounded(found.place),
             "facing": found.facing.map(rounded),
             "distance": (f64::from(found.far) * 1000.0).round() / 1000.0,
-        }),
-        None => Value::Null,
+        }))
     };
     let mut answer = json!({});
     if !given.picture.is_empty() {
@@ -167,16 +180,13 @@ pub fn find_surface(editor: &mut Editor, given: FindSurface) -> Result<Outcome, 
             if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
                 return Err("The points of a picture are from [0, 0] to [1, 1].".to_string());
             }
-            Ok(describe(
-                camera.position,
-                ray_at(&camera, size, Vec2::new(x, y)),
-            ))
+            describe(camera.position, ray_at(&camera, size, Vec2::new(x, y)))
         });
         answer["picture"] = seen.collect::<Result<_, _>>()?;
     }
     if !given.below.is_empty() {
         let places = given.below.iter();
-        let seen = places.map(|&place| Ok(describe(point(place)?, Vec3::NEG_Y)));
+        let seen = places.map(|&place| describe(point(place)?, Vec3::NEG_Y));
         answer["below"] = seen.collect::<Result<_, String>>()?;
     }
     if !given.lines.is_empty() {
@@ -185,12 +195,15 @@ pub fn find_surface(editor: &mut Editor, given: FindSurface) -> Result<Outcome, 
             if from.distance(to) < 1e-4 {
                 return Err("A line needs two different places.".to_string());
             }
-            Ok(describe(from, to - from))
+            describe(from, to - from)
         });
         answer["lines"] = seen.collect::<Result<_, _>>()?;
     }
     Ok(Outcome::Tell(answer))
 }
+
+const TOO_SLOW: &str =
+    "This takes too long, because there are so many triangles here. Ask for fewer at once.";
 
 /// Where a camera looks at a point of its picture, from the top left corner.
 fn ray_at(camera: &Camera, size: UVec2, place: Vec2) -> Vec3 {
@@ -245,12 +258,18 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
     let sky = others.map(|object| box_of(editor, object)[1].y);
     let sky = sky.filter(|y| y.is_finite()).fold(0.0, f32::max) + 1.0;
     let mut changed = Vec::new();
+    let mut lowest = f32::INFINITY;
+    let began = Instant::now();
     let (mut moved, mut nothing) = (Vec::new(), Vec::new());
     for &place in &places {
         let object = &editor.document.objects[place];
         let name = &object.name;
         let stands =
             (object.has_surface() && object.shape != Shape::Terrain) || object.shape == Shape::Lamp;
+        if object.shape != Shape::Terrain && !stands && given.together {
+            // Such as the smoke of a chimney. It moves along.
+            continue;
+        }
         if !stands {
             return Err(format!("{name:?} is nothing that stands on the ground."));
         }
@@ -263,7 +282,11 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
                 "{name:?} has keys for its position in a clip, which decide where it is."
             ));
         }
-        let [_, high] = box_of(editor, object);
+        if began.elapsed() > LONGEST_LOOK {
+            return Err(TOO_SLOW.into());
+        }
+        let [low, high] = box_of(editor, object);
+        lowest = lowest.min(low.y);
         // From its top, so that a thing in a house doesn't land on the roof. What is below the ground
         // altogether comes up.
         let [from, sky] = [high.y + 0.01, sky].map(|y| object.position.with_y(y));
@@ -301,10 +324,6 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
             (low, object.position.y - before.position.y)
         });
         let parts: Vec<_> = parts.collect();
-        let lowest = places
-            .iter()
-            .map(|&place| box_of(editor, &editor.document.objects[place])[0].y);
-        let lowest = lowest.fold(f32::INFINITY, f32::min);
         // What stands on the ground, and not a roof or a door handle.
         let stands = parts.iter().filter(|(low, _)| *low < lowest + 0.1);
         let by = stands.map(|(_, by)| *by).fold(f32::INFINITY, f32::min);
@@ -432,7 +451,7 @@ pub fn get_game(editor: &mut Editor, given: GetGame) -> Result<Outcome, String> 
 
 /// What a material, a model or a reusable object looks like, on its own in even light. Returns where to
 /// look at it from, too.
-pub fn studio(editor: &mut Editor, name: &str) -> Result<(Document, Camera), String> {
+pub fn studio(editor: &mut Editor, name: &str, aspect: f32) -> Result<(Document, Camera), String> {
     let document = &editor.document;
     let material = document.materials.iter().find(|known| known.name == name);
     let reusable = document.reusable_called(name).map(|known| known.id);
@@ -477,8 +496,8 @@ pub fn studio(editor: &mut Editor, name: &str) -> Result<(Document, Camera), Str
         true => Vec3::Z,
         false => Vec3::new(0.55, 0.35, 1.0).normalize(),
     };
-    // A sphere around the box fills most of the height.
-    let far = size * if is_material { 0.62 } else { 1.05 };
+    // A sphere around the box fills most of the height, or of the width of a narrow picture.
+    let far = size / aspect.min(1.0) * if is_material { 0.62 } else { 1.05 };
     Ok((stage, Camera::new(middle + from * far, middle)))
 }
 
@@ -529,8 +548,25 @@ pub fn measure_speed(editor: &mut Editor, _: Nothing) -> Result<Outcome, String>
     if editor.show_start {
         return Err("No scene is open.".into());
     }
-    let Some(since) = editor.measured_since else {
-        editor.measured_since = Some(std::time::Instant::now());
+    if !editor.is_scene_seen() {
+        editor.measured_since = None;
+        return Err(
+            "Another tab covers the scene, so it isn't drawn. The person can choose the tab of the scene.".into(),
+        );
+    }
+    if editor.mode() == Mode::Static {
+        editor.measured_since = None;
+        return Err(
+            "In Static, the scene is only drawn when something changes. Choose Realtime first: \
+                    change_view_settings with the mode."
+                .into(),
+        );
+    }
+    // An AI tool can stop asking, and measure again much later.
+    let since = editor.measured_since;
+    let since = since.filter(|since| since.elapsed() < LONGEST * 2);
+    let Some(since) = since else {
+        editor.measured_since = Some(Instant::now());
         editor.frame_rate = Default::default();
         editor.costs = Default::default();
         return Ok(Outcome::Again(MEASURED));
@@ -904,16 +940,17 @@ mod tests {
             { "name": "Left", "shape": "cube", "position": [3098, 301.5, 100], "scale": [0.2, 3, 4] },
             { "name": "Right", "shape": "cube", "position": [3102, 301.5, 100], "scale": [0.2, 3, 4] },
             { "name": "Roof", "shape": "cube", "position": [3100, 303.1, 100], "scale": [5, 0.2, 5] },
+            { "name": "Smoke", "shape": "smoke", "position": [3100, 302, 100] },
         ]});
         call(&mut editor, "add_objects", things).unwrap();
         let folder = json!({ "list": "objects", "action": "add", "folder": "House",
-            "items": ["Left", "Right", "Roof"] });
+            "items": ["Left", "Right", "Roof", "Smoke"] });
         call(&mut editor, "change_folders", folder).unwrap();
         let given = json!({ "objects": ["House"], "together": true });
         let answer = call(&mut editor, "stand_objects", given).unwrap();
         let up = answer["moved_up_by"].as_f64().unwrap() as f32;
-        let places: Vec<_> = editor.document.objects.iter().rev().take(3).collect();
-        for (object, before) in places.iter().zip([303.1, 301.5, 301.5]) {
+        let places: Vec<_> = editor.document.objects.iter().rev().take(4).collect();
+        for (object, before) in places.iter().zip([302.0, 303.1, 301.5, 301.5]) {
             assert!((object.position.y - before - up).abs() < 1e-3);
         }
         let below = json!({ "below": [[3098, 900, 100], [3102, 900, 100]], "without": ["Left", "Right", "Roof"] });
@@ -922,6 +959,21 @@ mod tests {
         let heights = heights.map(|one| one["position"][1].as_f64().unwrap() as f32);
         let lowest = heights.fold(f32::INFINITY, f32::min);
         assert!((300.0 + up - lowest).abs() < 0.02, "{answer} {below}");
+    }
+
+    #[test]
+    fn nothing_misleading_is_measured_or_found() {
+        let mut editor = editor();
+        let mode = json!({ "mode": "static" });
+        call(&mut editor, "change_view_settings", mode).unwrap();
+        let wrong = call(&mut editor, "measure_speed", json!({})).unwrap_err();
+        assert!(wrong.contains("Static"), "{wrong}");
+        let mode = json!({ "mode": "realtime" });
+        call(&mut editor, "change_view_settings", mode).unwrap();
+        editor.play = Play::Playing;
+        let below = json!({ "below": [[0, 9, 0]] });
+        let wrong = call(&mut editor, "find_surface", below).unwrap_err();
+        assert!(wrong.contains("playing"), "{wrong}");
     }
 
     #[test]
@@ -1015,7 +1067,7 @@ mod tests {
             })
         };
         assert!(ask(&mut editor).unwrap().again.is_some());
-        let long_ago = std::time::Instant::now().checked_sub(MEASURED).unwrap();
+        let long_ago = Instant::now().checked_sub(MEASURED).unwrap();
         editor.measured_since = Some(long_ago);
         // Nothing was drawn yet.
         assert!(ask(&mut editor).unwrap().again.is_some());

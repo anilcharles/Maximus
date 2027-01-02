@@ -27,7 +27,7 @@ const AREAS = SORTED.filter(([area]) => areas.has(area)).map(([area]) => [area, 
     <div><h2>You stay in charge</h2><p>You see every change, and can undo changes to the scene. Nothing can connect until you run an agent or turn it on.</p></div>
   </div>
   <section class="wrap aside"><h2>Run it right in the editor.</h2><p>Open Agents and choose Claude Code, Codex or OpenCode. It runs in a terminal beside your scene and connects by itself. For a tool outside of Maximus, choose File, then Connect AI Tools, and paste the copied command.</p></section>
-  <Details title="Everything it can do" text={`${TOOLS.length} actions, the same ones that you have in the editor.`} items={AREAS} />
+  <Details title="Everything it can do" text={`${TOOLS.length} actions. What they change, you can change in the editor too.`} items={AREAS} />
   <Details title={'The Agents panel'} items={[
     ['Three agents', 'Claude Code, Codex and OpenCode, with your own accounts. Each has a tab, and several can run at once.'],
     ['See who needs you', 'A mark on each tab shows if it works, waits for your answer or is done.'],

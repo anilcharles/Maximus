@@ -383,6 +383,10 @@ pub fn play_ahead(
         began = now;
         ahead.time = time - began;
     }
+    // Not if the game ended before.
+    if next(noted) <= now + STEP * 0.5 && now >= time {
+        ahead.note(editor, watch, now, now - began);
+    }
     Ok(ahead)
 }
 
@@ -731,12 +735,12 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     if !(0.0..=LONGEST_FALL).contains(&given.seconds) {
         return Err(format!("The time should be up to {LONGEST_FALL} seconds."));
     }
-    if let Some(every) = given.every {
-        if !(every >= STEP && given.seconds / every <= MOMENTS) {
-            return Err(format!(
-                "`every` should be at least {STEP:.3}, and not give more than {MOMENTS} moments."
-            ));
-        }
+    if let Some(every) = given.every
+        && !(every >= STEP && given.seconds / every <= MOMENTS)
+    {
+        return Err(format!(
+            "`every` should be at least {STEP:.3}, and not give more than {MOMENTS} moments."
+        ));
     }
     let watch = Watch {
         objects: given.objects.clone(),
