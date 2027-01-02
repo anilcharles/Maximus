@@ -179,7 +179,8 @@ impl EventListener for Listener {
         match event {
             Event::Wakeup => watch.wrote(Instant::now()),
             Event::Bell => watch.rang(Instant::now()),
-            Event::ChildExit(_) | Event::Exit => watch.ended = true,
+            // Not at `ChildExit`: the last text is only read after that.
+            Event::Exit => watch.ended = true,
             Event::PtyWrite(text) => self.send(text),
             Event::ClipboardStore(_, text) => {
                 let _ = self.copied.send(text);
@@ -565,6 +566,22 @@ mod tests {
             "{}",
             terminal.text()
         );
+    }
+
+    #[test]
+    fn it_has_only_ended_once_everything_is_read() {
+        let listener = Listener {
+            watch: Arc::default(),
+            size: Arc::new([SIZE.columns, SIZE.lines].map(AtomicU16::new)),
+            input: Arc::default(),
+            copied: mpsc::channel().0,
+            wake: Arc::new(|| {}),
+        };
+        let ended = || listener.watch.lock().unwrap().ended;
+        listener.send_event(Event::ChildExit(Default::default()));
+        assert!(!ended(), "its last text is still to come");
+        listener.send_event(Event::Exit);
+        assert!(ended());
     }
 
     #[cfg(unix)]
