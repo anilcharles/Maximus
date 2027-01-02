@@ -413,6 +413,10 @@ impl Editor {
     }
 
     fn start_measuring(&mut self) {
+        // The button is there in every mode, or it would seem to be gone.
+        if self.mode() != Mode::Realtime {
+            self.set_mode(Mode::Realtime);
+        }
         let works = |name: &str| {
             self.can(name)
                 && needed_by(name).is_none_or(|needed| self.has(needed))
@@ -435,6 +439,9 @@ impl Editor {
                 .clicked()
             {
                 self.start_measuring();
+            }
+            if !self.can_measure_costs() {
+                ui.label(soft("This changes to Realtime, where settings take time.").size(SMALL));
             }
             return;
         };
@@ -530,7 +537,7 @@ impl Editor {
         if self.is_path_tracing() {
             self.path_sections(ui);
         }
-        if self.can_measure_costs() && !is_searching(ui) {
+        if !is_searching(ui) {
             Frame::new()
                 .inner_margin(Margin::symmetric(8, 8))
                 .show(ui, |ui| self.measure_row(ui));
@@ -849,6 +856,21 @@ mod tests {
         assert!(editor.settings.has("gtao"));
         editor.set_mode(Mode::Static);
         assert!(editor.is_working("gtao"));
+    }
+
+    #[test]
+    fn measuring_changes_to_realtime() {
+        let mut editor = Editor::new(None, None);
+        editor.can_path_trace = true;
+        editor.tab = Tab::Render;
+        editor.show_start = false;
+        for mode in Mode::ALL {
+            editor.set_mode(mode);
+            editor.start_measuring();
+            assert!(editor.mode() == Mode::Realtime);
+            assert!(editor.measured_settings(Instant::now()).is_some());
+            editor.measuring = None;
+        }
     }
 
     #[test]
