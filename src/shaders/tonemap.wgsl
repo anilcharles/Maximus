@@ -78,7 +78,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let alpha = select(1.0, light.a, frame.jitter.w > 0.0);
     let look = frame.look;
     var color = light.rgb;
-    if look[0].x > 0.0 {
+    // The edges of a 360° picture meet, so nothing may be different there.
+    let has_edges = frame.previous_jitter.w == 0.0;
+    if look[0].x > 0.0 && has_edges {
         color = mix(color, textureSampleLevel(glow, linear_sampler, in.uv, 0.0).rgb, look[0].x * 0.2);
     }
     color *= frame.zenith.w;
@@ -86,8 +88,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         color *= exp2(stops);
     }
     color *= look[1].rgb;
-    let corner = (in.uv - 0.5) * 2.0;
-    color *= 1.0 - look[0].w * 0.5 * smoothstep(0.2, 2.0, dot(corner, corner));
+    if has_edges {
+        let corner = (in.uv - 0.5) * 2.0;
+        color *= 1.0 - look[0].w * 0.5 * smoothstep(0.2, 2.0, dot(corner, corner));
+    }
     if look[0].y != 1.0 {
         // Around a medium gray, which stays as it is.
         color = 0.18 * pow(max(color, vec3f(0.0)) / 0.18, vec3f(look[0].y));

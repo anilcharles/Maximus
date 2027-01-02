@@ -5,6 +5,7 @@ import Feature from '../../components/Feature.astro';
 import Shot from '../../components/Shot.astro';
 import queue from '../../assets/editor-cameras.jpg';
 import film from '../../assets/look-film.jpg';
+import city from '../../assets/city.jpg';
 import warm from '../../assets/look-warm.jpg';
 import bleak from '../../assets/look-bleak.jpg';
 const looks = [['Film', film], ['Warm', warm], ['Bleak', bleak]] as const;
@@ -16,7 +17,13 @@ import { techniques } from '../../engine';
     <div><h2>Look through it</h2><p>Drag a camera into the scene and press Pilot to steer it as if you held it.</p></div>
     <div><h2>Save every shot</h2><p>The Render Queue takes a picture from each camera you check, in realtime or path traced, at the size you need.</p></div>
     <div><h2>Focus and motion</h2><p>In realtime, let the background go soft behind what is in focus, and let fast things blur while the game plays. Both are switches in the Render tab.</p></div>
+    <div><h2>Buildings that stand straight</h2><p>Look up at a tower and its edges stay upright, as in architectural photos.</p></div>
+    <div><h2>All around</h2><p>Save a 360° picture of a place, to look around in on the web or with a headset.</p></div>
   </div>
+  <section class="wrap wide">
+    <h2>Show a building before it stands.</h2><p>Place the models of your project among trees and people, set the sun to the place and the hour, and take pictures that upright lines stay upright in. This city is path traced in Maximus.</p>
+    <Shot src={city} alt="A timber pavilion with glass walls on a square in the late afternoon, with people walking and talking in front of towers" />
+  </section>
   <section class="wrap wide">
     <h2>One scene, three moods.</h2><p>Choose a look in the World tab, then set contrast, warmth, glow and grain yourself.</p>
     <div class="looks">{looks.map(([name, src]) => <figure><Shot half {src} alt={`The harbor with the look ${name}`} /><figcaption>{name}</figcaption></figure>)}</div>

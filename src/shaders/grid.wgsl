@@ -20,7 +20,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // Without the shift that upscaling adds to every frame, or the lines would shake.
-    let slope = (in.uv * 2.0 - 1.0) * vec2f(1.0, -1.0) * frame.slopes.xy;
+    let slope = picture_slope((in.uv * 2.0 - 1.0) * vec2f(1.0, -1.0));
     let along = (vec4f(slope, -1.0, 0.0) * frame.view).xyz;
     let height = frame.camera_position.y;
     // How far in front of the camera the floor is.

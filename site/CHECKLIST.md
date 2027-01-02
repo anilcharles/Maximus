@@ -29,10 +29,14 @@ Go through this for every change to the website before calling it done.
    - the yard: the scenes of `docs/yard.py`. `editor-yard.jpg`, `editor-models.jpg`, `editor-animation.jpg`,
      `editor-cameras.jpg` and `editor-cue.jpg` show Old Yard in the editor at a scale of 2.4, `editor-mixer.jpg`
      and `editor-physics.jpg` while it plays, and `editor-physics-after.jpg` once all has landed, switched to Path Traced
+   - `city.jpg` is the camera Pavilion of `docs/city/compose.py`, path traced with 16 samples and cleaned with
+     `docs/denoise.py`
    - `fire.jpg` is Yard by Night, `harbor.jpg` and the `look-*.jpg` the scene of `docs/harbor.py`, drawn with
      `--bench --pictures-only --quick --with none+sun+lights+sky+shadows+culling+lod+gtao+film+volumetrics+lampshadows+contactshadows`.
      Water, smoke and sparks only show in realtime. The looks are those of `src/sky.rs`
    - `peaks.jpg` is a part of the summit at the top, 2720x1700 pixels from 900, 230
+   - `editor-agents.jpg`: a copy of Indoor at a scale of 2.2 on Static, with a sphere selected, and the Agents panel open
+     with all three agents installed
    - `ai-tools.jpg`: Settings > AI Tools, switched off so that it shows no key
    - `balls.jpg`: `docs/materials.py` says how
    - `editor-search.jpg`: Old Yard in Path Traced, with the search open and `light` typed
@@ -51,4 +55,7 @@ Go through this for every change to the website before calling it done.
    When it is on: its models are in a GitHub release, made by `models/build.sh`, and `src/models.json` lists
    them. If a model changes, make a new release. `npm run build` downloads what the viewer shows.
    Then run `models/shade.mjs`, which bakes the soft shadows of the viewer into `public/shade`.
-6. **Say what you did not check.**
+6. **Download page.** `src/release.ts` asks GitHub for the newest version when the site is built, and
+   `release.yml` builds the site again after each release. To see the page with other releases, save an
+   answer of `gh api repos/anilcharles/Maximus/releases` and name the file in `RELEASES_FILE`. If GitHub refuses to answer, put a token in `RELEASES_TOKEN`.
+7. **Say what you did not check.**

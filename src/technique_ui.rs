@@ -48,6 +48,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Large Scenes",
         &[
+            "voxeltrees",
             "virtualizedgeometry",
             "showclusters",
             "streaming",
@@ -133,6 +134,13 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             "Saves time",
             GO,
             text("a frame is ready sooner with it, as long as Resolution is below 100%."),
+        ),
+        "voxeltrees" => (
+            "Saves time",
+            GO,
+            text(
+                "a forest with detailed trees takes a third less time. Simple scenes take as long as before.",
+            ),
         ),
         "demandprobes" => (
             "Saves time",

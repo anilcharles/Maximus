@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, streaming of detailed meshes and occlusion culling can be switched on |
+| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. Upscaling now does the
@@ -97,7 +97,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
-   preset, because only large scenes need them. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
+   preset, because only large scenes need them, and so are voxel trees. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset, because it takes about 5 ms longer on the M1 Max.
 6. **GTAO.** Done.
@@ -464,6 +464,39 @@ At 480×270, with a camera 6 m higher than usual, on a software graphics card. T
 On the M1 Max it saves nothing in the test scenes, see "What every setting costs", so it is off in every preset. Switch it on in the Render
 tab, or with `--with high+impostors`.
 
+### Voxel trees
+
+A detailed fir has millions of triangles, and far away each is much smaller than a pixel. Simpler meshes don't help
+leaves much: with fewer triangles, the crown gets thin. With `voxeltrees`, distant leaves are drawn as voxels the
+size of a pixel, an idea from [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage).
+
+- Each mesh of leaves becomes a list of up to 262,144 places on its surface, all for equally much of it, without those
+  in holes. Each has a color, a direction and how rough it is, in 16 bytes, so no image is read while drawing.
+- Any first part of the list is spread evenly over the plant. Each view takes 1.5 for every pixel of surface, as some
+  hide others. Those seen from the side are left out by chance, so that a leaf covers as much as its triangles would.
+- One voxel is drawn as one point. Every graphics card can do that, also the M1, which
+  has no 64-bit atomics.
+- A plant changes to voxels once its triangles are at most two pixels long, as the shape of longer ones can be seen. The camera and each part of the sun's shadow
+  decide that for themselves.
+
+Trunks, images that repeat every meter, materials made of nodes, glowing, see-through and animated things, lamp shadows and virtual shadow maps keep
+their meshes, and so do rays. The lists are made in the background once it is switched on, and again
+for meshes that are edited.
+
+Time on the graphics card for a frame of the fir forest from `docs/forest.py` at 2560×1440:
+
+| | `high` | with `voxeltrees` |
+|---|---|---|
+| M1 Max | 40.2 ms | 26.3 ms |
+| RTX 5070 Ti, drawn at full size | 13.2 ms | 7.3 ms |
+
+On the 5070 Ti this is an earlier version, which changed thin grass to voxels sooner; on the M1 Max that one took 23.0 ms. Most
+of the gain is in the G-buffer: 18.9 to 7.8 ms on the M1 Max. Shadows gain a lot on the 5070 Ti (5.8 to 3.2 ms) and a little on
+the M1 Max (20.3 to 18.3 ms). Simple leaves, as in `outdoor` and `stress`, take as long as before. Voxels flicker no more than
+meshes in neighbouring frames. Low plants in the middle distance look a little grainy from close up.
+
+It is off in every preset. Switch it on in the Render tab, or with `--with high+voxeltrees`.
+
 ### Virtual shadow maps
 
 The usual shadow maps of the sun end 120 m from the camera. With `virtualshadows`, there are shadows as far
@@ -499,7 +532,7 @@ How much the camera draws, at 480×270 with LOD:
 
 So it pays off between houses or walls, and only costs time in the open, where nothing hides much. In the
 stress scene, drawing everything takes 0.34 ms on the M1 Max, and it can't save more than that there. It is meant for
-worlds with far more to draw. It only helps the camera's picture, not shadows, and virtualized geometry doesn't use
+worlds with far more to draw. It only helps the camera's picture, not shadows, and virtualized geometry and voxel trees don't use
 it. On the M1 Max it saves 0.1 ms in `stress` and costs up to 0.4 ms elsewhere, see "What every setting costs", so it is off in every preset but Cinematic. Switch it on in the Render tab,
 or with `--with high+occlusion`.
 

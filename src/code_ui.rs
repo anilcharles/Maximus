@@ -825,6 +825,11 @@ impl Editor {
             ),
             (Modifiers::COMMAND, Key::S, Command::Save),
             (Modifiers::COMMAND, Key::K, Command::Find),
+            (
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::B,
+                Command::ShowAgents,
+            ),
             (Modifiers::COMMAND, Key::B, Command::FoldBelow),
             (Modifiers::SHIFT, Key::F5, Command::PlayFullWindow),
             (Modifiers::NONE, Key::F5, Command::Play),

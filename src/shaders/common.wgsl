@@ -55,7 +55,8 @@ struct Frame {
     has_history: u32,
     // The most earlier frames that shadows of lamps are kept for.
     longest: u32,
-    // xy: `jitter` in the previous frame
+    // xy: `jitter` in the previous frame. z: how far the picture is moved up to keep upright lines
+    // upright, as a slope. w: 1 if the path tracer draws everything around the camera
     previous_jitter: vec4f,
     // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
     // y: how much of the sky is covered by clouds, z: how high they start
@@ -92,6 +93,7 @@ struct View {
     view_projection: mat4x4f,
     planes: array<vec4f, 6>,
     // The largest error that can't be seen: x for each meter from the camera, plus y.
+    // z: which view it is.
     detail: vec4f,
     padding: array<vec4f, 5>,
 }
@@ -313,8 +315,39 @@ fn largest_scale(model: array<vec4f, 3>) -> f32 {
     return max(length(axes[0]), max(length(axes[1]), length(axes[2])));
 }
 
+// What can be drawn instead of an object's mesh. Must match `StandIn` in scene_data.rs.
+struct StandIn {
+    // A ball around what its voxels are made from.
+    center: vec3f,
+    radius: f32,
+    // Which impostor and which voxels, counted from 1. 0 is none.
+    impostor: u32,
+    voxels: u32,
+    // The smallest pixels that they are drawn for, without its scale. See `finest` in voxels.rs.
+    finest: f32,
+    padding: u32,
+}
+
+// How wide a pixel is where an object is, in the camera's picture or a part of the sun's shadow.
+// `detail` is the one of that view.
+fn voxel_pixel(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 3>) -> f32 {
+    if view != 0u {
+        return detail.y;
+    }
+    let center = transform_point(model, stand_in.center);
+    let away = length(center - frame.camera_position.xyz) - stand_in.radius * largest_scale(model);
+    return max(away, 0.0) * 2.0 * frame.slopes.y / frame.size.y;
+}
+
+// True if a view draws an object as voxels: where its triangles are hardly longer than a pixel.
+// Lamps never do.
+fn is_voxels(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 3>) -> bool {
+    return uses(USE_VOXELTREES) && stand_in.voxels != 0u && view < FIRST_LAMP_VIEW
+        && voxel_pixel(stand_in, view, detail, model) >= stand_in.finest * largest_scale(model);
+}
+
 // True if the camera sees flat pictures of an object instead of its mesh, because it is this small.
-// `stand_in` is what `SceneData::stand_ins` has for it.
+// `stand_in` is the impostor in `StandIn`.
 fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
     if !uses(USE_IMPOSTORS) || stand_in == 0u {
         return false;
@@ -351,11 +384,24 @@ fn world_position(uv: vec2f, depth: f32) -> vec3f {
     return world.xyz / world.w;
 }
 
+// How far a place in the picture is from where the film faces, at a distance of 1. `place` goes from -1 to
+// 1, and up.
+fn picture_slope(place: vec2f) -> vec2f {
+    return place * frame.slopes.xy + vec2f(0.0, frame.previous_jitter.z);
+}
+
 // Which way the camera looks through a point of the picture, not normalized. `world_position` of a
 // point close to the camera would lose most of its digits, a few kilometers from the middle of the
 // world.
 fn camera_direction(uv: vec2f) -> vec3f {
-    let place = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * frame.slopes.xy;
+    if frame.previous_jitter.w > 0.0 {
+        // Everything around the camera: once around from left to right, and from straight up to straight down.
+        let around = (uv.x - 0.5) * 2.0 * PI;
+        let up = (0.5 - uv.y) * PI;
+        let along = vec3f(sin(around) * cos(up), sin(up), -cos(around) * cos(up));
+        return (vec4f(along, 0.0) * frame.view).xyz;
+    }
+    let place = picture_slope(vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0));
     return (vec4f(place, -1.0, 0.0) * frame.view).xyz;
 }
 

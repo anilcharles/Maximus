@@ -8,8 +8,8 @@
 @group(0) @binding(4) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(6) var<storage, read> materials: array<Material>;
-// Which impostor can be drawn instead of each object, counted from 1. 0 is none.
-@group(0) @binding(7) var<storage, read> stand_ins: array<u32>;
+// What can be drawn instead of each object.
+@group(0) @binding(7) var<storage, read> stand_ins: array<StandIn>;
 
 // Which objects the camera saw in the last frame.
 @group(0) @binding(8) var<storage, read_write> seen: array<u32>;
@@ -86,7 +86,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if view == 0u && uses(USE_OCCLUSION) && seen[id.x] == 0u {
             continue;
         }
-        if view == 0u && is_impostor(stand_ins[id.x], center, radius) {
+        if view == 0u && is_impostor(stand_ins[id.x].impostor, center, radius)
+            || is_voxels(stand_ins[id.x], view, views[view].detail, object.model) {
             continue;
         }
         if uses(USE_CULLING) && !in_view(view, center, radius) {
@@ -153,7 +154,8 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
     let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
-    if is_impostor(stand_ins[id.x], center, radius) || !in_view(0u, center, radius)
+    if is_impostor(stand_ins[id.x].impostor, center, radius)
+        || is_voxels(stand_ins[id.x], 0u, views[0].detail, object.model) || !in_view(0u, center, radius)
         || !could_be_seen(center, radius) {
         seen[id.x] = 0u;
         return;

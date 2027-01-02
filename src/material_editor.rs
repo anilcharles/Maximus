@@ -524,8 +524,10 @@ impl Editor {
         if is_in_graph {
             self.materials.note = None;
         }
+        // Several files can go wrong at once, and there is only one note beside the nodes.
+        let imports = matches!(act, Act::ImportFile(_) | Act::ImportChosen(..));
         if let Err(error) = self.act_now(act) {
-            if self.materials.shown.is_some() {
+            if self.materials.shown.is_some() && !imports {
                 self.materials.say(error, true);
             } else {
                 self.fail(error);

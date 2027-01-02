@@ -65,11 +65,16 @@ pub const SHIFT: &str = if cfg!(target_os = "macos") {
     "Shift "
 };
 
-const TOOLS: [(Icon, &str, Tool); 4] = [
+const TOOLS: [(Icon, &str, Tool); 5] = [
     (icons::SELECT, "Select  Q", Tool::Select),
     (icons::MOVE, "Move  W", Tool::Move),
     (icons::ROTATE, "Rotate  E", Tool::Rotate),
     (icons::SCALE, "Scale  R", Tool::Scale),
+    (
+        icons::MEASURE,
+        "Measure  T: click two points, or drag from one to the other",
+        Tool::Measure,
+    ),
 ];
 
 const BELOW: [(&str, Below); 4] = [
@@ -200,6 +205,7 @@ impl Editor {
             .show_separator_line(false)
             .frame(panel(Margin { top: 2, ..none }))
             .show(ui, |ui| self.status(ui));
+        self.agents_panel(ui);
         if self.codes.shown.is_some() {
             self.below_panel(ui);
             return self.code_workspace(ui);
@@ -418,6 +424,10 @@ impl Editor {
             if menu_item(ui, "Bottom Panel", &key("B"), !self.is_below_folded, true) {
                 self.commands.push(Command::FoldBelow);
             }
+            let (keys, is_open) = (shift_key("B"), self.agents.open);
+            if menu_item(ui, "Agents", &keys, is_open, true) {
+                self.commands.push(Command::ShowAgents);
+            }
             menu_line(ui);
             let shown = self.materials.shown;
             for place in 0..self.scenes.count() {
@@ -574,6 +584,8 @@ impl Editor {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.agents_button(ui);
+                separator(ui);
                 let name = preset_name(self.settings);
                 let used = !self.is_path_tracing();
                 let quality = ui.add_enabled_ui(used, |ui| {
@@ -831,7 +843,8 @@ impl Editor {
                     true => "A camera has no size",
                     false => hint,
                 };
-                let editable = editable && !sizes_camera;
+                let editable =
+                    editable && !sizes_camera && (tool != Tool::Measure || self.editing.is_none());
                 let look = match self.tool == tool && editable {
                     true => Look::Selected,
                     false => Look::Plain,
@@ -902,6 +915,7 @@ impl Editor {
             self.paint_sun(&ui.painter_at(rect));
             self.paint_sounds(&ui.painter_at(rect));
             self.paint_selection(ui);
+            self.paint_measured(ui, &response);
         }
         self.viewport_menu(ui, &response);
         self.paint_pilot(ui);
@@ -968,6 +982,7 @@ impl Editor {
         if response.dragged_by(PointerButton::Primary)
             && self.drag.is_none()
             && self.select_box.is_none()
+            && !self.measures()
             && !self.is_following()
             && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
         {
@@ -1002,6 +1017,10 @@ impl Editor {
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
         if self.model_with_mouse(ui, response) {
             return;
+        }
+        if self.measures() {
+            self.measure_with_mouse(ui, response);
+            return self.drop_on_scene(ui, response);
         }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()
@@ -2768,7 +2787,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 29] = [
+pub const EXPLAINED: [Technique; 30] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2874,6 +2893,13 @@ pub const EXPLAINED: [Technique; 29] = [
                every meter keep their meshes.",
     },
     Technique {
+        name: "voxeltrees",
+        title: "Voxel Trees",
+        about: "Draws distant leaves as voxels the size of a pixel.",
+        more: "Trees keep their full shape far away, and the leaves need no images with holes there. \
+               Close leaves, trunks, materials made of nodes and Virtual Shadows keep their meshes.",
+    },
+    Technique {
         name: "virtualshadows",
         title: "Virtual Shadows",
         about: "Sharp shadows of the sun, close to the camera and far away.",
@@ -2902,7 +2928,7 @@ pub const EXPLAINED: [Technique; 29] = [
         title: "Occlusion Culling",
         about: "Skips objects that are hidden behind others.",
         more: "Draws what the last frame showed, then compares everything else with that. The \
-               picture stays the same. Virtualized Geometry doesn't use it.",
+               picture stays the same. Virtualized Geometry and Voxel Trees don't use it.",
     },
     Technique {
         name: "contactshadows",

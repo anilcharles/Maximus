@@ -8,7 +8,7 @@ use wgpu::TextureUsages as Usage;
 
 use crate::{
     camera::Camera, gfx, materials::Graphs, mesh::Vertex, profiler::Profiler,
-    scene_data::SceneData, visibility::Visibility,
+    scene_data::SceneData, visibility::Visibility, voxels::VoxelTrees,
 };
 
 /// Must match `CASCADES` in common.wgsl.
@@ -49,7 +49,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
         let radius = (far - along).hypot(far * slope);
         let radius = (radius * 16.0).ceil() / 16.0;
         near = far;
-        let center = from_sun.transform_point3(camera.position + camera.forward() * along);
+        let center = from_sun.transform_point3(camera.position + camera.film() * along);
         // Move in whole texels, for the same reason.
         let texel = radius * 2.0 / SIZE as f32;
         let x = (center.x / texel).round() * texel;
@@ -69,7 +69,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
 /// True if the camera moved so little that a distant part from before still covers what it sees.
 pub fn is_near(before: &Camera, now: &Camera) -> bool {
     before.position.distance(now.position) < 0.5
-        && before.forward().dot(now.forward()) > 0.9995
+        && before.film().dot(now.film()) > 0.9995
         && before.corner_slope(1.0) == now.corner_slope(1.0)
 }
 
@@ -128,7 +128,7 @@ impl Caster {
         name: &str,
         output: &wgpu::TextureView,
         bindings: &Bindings,
-        (data, visibility, view): (&SceneData, &Visibility, usize),
+        (data, visibility, view, voxels): (&SceneData, &Visibility, usize, Option<&VoxelTrees>),
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -150,6 +150,9 @@ impl Caster {
         pass.set_pipeline(&self.cutout_pipeline);
         pass.set_bind_group(0, &bindings.0[1], &[]);
         visibility.draw(&mut pass, data, view, |batch| batch.cutout);
+        if let Some(voxels) = voxels {
+            voxels.draw_shadow(&mut pass, view - 1);
+        }
     }
 }
 
@@ -242,6 +245,7 @@ impl Shadows {
         encoder: &mut wgpu::CommandEncoder,
         data: &SceneData,
         visibility: &Visibility,
+        voxels: Option<&VoxelTrees>,
         drawn: [bool; CASCADES],
         profiler: &mut Option<&mut Profiler>,
     ) {
@@ -255,7 +259,7 @@ impl Shadows {
                 name,
                 &self.parts[index],
                 &self.bindings[index],
-                (data, visibility, index + 1),
+                (data, visibility, index + 1, voxels),
                 timer,
             );
         }

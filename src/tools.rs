@@ -19,6 +19,7 @@ use crate::{
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
     character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
+    daylight::{CITIES, Daylight, city, clock},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
@@ -982,6 +983,18 @@ const OBJECT: &[Field] = &[
         "How far from a camera things are sharp, in meters. 0 is as far as what is in the middle of \
          the picture.",
     ),
+    field(
+        "straight",
+        Kind::Flag,
+        "Keeps upright lines upright in the picture of a camera that looks up or down, as in \
+         architectural photos. Up to 45 degrees.",
+    ),
+    field(
+        "panorama",
+        Kind::Flag,
+        "Makes a camera take 360° pictures of everything around it, always path traced. Only its \
+         position and the direction it faces count then, not how far it looks up or down. Seen in what render_cameras saves.",
+    ),
 ];
 
 /// What does nothing for an imported model.
@@ -1675,10 +1688,12 @@ struct RenderCameras {
     /// The names of the cameras. All of them if left out.
     #[serde(default)]
     cameras: Vec<String>,
-    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the filmback.
+    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the
+    /// filmback, and is half the width for a camera with `panorama`.
     width: Option<u32>,
     /// Follows this many paths of light for each pixel, from 1 to 16384. 1024 looks clean. Drawn
-    /// like in the game if left out, which is much faster.
+    /// like in the game if left out, which is much faster. Cameras with `panorama` are always path
+    /// traced, with 1024 if left out.
     path_traced_samples: Option<u32>,
 }
 
@@ -1793,6 +1808,61 @@ struct ChangeWorld {
     set: Option<JsonObject>,
     /// Turns the sun to the brightest place of the sky's HDRI, after `set`.
     match_sun: Option<bool>,
+    /// Turns the sun to where it really is at a place and a time, after `set`. What is left out stays as it
+    /// was. Use it with the physical sky, so that the light fits. The sun keeps the place and the time
+    /// until sun_height or sun_direction is set.
+    sun_at: Option<SunAt>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SunAt {
+    /// A large city, such as Berlin. Instead of latitude, longitude and utc_offset.
+    city: Option<String>,
+    /// In degrees north of the equator.
+    latitude: Option<f32>,
+    /// In degrees east of Greenwich.
+    longitude: Option<f32>,
+    /// How many hours the clocks are ahead of UTC, with summer time.
+    utc_offset: Option<f32>,
+    /// Year, month and day.
+    date: Option<[i16; 3]>,
+    /// What the clocks show, in hours: 15.5 is half past three in the afternoon.
+    hour: Option<f32>,
+    /// Where north is in the scene, in degrees clockwise from -z as seen from above.
+    north: Option<f32>,
+}
+
+/// Takes over what is given, or says what is wrong with it.
+fn daylight_with(known: Option<&Daylight>, given: SunAt) -> Result<Daylight, String> {
+    let mut daylight = known.cloned().unwrap_or_default();
+    if let Some([year, month, day]) = given.date {
+        let small = |number: i16| i8::try_from(number).unwrap_or(0);
+        (daylight.year, daylight.month, daylight.day) = (year, small(month), small(day));
+    }
+    daylight.hour = given.hour.unwrap_or(daylight.hour);
+    daylight.north = given.north.unwrap_or(daylight.north);
+    let place = [given.latitude, given.longitude, given.utc_offset];
+    if let Some(name) = given.city {
+        if place.iter().any(Option::is_some) {
+            return Err("Give either a city or latitude, longitude and utc_offset.".into());
+        }
+        if city(&name).is_none() {
+            let names = CITIES.map(|(name, ..)| name).join(", ");
+            return Err(format!(
+                "Give its latitude, longitude and utc_offset, or one of {names}."
+            ));
+        }
+        daylight.go_to(&name);
+    } else if place.iter().any(Option::is_some) {
+        daylight.leave_city();
+        let [latitude, longitude, offset] = place;
+        daylight.latitude = latitude.unwrap_or(daylight.latitude);
+        daylight.longitude = longitude.unwrap_or(daylight.longitude);
+        daylight.utc_offset = offset.unwrap_or(daylight.utc_offset);
+    }
+    daylight.check().map_err(|error| format!("This {error}."))?;
+    Ok(daylight)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2511,7 +2581,14 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             };
             value.retain(|name, _| name == "shape" || !useless.contains(&name.as_str()));
             if object.shape != Shape::Camera {
-                let lens = ["filmback", "focal_length", "f_stop", "focus"];
+                let lens = [
+                    "filmback",
+                    "focal_length",
+                    "f_stop",
+                    "focus",
+                    "straight",
+                    "panorama",
+                ];
                 value.retain(|name, _| !lens.contains(&name.as_str()));
             }
         }
@@ -2704,12 +2781,18 @@ fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, 
             "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
         );
     }
+    let around = |place: &usize| (editor.camera_at(*place)).is_some_and(|camera| camera.panorama);
+    if !editor.can_path_trace && places.iter().any(around) {
+        return Err(
+            "This computer can't trace paths of light, which cameras with panorama need.".into(),
+        );
+    }
     let folder = folder(editor)?;
     let output = Output {
         folder: folder.to_string_lossy().into_owned(),
         width,
         path_traced: samples.is_some(),
-        samples: samples.unwrap_or(1),
+        samples: samples.unwrap_or(Output::default().samples),
         ..Output::default()
     };
     editor.render_like(&places, &output);
@@ -3118,6 +3201,11 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
         editor.library.load_environment(&file)?;
         set.insert("hdri".into(), json!(file));
     }
+    let sun = editor.far_object(Shape::Sun);
+    let known = sun.and_then(|index| editor.document.objects[index].daylight.as_ref());
+    // Before anything is changed, as it can be wrong.
+    let daylight = given.sun_at.map(|given| daylight_with(known, given));
+    let daylight = daylight.transpose()?;
     let lighting: Lighting = changed(&editor.document.lighting(), WORLD, &set)?;
     editor
         .document
@@ -3125,7 +3213,25 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
     if given.match_sun == Some(true) {
         editor.run_for_tool(Command::MatchSun);
     }
-    Ok(Outcome::Done("Changed the world".into(), Value::Null))
+    let mut answer = Value::Null;
+    if let Some(daylight) = daylight {
+        let index = editor.far_object(Shape::Sun);
+        let day = daylight.rise_and_set();
+        if index.is_none() {
+            add(editor, vec![Object::new(Shape::Sun)]);
+        }
+        let index = editor.far_object(Shape::Sun).ok_or("There is no sun.")?;
+        let sun = &mut editor.document.objects[index];
+        sun.daylight = Some(daylight);
+        sun.follow_daylight();
+        let (height, around) = sun.sun();
+        answer = json!({
+            "sun_height": shown(&height),
+            "sun_direction": shown(&around),
+            "sunrise_and_sunset": day.map(|times| times.map(clock)),
+        });
+    }
+    Ok(Outcome::Done("Changed the world".into(), answer))
 }
 
 fn find_clip(editor: &Editor, name: &str) -> Result<u32, String> {
@@ -3890,6 +3996,8 @@ pub mod tests {
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",
+        // An agent must not start another one, or get a terminal.
+        Command::ShowAgents => "",
         // What runs on the computer is up to the person.
         Command::InstallUpdate | Command::GoBack => "",
         Command::Material(Act::New(_) | Act::NewFunction | Act::FromImage(..) | Act::Instance(..)) => "add_material",
@@ -3972,6 +4080,8 @@ pub mod tests {
         // Only in the file if there is one.
         object["material"] = Value::Null;
         object["sounds_like"] = json!("automatic");
+        object["straight"] = json!(false);
+        object["panorama"] = json!(false);
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
@@ -4015,6 +4125,10 @@ pub mod tests {
             focal_length: _,
             f_stop: _,
             focus: _,
+            straight: _,
+            panorama: _,
+            // For the sun_at of change_world.
+            daylight: _,
             tracks: _,
             sky: _,
             // For change_generator.
@@ -4061,6 +4175,32 @@ pub mod tests {
         let world = Lighting::default();
         let all = shown(&world).as_object().cloned().unwrap();
         assert_eq!(changed(&world, WORLD, &all).unwrap(), world);
+    }
+
+    #[test]
+    fn the_sun_can_stand_where_it_does_in_a_city() {
+        let mut editor = editor();
+        let given = json!({ "sun_at": { "city": "Berlin", "date": [2027, 6, 21], "hour": 15 } });
+        call(&mut editor, "change_world", given).unwrap();
+        let height = |editor: &Editor| editor.document.lighting().sun_height;
+        assert!((height(&editor) - 53.98).abs() < 0.1);
+        // The rest stays.
+        let later = json!({ "sun_at": { "hour": 21 } });
+        call(&mut editor, "change_world", later).unwrap();
+        assert!((0.0..8.0).contains(&height(&editor)));
+        for wrong in [
+            json!({ "city": "Atlantis" }),
+            json!({ "city": "Berlin", "latitude": 3 }),
+            json!({ "date": [2027, 2, 30] }),
+        ] {
+            let before = editor.document.objects.clone();
+            assert!(call(&mut editor, "change_world", json!({ "sun_at": wrong })).is_err());
+            assert!(editor.document.objects == before);
+        }
+        let by_hand = json!({ "set": { "sun_height": 30 } });
+        call(&mut editor, "change_world", by_hand).unwrap();
+        let sun = editor.far_object(Shape::Sun).unwrap();
+        assert_eq!(editor.document.objects[sun].daylight, None);
     }
 
     #[test]

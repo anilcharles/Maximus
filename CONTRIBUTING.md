@@ -155,6 +155,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/cloth.rs` | Cloaks, skirts and hair that swing as a character moves and in the wind |
 | `src/skinning.rs` | Bending their meshes on the graphics card |
 | `src/mcp.rs` | The server that AI tools connect to |
+| `src/agents.rs`, `src/agents_ui.rs` | AI agents that run in the editor: starting them, and their panel |
+| `src/terminal.rs`, `src/terminal_ui.rs` | The terminal they run in, and how it looks |
 | `src/tools.rs` | What AI tools can do in the editor |
 | `src/mesh_tools.rs` | How AI tools model |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
@@ -178,6 +180,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/scene.rs` | What a scene is made of |
 | `src/scenes.rs` | The demo and the test scenes |
 | `src/demos.rs`, `src/demo_ui.rs` | The V8 demo, which is downloaded the first time |
+| `src/daylight.rs` | Where the sun is at a place, on a date and at a time |
+| `src/measure.rs` | The tool that measures between two points |
 | `src/sky.rs` | The sun and the sky, and reading HDRI pictures |
 | `src/sky_ui.rs` | How they look in the editor |
 | `src/scene_data.rs` | A scene's data on the graphics card |
@@ -192,6 +196,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/virtual_textures.rs` | Keeping only the parts of images that can be seen on the graphics card: [how it works](docs/virtual-texturing.md) |
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/impostors.rs` | Drawing small, distant objects as flat pictures |
+| `src/voxels.rs` | Drawing distant leaves as voxels the size of a pixel |
 | `src/virtual_shadows.rs` | The sun's shadow in pages, sharp at any distance |
 | `src/occlusion.rs` | The depth in small sizes, to find what is hidden |
 | `src/air.rs` | Fog that light shines through, and clouds |
@@ -233,6 +238,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/every-setting.json` | A scene in which every technique has something to do, to measure them with `--bench --scene docs/every-setting.json` |
 | `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
+| `docs/city` | Building the sci-fi city, with its towers, trees and people. How is in `compose.py` |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |
 
@@ -277,14 +283,15 @@ Go through the [website checklist](site/CHECKLIST.md) before calling a change to
 [release-please](https://github.com/googleapis/release-please) reads the commit messages on
 `main` and keeps one release pull request open, with the next version and its changelog. Merging
 it creates the release, and [release.yml](.github/workflows/release.yml) attaches the engine for
-macOS (Apple silicon), Windows and Linux.
+macOS (Apple silicon), Windows and Linux. Then it builds the website again, whose Download page
+offers these files.
 
 release-please needs one setting, once: **Settings → Actions → General → Allow GitHub Actions to
 create and approve pull requests**.
 
 ### Updates
 
-The last step of a release attaches `maximus-update.txt`: the version, what is new, and the size and
+After the builds, a release attaches `maximus-update.txt`: the version, what is new, and the size and
 hash of each download, signed. Installed copies read it from the newest release, and only accept it with
 a signature from a key in [assets/update-key.pub](assets/update-key.pub), which is built into them. To
 set this up, once, before the first release that should be able to update itself:

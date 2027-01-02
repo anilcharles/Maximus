@@ -16,6 +16,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use winit::window::Window;
 
 use crate::{
+    agents::Agents,
     animation::{Moves, nearest_angles},
     attached,
     camera::{Camera, NEAR},
@@ -36,6 +37,7 @@ use crate::{
     material_editor::{Act, Asset, MaterialTabs},
     materials::Source,
     mcp::AiTools,
+    measure::Measured,
     memory::MemoryUse,
     mesh_edit::{Held, MeshCommand, MeshEdit},
     mixer_ui::{MixerAct, MixerView},
@@ -94,7 +96,7 @@ pub enum Command {
     /// Puts a 3D model or an HDRI into the assets.
     ImportFile(PathBuf),
     File(FileAct),
-    /// Asks for a file with animations for the selected characters, and adds them.
+    /// Asks for files with animations for the selected characters, and adds them.
     ChooseAnimations,
     AddAnimations(PathBuf),
     /// Lets characters move in the viewport while nothing plays, or no longer.
@@ -165,6 +167,8 @@ pub enum Command {
     Find,
     /// Folds the panel at the bottom up to its tabs, or opens it.
     FoldBelow,
+    /// Opens the panel where AI agents run, or closes it.
+    ShowAgents,
     /// Something for the mesh of the selected object.
     Mesh(MeshCommand),
     Animate(Action),
@@ -196,6 +200,8 @@ pub enum Tool {
     Move,
     Rotate,
     Scale,
+    /// How far points are from each other: see measure.rs.
+    Measure,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -437,7 +443,7 @@ impl Viewport {
 
     /// The part of a line that is in front of the camera.
     pub fn line(&self, from: Vec3, to: Vec3) -> Option<[Pos2; 2]> {
-        let depth = |point: Vec3| (point - self.camera.position).dot(self.camera.forward());
+        let depth = |point: Vec3| (point - self.camera.position).dot(self.camera.film());
         let (a, b, near) = (depth(from), depth(to), 2.0 * NEAR);
         let cut = || from.lerp(to, (near - a) / (b - a));
         let (from, to) = match (a > near, b > near) {
@@ -451,15 +457,14 @@ impl Viewport {
 
     /// The direction from the camera to a point in the window.
     pub fn ray(&self, point: Pos2) -> Vec3 {
-        let slopes = self.camera.slopes(self.aspect());
-        let [right, up] = self.camera.sides();
         let place = (point - self.rect.center()) / (self.rect.size() / 2.0);
-        self.camera.forward() + right * place.x * slopes.x - up * place.y * slopes.y
+        self.camera
+            .ray(glam::vec2(place.x, -place.y), self.aspect())
     }
 
     /// How large one point of the window is, at the depth of `place`.
     pub fn point_size(&self, place: Vec3) -> f32 {
-        let depth = (place - self.camera.position).dot(self.camera.forward());
+        let depth = (place - self.camera.position).dot(self.camera.film());
         2.0 * self.camera.slopes(1.0).y * depth.max(NEAR) / self.rect.height()
     }
 }
@@ -523,6 +528,8 @@ pub struct Editor {
     pub pictures: Pictures,
     pub viewport: Viewport,
     pub tool: Tool,
+    /// What `Tool::Measure` shows.
+    pub measured: Option<Measured>,
     pub snapping: bool,
     pub tab: Tab,
     pub drag: Option<Drag>,
@@ -624,6 +631,8 @@ pub struct Editor {
     remember_settings: bool,
     /// Whether AI tools can connect, and how.
     pub ai_tools: AiTools,
+    /// The AI agents that run in the editor.
+    pub agents: Agents,
     /// New versions of Maximus.
     pub updates: Updates,
     pub demos: Demos,
@@ -693,6 +702,7 @@ impl Editor {
                 camera,
             },
             tool: Tool::Move,
+            measured: None,
             snapping: preferences.snapping,
             tab: Tab::Inspector,
             drag: None,
@@ -753,6 +763,7 @@ impl Editor {
             changed: false,
             triangles: 0,
             ai_tools: AiTools::new(&preferences),
+            agents: Agents::new(preferences.agents),
             updates: Updates::new(&preferences, preferences_file.as_deref()),
             demos: Demos::new(preferences_file.as_deref()),
             recovery: Recovery::new(
@@ -833,6 +844,7 @@ impl Editor {
         known.scroll_speed =
             (self.walk.scrolling != USUAL_SCROLLING).then_some(self.walk.scrolling);
         known.folded_below = self.is_below_folded;
+        known.agents = self.agents.open;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
         known.no_update_checks = !self.updates.automatic;
@@ -1013,8 +1025,23 @@ impl Editor {
     /// Does everything that was asked for, and returns what the window has to do.
     pub fn run_commands(&mut self) -> Vec<Request> {
         let commands = std::mem::take(&mut self.commands);
-        let requests = commands.into_iter().filter_map(|command| self.run(command));
-        requests.collect()
+        let (mut requests, mut errors) = (Vec::new(), Vec::new());
+        for command in commands {
+            // Several files can be dropped on the window at once.
+            let imports = matches!(
+                command,
+                Command::ImportFile(_)
+                    | Command::Material(Act::ImportFile(_))
+                    | Command::Code(CodeAct::ImportFile(_))
+                    | Command::Sound(SoundAct::ImportFile(..))
+            );
+            requests.extend(self.run(command));
+            if imports {
+                errors.extend(self.alert.take());
+            }
+        }
+        self.show_errors(errors);
+        requests
     }
 
     fn run(&mut self, command: Command) -> Option<Request> {
@@ -1058,6 +1085,14 @@ impl Editor {
         // The first time, it only starts the download.
         let leaves_document =
             leaves_document && (command != Command::OpenDemo || self.demos.scene().is_some());
+        let ends = matches!(
+            command,
+            Command::Quit | Command::InstallUpdate | Command::GoBack
+        );
+        if ends && !std::mem::take(&mut self.agents.may_end) && self.agents.are_busy() {
+            self.agents.leaving = Some(command);
+            return None;
+        }
         if leaves_document && self.is_unsaved() {
             self.waiting = Some(command);
             return None;
@@ -1161,6 +1196,10 @@ impl Editor {
                     Some(_) => None,
                     None => Some(Finder::default()),
                 };
+            }
+            Command::ShowAgents => {
+                self.agents.open = !self.agents.open;
+                self.agents.wants_focus = self.agents.open;
             }
             Command::FoldBelow => self.is_below_folded = !self.is_below_folded,
             Command::ShowStart => {
@@ -1846,6 +1885,7 @@ impl Editor {
         redo: Vec<Document>,
     ) -> Vec<String> {
         self.editing = None;
+        self.measured = None;
         self.closed_folders.clear();
         self.renaming = None;
         self.name_new_folder = None;
@@ -2162,7 +2202,7 @@ impl Editor {
     pub fn pan(&mut self, moved: egui::Vec2) {
         let center = self.camera.position + self.camera.forward() * self.distance;
         let size = self.viewport.point_size(center);
-        let [right, up] = self.camera.sides();
+        let [right, up] = self.camera.film_sides();
         self.camera.position += (up * moved.y - right * moved.x) * size;
     }
 
@@ -2355,7 +2395,7 @@ impl Editor {
     /// The selected objects as they are seen, if the tool has handles for them. While one is
     /// modelled, something that stands in for the selected points.
     fn handled(&self) -> impl Iterator<Item = Object> {
-        let on = self.tool != Tool::Select && self.can_edit();
+        let on = !matches!(self.tool, Tool::Select | Tool::Measure) && self.can_edit();
         let is_mesh = self.editing.is_some();
         let points = self.stand_in().filter(|_| on);
         let held = self
@@ -2560,6 +2600,8 @@ impl Editor {
             if *key == Key::Escape {
                 if self.drag.is_some() {
                     self.end_drag(false);
+                } else if self.measures() && self.measured.take().is_some() {
+                    // The next click starts again.
                 } else if self.select_box.take().is_some() {
                     // The box is gone, and everything is still selected.
                 } else if self.timeline.is_dragging() {
@@ -2594,6 +2636,7 @@ impl Editor {
                     }
                     Key::E => self.tool = Tool::Rotate,
                     Key::R => self.tool = Tool::Scale,
+                    Key::T if self.editing.is_none() => self.tool = Tool::Measure,
                     Key::H => self.commands.push(Command::HideSelected),
                     Key::K => self.commands.push(Command::Animate(Action::AddKeys)),
                     _ if self.previewed_clip().is_some() => {
@@ -2646,6 +2689,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, Key::D) => Command::Duplicate,
         (true, false, Key::K) => Command::Find,
         (true, false, Key::B) => Command::FoldBelow,
+        (true, true, Key::B) => Command::ShowAgents,
         (true, false, Key::A) => Command::SelectAll,
         (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
@@ -2727,7 +2771,7 @@ impl Drag {
             (moved.dot(along) / along.length_sq().max(200.0), length)
         };
         match self.tool {
-            Tool::Select => {}
+            Tool::Select | Tool::Measure => {}
             Tool::Move => {
                 let mut offset = match axis {
                     Some(index) => {
@@ -2735,7 +2779,7 @@ impl Drag {
                         Vec3::AXES[index] * part * length
                     }
                     None => {
-                        let [right, up] = viewport.camera.sides();
+                        let [right, up] = viewport.camera.film_sides();
                         (right * moved.x - up * moved.y) * viewport.point_size(center)
                     }
                 };

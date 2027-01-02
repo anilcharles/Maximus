@@ -34,7 +34,8 @@ To measure, `MAXIMUS_SMALL_CLUSTERS` sets another width than 48, up to 64, and 0
 It takes 8 bytes for each pixel, 28 MiB at 2560 x 1440. If the graphics card allows no buffer that
 large, as for very large screenshots, step 4 draws everything too.
 
-With `impostors` on too, small, distant objects are drawn as flat pictures instead of clusters.
+With `impostors` on too, small, distant objects are drawn as flat pictures instead of clusters. With
+`voxeltrees` on too, distant leaves are drawn as voxels instead, which keeps crowns from getting thin.
 
 There is room for about 8 million triangles of solid meshes, 8 million seen from both sides and 32
 million with holes, which takes up to 576 MiB, less on a graphics card with small buffers. If a view
