@@ -1086,7 +1086,7 @@ In `night` with a screen four times as bright as white, lamps reached 3.5 times 
 255 from the usual picture, which is what rounding to 8 bits does. Checked by reading the pictures with a program that stands in for a graphics
 card: nobody has looked at it on an HDR screen yet, and it wasn't timed on a real graphics card. Colors outside of sRGB are not used.
 
-## Methods for path tracing
+### Methods for path tracing
 
 **Method** in the Render tab chooses how **Path Traced** follows light. The
 [website](https://anilcharles.github.io/Maximus/docs/#methods) explains each for people who use the editor:
