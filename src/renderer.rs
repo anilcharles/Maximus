@@ -126,8 +126,6 @@ pub struct Savings {
     /// The same for the ground, as the camera sees it, in halves of a pixel that is drawn. Its material
     /// takes longest, and runs for whole groups of four pixels at the edges of each triangle.
     pub ground_error: f32,
-    /// How many pixels each pixel of an impostor may cover, in each direction.
-    pub impostor_pixels: f32,
 }
 
 impl Default for Savings {
@@ -136,7 +134,6 @@ impl Default for Savings {
             shadows: true,
             shadow_error: 2.0,
             ground_error: 1.0,
-            impostor_pixels: 1.0,
         }
     }
 }
@@ -1226,7 +1223,7 @@ impl Renderer {
                 },
                 sky.weather.clouds,
                 sky.weather.cloud_height,
-                self.savings.impostor_pixels - 1.0,
+                0.0,
             ),
             wind: sky.weather.wind().extend(previous.time).extend(0.0),
             look: self.look(&sky, film_tone, frame),
