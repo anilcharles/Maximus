@@ -17,6 +17,8 @@ pub struct Preferences {
     pub recent: Vec<PathBuf>,
     /// Where the last new project was stored.
     pub project_folder: Option<PathBuf>,
+    /// Where the last game was exported to.
+    pub export_folder: Option<PathBuf>,
     /// The techniques and the size to draw at, as `Settings` writes them.
     pub rendering: Option<String>,
     /// The preset that they were before something was changed.

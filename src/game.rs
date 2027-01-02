@@ -26,6 +26,7 @@ use crate::{
     particle_settings::Said,
     physics::{Physics, STEP},
     routes::Route,
+    saves,
     scripts::{Built, Described},
     synth::hit_word,
 };
@@ -52,6 +53,8 @@ const MOST_LETTERS: usize = 2000;
 const MOST_ORDERS: usize = 1000;
 /// Everything that scripts remember, in letters. Far more than any game needs.
 const MOST_REMEMBERED: usize = 1 << 20;
+/// Each one waits for the disk.
+const MOST_WRITES: usize = 10;
 /// How close the camera is to a wall at least.
 const WALL: f32 = 0.2;
 /// `NOTHING` in script_api.rs.
@@ -137,6 +140,29 @@ pub struct Stage {
     pub place: usize,
     /// What the scenes before it remembered.
     pub memories: Memories,
+    /// What saved games know each scene by: `Document::lasting_number`.
+    pub numbers: Vec<u64>,
+    pub saves: saves::Shared,
+}
+
+impl Stage {
+    fn number(&self, place: usize) -> u64 {
+        let name = self.scenes.get(place).map_or("", String::as_str);
+        let number = self.numbers.get(place).copied();
+        number.unwrap_or_else(|| number_of_scene(name))
+    }
+
+    /// The scene where a game was saved. One that was made again has another number, but maybe the name.
+    fn find(&self, game: &saves::SavedGame) -> Option<usize> {
+        let same = (0..self.scenes.len()).find(|place| self.number(*place) == game.scene_number);
+        same.or_else(|| self.scenes.iter().position(|scene| *scene == game.scene))
+    }
+}
+
+/// The number of a scene that never had another name. It is the same in every version of Maximus.
+pub fn number_of_scene(name: &str) -> u64 {
+    // Programs that read JSON know whole numbers up to here.
+    saves::number_of(name.as_bytes()) >> 11
 }
 
 /// An object, if it stays apart from others, and where it is.
@@ -188,6 +214,13 @@ impl Crowd {
     }
 }
 
+/// If one more value doesn't make it too much.
+fn has_room(known: &Memories, name: &str, value: &str) -> bool {
+    let others = known.iter().filter(|(known, _)| *known != name);
+    let letters: usize = others.map(|(name, value)| name.len() + value.len()).sum();
+    letters + name.len() + value.len() <= MOST_REMEMBERED
+}
+
 /// What the functions here work with.
 struct Host {
     limits: StoreLimits,
@@ -236,6 +269,7 @@ struct Host {
     time: f32,
     seed: u64,
     restarts: bool,
+    quits: bool,
     stage: Stage,
     /// What is remembered now. `stage` has what it was when the scene started.
     memories: Memories,
@@ -243,6 +277,10 @@ struct Host {
     goes_to: Option<usize>,
     /// The objects from here on, and before the copies, are only there to be copied.
     models: std::ops::Range<usize>,
+    /// Where the objects of the scene were at its start.
+    placed: Vec<Vec3>,
+    /// How often this step wrote a saved game or deleted one.
+    writes: usize,
     has_warned: bool,
     /// What was said about animations and sounds, which is only said once.
     complained: HashSet<String>,
@@ -263,6 +301,8 @@ struct Host {
 pub struct Module {
     engine: Engine,
     module: wasmi::Module,
+    /// What the compiler made, for a game that is exported.
+    pub code: Vec<u8>,
 }
 
 type Of<'a> = Caller<'a, Host>;
@@ -273,7 +313,12 @@ impl Module {
         config.consume_fuel(true);
         let engine = Engine::new(&config);
         let module = wasmi::Module::new(&engine, code).map_err(|error| error.to_string())?;
-        Ok(Self { engine, module })
+        let code = code.to_vec();
+        Ok(Self {
+            engine,
+            module,
+            code,
+        })
     }
 
     fn start(&self, document: Document, camera: Camera) -> Result<Running, String> {
@@ -309,10 +354,13 @@ impl Module {
             time: 0.0,
             seed: 0x9E37_79B9_7F4A_7C15,
             restarts: false,
+            quits: false,
             stage: Stage::default(),
             memories: Memories::new(),
             goes_to: None,
             models: 0..0,
+            placed: Vec::new(),
+            writes: 0,
             has_warned: false,
             complained: HashSet::new(),
             orders: Vec::new(),
@@ -429,7 +477,14 @@ impl Game {
         host.models = *first..document.objects.len();
         host.memories = stage.memories.clone();
         host.stage = stage;
+        let placed = document.objects[..*first].iter();
+        host.placed = placed.map(|object| object.position).collect();
         for (index, object) in document.objects.iter().enumerate() {
+            let host = running.store.data_mut();
+            if host.is_gone_for_good(index) {
+                host.remove(index);
+                continue;
+            }
             let own = object.sound.as_ref().filter(|_| !object.hidden);
             if own.is_some_and(|own| own.starts && own.sound.is_some()) {
                 let sounding = &mut running.store.data_mut().sounding;
@@ -499,10 +554,11 @@ impl Game {
         &self.host().characters
     }
 
-    /// Something went wrong, or a script wants to start again or to go to another scene. Then no more
+    /// Something went wrong, or a script wants to end, to start again or to go to another scene. Then no more
     /// steps follow.
     pub fn has_ended(&self) -> bool {
-        self.error.is_some() || self.host().restarts || self.host().goes_to.is_some()
+        let host = self.host();
+        self.error.is_some() || host.restarts || host.quits || host.goes_to.is_some()
     }
 
     /// The place of the scene that a script wants to go to, and what is remembered there.
@@ -515,9 +571,14 @@ impl Game {
         &self.host().stage
     }
 
-    /// A script wants the game to start from the beginning.
+    /// A script wants the scene to start again.
     pub fn restarts(&self) -> bool {
         self.host().restarts
+    }
+
+    /// A script wants the game to end.
+    pub fn quits(&self) -> bool {
+        self.host().quits
     }
 
     /// What went wrong, once.
@@ -610,6 +671,7 @@ impl Game {
         host.crowd.is_fresh = false;
         host.free_places(physics);
         host.lines = 0;
+        host.writes = 0;
         let unsaid = std::mem::take(&mut host.unsaid);
         if unsaid > 0 {
             let text = format!("{unsaid} more lines in the same moment");
@@ -762,6 +824,86 @@ impl Host {
         self.nearby.len() as u32
     }
 
+    /// What an object is remembered by in a saved game: the scene, its name, and where it was at the start.
+    /// Numbers change when something is added to the scene. Nothing for what was made while playing.
+    fn lasting_key(&self, index: usize) -> Option<String> {
+        // Without the sum, there would be a zero and a minus zero.
+        let at = (self.placed.get(index)? * 100.0).round() + 0.0;
+        let scene = self.stage.number(self.stage.place);
+        let name = &self.document.objects[index].name;
+        Some(format!("{scene}/{name} {} {} {}", at.x, at.y, at.z))
+    }
+
+    /// `remove_for_good` in script_api.rs was called for it.
+    fn is_gone_for_good(&self, index: usize) -> bool {
+        // Most games start with nothing remembered, and a scene can have very many objects.
+        !self.memories.is_empty()
+            && self
+                .lasting_key(index)
+                .is_some_and(|key| self.memories.contains_key(&format!("{key}/gone")))
+    }
+
+    /// What `saved` in script_api.rs asks for. Returns if it worked.
+    fn save(&mut self, what: u32, name: &str) -> Result<bool, wasmi::Error> {
+        if [0, 2].contains(&what) {
+            self.writes += 1;
+            if self.writes > MOST_WRITES {
+                let text = "Scripts save or delete too many games in one step.";
+                self.say(Level::Error, text);
+                return Err(wasmi::Error::new(text));
+            }
+        }
+        let saves = self.stage.saves.clone();
+        let mut saves = saves.get();
+        let done = match what {
+            0 => {
+                // After `load_scene`, the game goes on there.
+                let scene = self.goes_to.unwrap_or(self.stage.place);
+                let number = self.stage.number(scene);
+                let scene = self.stage.scenes.get(scene);
+                let scene = (scene.map_or("", String::as_str), number);
+                saves.save(name, scene, &self.memories)
+            }
+            1 => {
+                let Some(game) = saves.game(name) else {
+                    return Ok(false);
+                };
+                let text = format!(
+                    "{name} was saved in the scene {}, which is gone.",
+                    game.scene
+                );
+                self.stage.find(game).ok_or(text).map(|place| {
+                    self.memories = game.values.clone();
+                    self.goes_to = Some(place);
+                })
+            }
+            2 => saves.delete(name),
+            3 => {
+                self.memories.remove(name);
+                Ok(())
+            }
+            _ => {
+                self.memories.clear();
+                self.goes_to = Some(0);
+                Ok(())
+            }
+        };
+        let done = done.inspect_err(|error| self.say(Level::Error, error));
+        Ok(done.is_ok())
+    }
+
+    /// Keeps a value that belongs to no saved game.
+    fn keep(&mut self, name: String, value: String) -> Result<(), wasmi::Error> {
+        let saves = self.stage.saves.clone();
+        let mut saves = saves.get();
+        // Before it is kept, or the game could never keep anything again.
+        if !has_room(saves.values(), &name, &value) {
+            return Err(self.remembers_too_much());
+        }
+        saves.keep(name, value);
+        Ok(())
+    }
+
     /// Goes on in another scene after this step.
     fn go_on(&mut self, name: &str, next: bool) {
         let scenes = &self.stage.scenes;
@@ -781,17 +923,17 @@ impl Host {
     }
 
     fn remember(&mut self, name: String, value: String) -> Result<(), wasmi::Error> {
-        self.memories.insert(name, value);
-        let letters = self
-            .memories
-            .iter()
-            .map(|(name, value)| name.len() + value.len());
-        if letters.sum::<usize>() > MOST_REMEMBERED {
-            let text = "Scripts remember too much.";
-            self.say(Level::Error, text);
-            return Err(wasmi::Error::new(text));
+        if !has_room(&self.memories, &name, &value) {
+            return Err(self.remembers_too_much());
         }
+        self.memories.insert(name, value);
         Ok(())
+    }
+
+    fn remembers_too_much(&mut self) -> wasmi::Error {
+        let text = "Scripts remember too much.";
+        self.say(Level::Error, text);
+        wasmi::Error::new(text)
     }
 
     /// An object that is still in the game.
@@ -2083,6 +2225,9 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(M, "is_sounding", |caller: Of, sound: u32| {
         u32::from(caller.data().sounding.contains(&sound))
     })?;
+    linker.func_wrap(M, "quit", |mut caller: Of| {
+        caller.data_mut().quits = true;
+    })?;
     linker.func_wrap(M, "restart", |mut caller: Of| {
         caller.data_mut().restarts = true;
     })?;
@@ -2104,7 +2249,24 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             caller.data_mut().remember(name, value)
         },
     )?;
-    // The name of the scene, or what is remembered under a name. Returns how long that is, even if
+    linker.func_wrap(
+        M,
+        "keep",
+        |mut caller: Of, name: u32, length: u32, value: u32, value_length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let value = read_text(&mut caller, value, value_length)?;
+            caller.data_mut().keep(name, value)
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "saved",
+        |mut caller: Of, what: u32, name: u32, length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            Ok(u32::from(caller.data_mut().save(what, &name)?))
+        },
+    )?;
+    // What `text_from` in script_api.rs asks for. Returns how long that is, even if
     // there is no room for it, or `NOTHING`.
     linker.func_wrap(
         M,
@@ -2112,9 +2274,27 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         |mut caller: Of, what: u32, name: u32, length: u32, out: u32, most: u32| {
             let name = read_text(&mut caller, name, length)?;
             let (memory, host) = memory(&mut caller)?;
+            let saves = host.stage.saves.get();
             let text = match what {
-                0 => host.stage.scenes.get(host.stage.place),
-                _ => host.memories.get(&name),
+                0 => host.stage.scenes.get(host.stage.place).cloned(),
+                1 => host.memories.get(&name).cloned(),
+                2 => saves.values().get(&name).cloned(),
+                3 => {
+                    let names = saves.games();
+                    let names: Vec<_> = names.iter().map(|game| &*game.name).collect();
+                    Some(names.join("\n"))
+                }
+                4 => saves.game(&name).map(|game| game.scene.clone()),
+                5 => saves.game(&name).map(saves::SavedGame::when),
+                7 => {
+                    let object = name.parse().ok().and_then(|number| host.object(number));
+                    object.and_then(|index| host.lasting_key(index))
+                }
+                // No name of a saved game has such a letter.
+                _ => name.split_once('\n').and_then(|(game, name)| {
+                    let game = saves.game(game)?;
+                    game.values.get(name).cloned()
+                }),
             };
             let Some(text) = text else {
                 return Ok(NOTHING);
@@ -2381,6 +2561,12 @@ impl Script for Test {{
         );
         test.play(3.0);
         assert!(test.game().restarts() && test.game().time() < 0.6);
+        assert!(!test.game().quits());
+        // Or end.
+        let quits = script("", &update.replace("restart", "quit"), "");
+        let mut test = Test::new(vec![object("A", Body::None, Vec3::Y)], &quits);
+        test.play(3.0);
+        assert!(test.game().quits() && test.game().time() < 0.6);
     }
 
     #[test]
@@ -3445,6 +3631,147 @@ impl Game for Rules {
     }
 
     #[test]
+    fn scripts_save_games_and_go_on_with_them() {
+        let code = "use maximus::*;
+game! { pub struct Rules { steps: i32 = 0, } }
+impl Game for Rules {
+    fn update(&mut self, _dt: f32) {
+        self.steps += 1;
+        if self.steps > 1 { return; }
+        match (scene_name().as_str(), recall::<i32>(\"coins\")) {
+            (\"One\", 0) if saved_games().is_empty() => {
+                log(format!(\"{} {}\", load_game(\"a\"), save_game(\"\")));
+                remember(\"coins\", 3);
+                remember(\"place\", vec3(1.0, 2.0, 3.0));
+                next_scene();
+            }
+            (\"Two\", 3) if !knows(\"again\") => {
+                log(format!(\"{} {}\", save_game(\"a\"), save_game(\"b b\")));
+                keep(\"record\", kept::<i32>(\"record\").max(7));
+                remember(\"coins\", 5);
+                forget(\"place\");
+                log(knows(\"place\"));
+                let all = saved_games();
+                log(format!(\"{} {} {} {}\", all.len(), all[0].name, all[1].scene, all[1].recall::<i32>(\"coins\")));
+                new_game();
+            }
+            (\"One\", 0) => {
+                log(format!(\"new {} {}\", knows(\"coins\"), kept::<i32>(\"record\")));
+                delete_game(\"b b\");
+                remember(\"lost\", true);
+                load_game(\"a\");
+            }
+            _ => {}
+        }
+    }
+}";
+        let code = code.replace(
+            "            _ => {}\n",
+            "            _ => {}\n        }\n        if kept::<i32>(\"turn\") == 1 {\n            \
+             log(format!(\"{} {:?} {}\", recall::<i32>(\"coins\"), recall::<Vec3>(\"place\"), knows(\"lost\")));\n",
+        );
+        let code = code.replace(
+            "load_game(\"a\");\n",
+            "keep(\"turn\", 1);\n load_game(\"a\");\n",
+        );
+        let code = code.replace("if !knows(\"again\")", "if kept::<i32>(\"turn\") == 0");
+        let mut document = Document::default();
+        document.add_script("rules", Some(&code));
+        let mut stage = Stage {
+            scenes: ["One", "Two"].map(String::from).into(),
+            ..Stage::default()
+        };
+        let saves = stage.saves.clone();
+        let library = Library::new();
+        let mut all = Vec::new();
+        for _ in 0..10 {
+            let mut test = Test::on(document.clone(), &library, stage.clone());
+            test.play(0.2);
+            all.extend(test.said());
+            let Some((place, memories)) = test.game().goes_to() else {
+                break;
+            };
+            (stage.place, stage.memories) = (place, memories);
+        }
+        let right = [
+            "A saved game needs a name.",
+            "false false",
+            "true true",
+            "false",
+            "2 b b Two 3",
+            "new false 7",
+            // Once right after loading, and once in the scene.
+            "3 Vec3 { x: 1.0, y: 2.0, z: 3.0 } false",
+            "3 Vec3 { x: 1.0, y: 2.0, z: 3.0 } false",
+        ];
+        assert_eq!(all, right);
+        assert_eq!(saves.get().games().len(), 1);
+
+        // A scene can have another name by now.
+        stage.scenes = ["One", "Three"].map(String::from).into();
+        stage.place = 0;
+        stage.memories = Memories::new();
+        let mut test = Test::on(document.clone(), &library, stage.clone());
+        test.play(0.2);
+        let said = test.said().join("\n");
+        assert!(said.contains("the scene Two, which is gone"), "{said}");
+        assert!(test.game().goes_to().is_none());
+        stage.numbers = ["One", "Two"].map(number_of_scene).into();
+        let mut test = Test::on(document, &library, stage);
+        test.play(0.2);
+        assert_eq!(test.game().goes_to().unwrap().0, 1);
+    }
+
+    #[test]
+    fn objects_remember_what_happened_to_them() {
+        let code = "use maximus::*;
+script! { pub struct Thing { at: f32 = 0.0, } }
+impl Script for Thing {
+    fn start(&mut self, me: Object) {
+        log(format!(\"{} {}\", me.position().x, me.recall::<i32>(\"hits\")));
+        me.set_position(me.position() + Vec3::Y);
+    }
+    fn update(&mut self, me: Object, dt: f32) {
+        self.at += dt;
+        if self.at < 0.1 { return; }
+        self.at = -99.0;
+        me.remember(\"hits\", me.recall::<i32>(\"hits\") + 1);
+        if me.position().x == 3.0 { me.remove_for_good(); }
+        if me.position().x == 6.0 { me.copy().remove_for_good(); load_scene(\"One\"); }
+    }
+}";
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.add_script("thing", Some(code));
+        for x in [0.0, 3.0, 6.0] {
+            let mut one = object("Thing", Body::None, Vec3::X * x);
+            one.scripts = vec![crate::scripts::AttachedScript {
+                script: document.scripts[0].id,
+                values: Default::default(),
+            }];
+            document.objects.push(one);
+        }
+        let mut stage = Stage {
+            scenes: vec!["One".into()],
+            ..Stage::default()
+        };
+        let library = Library::new();
+        let mut test = Test::on(document.clone(), &library, stage.clone());
+        test.play(0.3);
+        assert_eq!(test.said(), ["0 0", "3 0", "6 0"]);
+        stage.memories = test.game().goes_to().unwrap().1;
+        // The next version of the game has another name for the scene, and more in it.
+        stage.scenes = vec!["Cellar".into()];
+        stage.numbers = vec![number_of_scene("One")];
+        document
+            .objects
+            .insert(1, object("New", Body::None, Vec3::ZERO));
+        let mut test = Test::on(document, &library, stage);
+        test.play(0.05);
+        assert_eq!(test.said(), ["0 1", "6 1"]);
+    }
+
+    #[test]
     fn scripts_go_to_other_scenes_and_remember() {
         let code = "use maximus::*;
 game! { pub struct Rules { all: i32 = 0, } }
@@ -4010,6 +4337,8 @@ impl Script for Pilot {
                 scenes: names.clone(),
                 place,
                 memories,
+                numbers: Vec::new(),
+                saves: Default::default(),
             };
             let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
             let went_on = (1..240).find_map(|second| {
@@ -4042,6 +4371,8 @@ impl Script for Pilot {
             scenes: names.clone(),
             place,
             memories,
+            numbers: Vec::new(),
+            saves: Default::default(),
         };
         let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
         test.play(0.5);
@@ -4120,6 +4451,7 @@ impl Game for Tester {{
     fn the_third_person_template_can_be_played() {
         let (document, library) = template("third-person");
         reaches_the_end(document.clone(), &library);
+        goes_on_at_the_checkpoint(document.clone(), &library);
         rides_the_platform(document.clone(), &library);
         is_seen_and_hurt(document, &library);
     }
@@ -4160,12 +4492,52 @@ impl Game for Tester {{
         assert!(said.contains("card 1"), "{said}");
         assert!(open > 2.0, "{open}");
         let all = shown.join("\n");
-        for text in ["Checkpoint", "You have the key card.", "You made it in"] {
+        for text in ["is saved", "You have the key card.", "You made it in"] {
             assert!(all.contains(text), "{text}: {all}");
         }
-        // After some seconds it starts again.
+        // After some seconds it starts from the beginning.
         test.play(14.0);
-        assert!(test.game().restarts());
+        assert_eq!(test.game().goes_to(), Some((0, Memories::new())));
+    }
+
+    fn goes_on_at_the_checkpoint(document: Document, library: &Library) {
+        let zone = (document.objects.iter())
+            .find(|one| one.name == "Checkpoint" && one.position.z < -5.0)
+            .unwrap();
+        let (place, player) = (zone.position, named(&document, "Player"));
+        let code = format!(
+            "
+        if self.step > 0 || time() < 1.5 {{ return; }}
+        self.step = 1;
+        player.set_position(vec3({:?}, 1.0, {:?}));",
+            place.x, place.z
+        );
+        let mut stage = Stage {
+            scenes: vec!["Harbor".into()],
+            ..Stage::default()
+        };
+        let mut test = Test::on(with_rules(document.clone(), &code), library, stage.clone());
+        test.play(2.5);
+        assert_eq!(test.game().take_error(), None);
+        assert!(
+            test.game().shown().contains("is saved"),
+            "{}",
+            test.game().shown()
+        );
+        drop(test);
+
+        // Later, the game is started again.
+        let mut test = Test::on(document.clone(), library, stage.clone());
+        test.play(0.3);
+        let shown = test.game().shown().to_owned();
+        assert!(shown.contains("Press L to go on"), "{shown}");
+        test.game().input.set(Button::Key(KeyCode::KeyL), true);
+        test.play(0.4);
+        stage.memories = test.game().goes_to().unwrap().1;
+        let mut test = Test::on(document, library, stage);
+        test.play(0.3);
+        let at = test.at(player);
+        assert!(at.with_y(0.0).distance(place.with_y(0.0)) < 1.0, "{at}");
     }
 
     fn rides_the_platform(document: Document, library: &Library) {

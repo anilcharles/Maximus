@@ -20,14 +20,15 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing (`virtual_texturing_draws_the_same_with_fewer_pixels` failed on an M1 Max on 2027-01-01), one checks that the house of the Architecture template has warm colors, one that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that techniques without work are left out, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that a cloak swings, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that voxels look like the leaves they stand for, one that impostors look like the meshes, one that they lean with the wind and one that they follow edits. One checks that the pictures of materials
+the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing (`virtual_texturing_draws_the_same_with_fewer_pixels` failed on an M1 Max on 2027-01-01), one checks that the house of the Architecture template has warm colors, one that streamed meshes look like whole ones, one that trees drawn from copies of their twigs do, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that techniques without work are left out, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that a cloak swings, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that voxels look like the leaves they stand for, one that impostors look like the meshes, one that they lean with the wind and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card, though not all of them with the one of Windows: it is slow, and on 2027-01-01 it
 failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_are_sharp_far_away`,
 `exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
-Two more check upscaling: that it comes closer to a picture with 16 times as many pixels, and that it keeps a
-detailed sky sharp.
+Three more check upscaling: that it comes closer to a picture with 16 times as many pixels, that it keeps a
+detailed sky sharp, and that finer images of materials make it sharper, as DLSS gets them. On a GeForce RTX graphics card, they check NVIDIA DLSS too, and one more that
+made-up frames lie between those that were drawn: `./get-dlss.sh`, then `cargo test --features dlss -- --ignored upscaling made_up_pictures`.
 One checks that upright lines stay upright in a camera that looks up, and one that a 360° picture shows every side.
 
 Do these by hand:
@@ -41,6 +42,9 @@ Do these by hand:
    button above the viewport, also while W is held, press F5 and Shift F5, resize the window and maximize it, also in a
    scene that is slow to draw (there the picture is stretched while the size changes, and sharp soon after; elsewhere it follows at once),
    minimize it and bring it back.
+   In a program with DLSS on an RTX 40 or 50, also choose 2x to 6x for Frame Generation while the frame rate is shown: it should say how many
+   are drawn, and with VSync on a 60 Hz screen the menu should say that it is 2x.
+   Select an object far away in the Outliner and press F: nothing of the old view should be left behind.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many
@@ -197,6 +201,11 @@ Do these by hand:
    Choose Game > Add Player and Game > Add Ready-Made Object > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
    Put a long, low wall between them: it goes around. Close a ring of walls around the player: it gets in only after a script moves one away.
    Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
+   Open `docs/outposts.json`, save a copy and choose Game > Export Game: type a name with an umlaut, choose an icon, export and press
+   Play there. The game starts in full screen with its name and icon, and with the first level, whichever was open. Press Esc, change
+   the quality, the volume and Full Screen with the keys and with the mouse, go on playing, switch to another window and back, quit
+   and start it again: what was chosen is still there. Move the folder somewhere else, where it has to start too. Export again over
+   it, and once more without an icon. Do this on each system that the change is about.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    Add each other ready-made object and play: a character walks around and looks at the player, a pickup is taken, a door opens, and a
    spawner brings enemies. Save the enemy as a reusable object with a right click, drag it from Assets into the scene twice, change the
@@ -205,6 +214,8 @@ Do these by hand:
    Play From First Scene and go through the first level: find the key and go through the red gate. The coins are still counted in the next one, and Esc leads back.
    `cargo test --release many_levels -- --ignored` plays all of it.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
+   Make a `Third Person Game`, walk over a checkpoint, stop, play again and press L: it goes on there. Do the same in the exported
+   game after closing it. Game > Delete Saved Games makes it start as if nobody had played.
 24. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an

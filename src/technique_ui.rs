@@ -3,6 +3,7 @@
 use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2, vec2};
 
 use crate::{
+    dlss::{self, MODES},
     editor::{Command, Editor, Page, Tab},
     editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
     profiler::Work,
@@ -51,6 +52,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "voxeltrees",
             "virtualizedgeometry",
             "showclusters",
+            "hierarchicalinstancing",
             "streaming",
             "virtualtexturing",
         ],
@@ -129,6 +131,13 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             text(
                 "as fast in small scenes, and less graphics memory in large ones, where it can be slower while the camera moves.",
             ),
+        ),
+        "hierarchicalinstancing" => (
+            "Less memory",
+            DIM,
+            "Detailed trees take much less graphics memory. How long a frame takes with it was not \
+             measured yet."
+                .into(),
         ),
         "upscaling" => (
             "Saves time",
@@ -351,13 +360,18 @@ impl Editor {
                 }
             });
             if reset {
-                self.settings = self.base();
+                self.settings.choose(self.base_preset);
             }
             let usual = self.base().scale;
             let is_changed = self.settings.scale != usual;
-            let reset = property_if(ui, used, "Resolution", is_changed, |ui| self.scale(ui));
+            // DLSS has sizes of its own.
+            let is_free = used && !self.uses_dlss();
+            let reset = property_if(ui, is_free, "Resolution", is_changed, |ui| self.scale(ui));
             if reset {
                 self.settings.scale = usual;
+            }
+            if dlss::IS_BUILT_IN {
+                self.dlss_rows(ui, used);
             }
         });
         if self.is_path_tracing() {
@@ -404,6 +418,122 @@ impl Editor {
                     self.commands.push(Command::ShowSettings(Page::Render));
                 }
             });
+    }
+
+    /// True if DLSS makes the picture larger.
+    pub fn uses_dlss(&self) -> bool {
+        self.can_dlss && self.settings.dlss != dlss::Use::Off && self.settings.has("upscaling")
+    }
+
+    /// How large the picture is drawn, in percent of its final width and height.
+    pub fn drawn_scale(&self) -> u32 {
+        self.dlss_mode()
+            .map_or(self.settings.scale, |place| MODES[place].scale)
+    }
+
+    /// What DLSS draws in now, as its place in `MODES`.
+    fn dlss_mode(&self) -> Option<usize> {
+        let is_auto = self.settings.dlss == dlss::Use::Auto;
+        self.uses_dlss().then(|| match is_auto {
+            true => self.automatic_dlss,
+            false => dlss::mode(self.settings.scale),
+        })
+    }
+
+    /// Only in programs that have it. What this graphics card can't do is grayed out.
+    fn dlss_rows(&mut self, ui: &mut Ui, used: bool) {
+        let is_on = self.uses_dlss();
+        let current = self.dlss_mode();
+        let is_auto = is_on && self.settings.dlss == dlss::Use::Auto;
+        let enabled = used && self.can_dlss;
+        let row = ui.scope(|ui| {
+            property_if(ui, enabled, "DLSS", is_on, |ui| {
+                let mut name = current.map_or("Off", |mode| MODES[mode].name).to_string();
+                if is_auto {
+                    name = format!("Auto ({name})");
+                }
+                Popup::menu(&drop_button(ui, &name)).show(|ui| {
+                    if ui.selectable_label(!is_on, "Off").clicked() {
+                        self.leave_dlss();
+                    }
+                    let about = "The mode that NVIDIA advises for the size of the picture.";
+                    let label = ui.selectable_label(is_auto, "Auto");
+                    if label.on_hover_text(about).clicked() {
+                        self.leave_dlss();
+                        self.settings.switch("upscaling", true);
+                        self.settings.dlss = dlss::Use::Auto;
+                    }
+                    for (place, mode) in MODES.iter().enumerate() {
+                        let label =
+                            ui.selectable_label(!is_auto && current == Some(place), mode.name);
+                        if label.on_hover_text(mode.about).clicked() {
+                            self.settings.switch("upscaling", true);
+                            (self.settings.dlss, self.settings.scale) =
+                                (dlss::Use::Chosen, mode.scale);
+                        }
+                    }
+                });
+            })
+        });
+        if row.inner {
+            self.leave_dlss();
+        }
+        let about = "NVIDIA DLSS draws a smaller picture and makes it large with a neural network, in place of \
+                     the usual Upscaling.";
+        explain_row(&row.response, |ui| {
+            ui.set_max_width(300.0);
+            ui.label(about);
+            if !self.can_dlss {
+                ui.label(soft(dlss::NEEDED));
+            }
+        });
+
+        let frames = self.settings.frames.min(self.most_frames);
+        let enabled = used && self.most_frames > 1;
+        let fitting = self.shown_frames();
+        let row = ui.scope(|ui| {
+            property_if(ui, enabled, "Frame Generation", frames > 1, |ui| {
+                let name = |frames| match frames {
+                    1 => "Off".to_string(),
+                    frames => format!("{frames}x"),
+                };
+                let text = match fitting < frames {
+                    true => format!("{} ({} with VSync)", name(frames), name(fitting)),
+                    false => name(frames),
+                };
+                Popup::menu(&drop_button(ui, &text)).show(|ui| {
+                    for count in 1..=self.most_frames {
+                        if ui.selectable_label(count == frames, name(count)).clicked() {
+                            self.settings.frames = count;
+                        }
+                    }
+                });
+            })
+        });
+        if row.inner {
+            self.settings.frames = 1;
+        }
+        explain_row(&row.response, |ui| {
+            ui.set_max_width(300.0);
+            ui.label("DLSS makes up pictures between those that are drawn, so that motion looks smoother.");
+            ui.label(soft(
+                "4x shows three made-up pictures for each drawn one. What you do is seen a little \
+                 later than without it. Best from about 60 drawn pictures a second. Does nothing in \
+                 Static and Path Traced.",
+            ));
+            ui.label(soft(
+                "With VSync, made-up pictures take turns of the screen that drawn ones could have. So \
+                 that at least 30 a second are drawn, 60 Hz allow 2x, and 120 Hz allow 4x.",
+            ));
+            if self.most_frames < 2 {
+                ui.label(soft(dlss::NEEDED_FOR_FRAMES));
+            }
+        });
+    }
+
+    fn leave_dlss(&mut self) {
+        self.settings.dlss = dlss::Use::Off;
+        self.settings.scale = self.base().scale;
     }
 
     /// True if a technique changes the picture in this mode.
@@ -558,6 +688,23 @@ mod tests {
         assert!(editor.settings.has("gtao"));
         editor.set_mode(Mode::Static);
         assert!(editor.is_working("gtao"));
+    }
+
+    #[test]
+    fn dlss_replaces_the_resolution() {
+        let mut editor = Editor::new(None, None);
+        editor.settings = Settings::parse("high+dlss").unwrap();
+        assert!(!editor.uses_dlss(), "this computer can't");
+        editor.can_dlss = true;
+        assert!(editor.uses_dlss());
+        editor.settings.scale = 80;
+        assert_eq!(editor.drawn_scale(), 67, "the closest mode");
+        editor.settings.dlss = dlss::Use::Auto;
+        editor.automatic_dlss = dlss::mode(50);
+        assert_eq!(editor.drawn_scale(), 50);
+        editor.leave_dlss();
+        assert_eq!(editor.drawn_scale(), editor.settings.scale);
+        assert_eq!(editor.settings, Settings::parse("high").unwrap());
     }
 
     #[test]

@@ -15,6 +15,8 @@
 @group(0) @binding(8) var<storage, read_write> seen: array<u32>;
 // How far away the farthest thing in each part of the picture is, in smaller and smaller sizes.
 @group(0) @binding(9) var pyramid: texture_2d<f32>;
+// See `IS_COPY` in common.wgsl.
+@group(0) @binding(10) var<storage, read> copies: array<vec4f>;
 
 // Without its technique, or enough lamps, nothing looks at what is in a view.
 fn is_drawn(view: u32) -> bool {
@@ -53,9 +55,26 @@ fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
     return lod;
 }
 
-fn add(view: u32, id: u32, mesh: MeshInfo, lod: u32) {
+fn add(view: u32, id: u32, mesh: MeshInfo, chosen: u32) {
     let draws_per_view = arrayLength(&draws) / (VIEWS * 5u);
     let slots_per_view = arrayLength(&visible) / VIEWS;
+    var lod = chosen;
+    if lod < mesh.copied_lods {
+        // Nothing is drawn with this one. It only counts the objects.
+        let slot = atomicAdd(&draws[(view * draws_per_view + mesh.draw + lod) * 5u + 1u], 1u);
+        let first = lod * mesh.part_count;
+        if slot < bitcast<vec4u>(copies[mesh.first_entry + first]).w {
+            visible[view * slots_per_view + mesh.first_slot + lod * mesh.object_count + slot] = id;
+            for (var part = first; part < first + mesh.part_count; part++) {
+                let count = bitcast<vec4u>(copies[mesh.first_entry + part]).z;
+                let draw = (view * draws_per_view + mesh.first_part + part) * 5u;
+                atomicAdd(&draws[draw + 1u], count);
+            }
+            return;
+        }
+        // There are more than an instance can count, so this one has to be simpler.
+        lod = mesh.copied_lods;
+    }
     let draw = (view * draws_per_view + mesh.draw + lod) * 5u;
     let slot = atomicAdd(&draws[draw + 1u], 1u);
     let list = view * slots_per_view + mesh.first_slot + lod * mesh.object_count;

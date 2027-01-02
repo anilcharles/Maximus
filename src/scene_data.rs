@@ -1,6 +1,11 @@
 //! A scene's data on the graphics card.
 
-use std::{cell::RefCell, ops::Range, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -8,10 +13,11 @@ use wgpu::{BufferUsages as Usage, TextureFormat as Format};
 
 use crate::{
     cloth::Breeze,
-    gfx,
+    gfx, instancing,
     mesh::Mesh,
     model::{Image, decompress},
     scene::{Images, Light, Material, Object, Scene},
+    settings::Settings,
     skinning::Skinning,
     streaming::{self, Geometry, Streaming},
     virtual_textures::{self, VirtualTextures, is_compressed},
@@ -86,7 +92,8 @@ struct LightData {
 
 /// Where a mesh is in the shared buffers.
 pub struct MeshRange {
-    /// The full mesh first, then its simpler versions, with how far each is from the full one.
+    /// The full mesh first, then its simpler versions, with how far each is from the full one. See
+    /// `Repeated` for those that are drawn from parts.
     pub lods: Vec<(Range<u32>, f32)>,
     pub vertices: Range<u32>,
     pub cutout: bool,
@@ -100,6 +107,56 @@ pub struct MeshRange {
     pub is_posed: bool,
     /// Counts how often they moved it, to notice that it looks different.
     pub pose: u64,
+    pub repeated: Option<Repeated>,
+}
+
+/// A mesh that is drawn as copies of its parts when it is close. See instancing.rs.
+pub struct Repeated {
+    /// How many of its versions are made of parts. In `MeshRange::lods`, those are the first one that
+    /// is whole instead, for everything that can't draw copies.
+    pub lods: usize,
+    pub parts: Vec<RepeatedPart>,
+}
+
+pub struct RepeatedPart {
+    /// As many as `Repeated::lods`.
+    pub lods: Vec<Range<u32>>,
+    pub first_vertex: u32,
+    pub places: Vec<[Vec4; 3]>,
+}
+
+impl Repeated {
+    /// What to draw, for every part of the first version, then of the next: the indices, the first
+    /// vertex and how many copies.
+    pub fn draws(&self) -> impl Iterator<Item = (Range<u32>, u32, usize)> {
+        (0..self.lods).flat_map(move |lod| {
+            let parts = self.parts.iter();
+            parts.map(move |part| (part.lods[lod].clone(), part.first_vertex, part.places.len()))
+        })
+    }
+}
+
+/// What of the meshes is in the graphics card's memory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Keeping {
+    #[default]
+    Everything,
+    /// Detailed versions only near the camera. See streaming.rs.
+    Near,
+    /// Repeated parts only once. See instancing.rs.
+    Once,
+}
+
+impl Keeping {
+    pub fn of(settings: &Settings) -> Self {
+        if settings.has("streaming") {
+            Self::Near
+        } else if settings.has("hierarchicalinstancing") {
+            Self::Once
+        } else {
+            Self::Everything
+        }
+    }
 }
 
 /// Neighbouring objects with the same mesh, which are drawn together.
@@ -123,6 +180,47 @@ pub enum Edit {
     Replaced,
     /// A mesh or an image was changed, added or removed. All buffers are new ones.
     ReplacedMeshes,
+}
+
+/// The meshes of what is see-through. Glass is always drawn as a whole mesh.
+fn see_through(scene: &Scene) -> impl Iterator<Item = usize> {
+    (scene.objects.iter())
+        .filter(|object| scene.materials[object.material].see_through)
+        .map(|object| object.mesh)
+}
+
+/// The repeated parts of meshes, so that an edit doesn't look for them again.
+#[derive(Default)]
+struct Repeats(Vec<(Arc<Mesh>, Option<Arc<instancing::Repeats>>)>);
+
+impl Repeats {
+    /// They stay while path tracing has whole meshes, as it ends with the same scene.
+    fn forget_others(&mut self, scene: &Scene) {
+        let shown: HashSet<_> = scene.meshes.iter().map(Arc::as_ptr).collect();
+        (self.0).retain(|(mesh, _)| shown.contains(&Arc::as_ptr(mesh)));
+    }
+
+    /// Those of each mesh of the scene. Forgets meshes that aren't in it.
+    fn find(&mut self, scene: &Scene) -> Vec<Option<Arc<instancing::Repeats>>> {
+        let old: HashMap<_, _> = (self.0.drain(..))
+            .map(|(mesh, found)| (Arc::as_ptr(&mesh), (mesh, found)))
+            .collect();
+        let known = |mesh: &Arc<Mesh>| old.get(&Arc::as_ptr(mesh)).map(|(_, found)| found.clone());
+        let new = scene.meshes.iter().filter(|mesh| known(mesh).is_none());
+        let mut new = instancing::Repeats::find_all(new.map(|mesh| &**mesh)).into_iter();
+        let all: Vec<_> = (scene.meshes.iter())
+            .map(|mesh| {
+                known(mesh)
+                    .unwrap_or_else(|| new.next().expect("one for each new mesh").map(Arc::new))
+            })
+            .collect();
+        self.0 = (scene.meshes.iter().cloned()).zip(all.clone()).collect();
+        let mut all = all;
+        for mesh in see_through(scene) {
+            all[mesh] = None;
+        }
+        all
+    }
 }
 
 /// The scene on the graphics card.
@@ -161,8 +259,10 @@ pub struct SceneData {
     pub water_count: u32,
     /// Which meshes are whole, if not all of them have to be.
     streaming: Option<Streaming>,
-    /// Whether the next `edit` should have `streaming`.
-    streams: bool,
+    /// How the next `edit` should keep meshes, and how they are kept now.
+    keeping: [Keeping; 2],
+    /// What was found in each of `sources`, if anything was looked for.
+    repeats: Repeats,
     material_count: usize,
     parameter_count: usize,
     /// What `vertices` and `indices`, and the images, were made from.
@@ -419,7 +519,7 @@ impl SceneData {
             indices,
             meshes,
             streaming,
-        } = Geometry::new(device, queue, scene, false);
+        } = Geometry::new(device, queue, scene, Keeping::Everything, &[]);
         let largest_image = virtual_textures::TILE;
         let [colors, values] = upload_images(device, queue, &scene.images, largest_image);
         let skinning = Skinning::new(device, scene, &vertices, &meshes, None);
@@ -466,7 +566,8 @@ impl SceneData {
             meshes,
             batches,
             streaming,
-            streams: false,
+            keeping: [Keeping::Everything; 2],
+            repeats: Repeats::default(),
             object_count: scene.solid_count() as u32,
             light_count: scene.lights.len() as u32,
             moving: moving(scene),
@@ -582,9 +683,19 @@ impl SceneData {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        let same_meshes = self.has_meshes_of(scene) && self.streams == self.streaming.is_some();
+        let same_meshes = self.has_meshes_of(scene)
+            && self.keeping[0] == self.keeping[1]
+            && see_through(scene).all(|mesh| self.meshes[mesh].repeated.is_none());
         if !same_meshes {
-            let new = Geometry::new(device, queue, scene, self.streams);
+            self.keeping[1] = self.keeping[0];
+            let repeats = match self.keeping[0] {
+                Keeping::Once => self.repeats.find(scene),
+                _ => {
+                    self.repeats.forget_others(scene);
+                    Vec::new()
+                }
+            };
+            let new = Geometry::new(device, queue, scene, self.keeping[0], &repeats);
             self.streaming = new.streaming;
             self.vertices = new.vertices;
             self.uvs = new.uvs;
@@ -685,14 +796,13 @@ impl SceneData {
         queue.write_buffer(&self.stand_ins, 0, bytemuck::cast_slice(&all));
     }
 
-    /// True if only some meshes are whole.
-    pub fn streams(&self) -> bool {
-        self.streaming.is_some()
+    pub fn keeping(&self) -> Keeping {
+        self.keeping[1]
     }
 
-    /// From the next `edit` on, meshes are only whole where the camera can tell.
-    pub fn set_streams(&mut self, streams: bool) {
-        self.streams = streams;
+    /// From the next `edit` on, meshes are kept like this.
+    pub fn set_keeping(&mut self, keeping: Keeping) {
+        self.keeping[0] = keeping;
     }
 
     /// Brings meshes that the camera comes close to, and returns the ones that changed. With `all`,

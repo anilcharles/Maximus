@@ -10,6 +10,7 @@ use egui::{
 use crate::{
     demo_ui::{demo_about, demo_command, demo_hint, demo_state},
     demos::V8,
+    dlss,
     editor::{Command, Editor, Mode, Page, Request},
     editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value, why_not},
     icons, mcp,
@@ -573,8 +574,7 @@ impl Editor {
                         let current = editor.settings.preset();
                         let current = PRESETS.iter().position(|(name, _)| Some(*name) == current);
                         if let Some(clicked) = choices(ui, &names, current) {
-                            let preset = Settings::parse(PRESETS[clicked].0);
-                            editor.settings = preset.expect("presets are known");
+                            editor.settings.choose(PRESETS[clicked].0);
                         }
                         if current.is_none() {
                             ui.add_space(8.0);
@@ -585,7 +585,8 @@ impl Editor {
                         setting_name(ui, "Mode");
                         editor.mode_buttons(ui);
                     });
-                    self.option_if(ui, used, 2, |editor, ui| {
+                    let is_free = used && !self.uses_dlss();
+                    self.option_if(ui, is_free, 2, |editor, ui| {
                         setting_name(ui, "Resolution");
                         ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
                     });
@@ -787,6 +788,13 @@ impl Editor {
                         "The fonts Lato and Poppins are under the SIL Open Font License, Hack and \
                          DejaVu Sans Mono under the Bitstream Vera and MIT Licenses.",
                     ));
+                    if dlss::IS_BUILT_IN {
+                        ui.label(soft(
+                            "This program contains NVIDIA DLSS. NVIDIA, GeForce RTX and NVIDIA DLSS are \
+                             trademarks and/or registered trademarks of NVIDIA Corporation in the \
+                             U.S. and other countries. © NVIDIA Corporation. All rights reserved.",
+                        ));
+                    }
                     ui.add_space(8.0);
                     ui.button("Close").clicked()
                 });
@@ -824,6 +832,7 @@ impl Editor {
             return self.check_file_window();
         }
         self.new_project_dialog(ctx);
+        self.export_dialog(ctx);
         self.closing_dialog(ctx);
         self.shader_window(ctx);
         self.delete_scene_dialog(ctx);
@@ -865,6 +874,7 @@ impl Editor {
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
             || self.new_project.is_some()
+            || self.export_window.is_some()
             || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about
@@ -1005,7 +1015,12 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         2 => (
             "Resolution",
             "The size the picture is rendered at, in percent of the final width and height.",
-            "With Upscaling on, a lower size still gives a sharp picture.",
+            if dlss::IS_BUILT_IN {
+                "With Upscaling on, a lower size still gives a sharp picture. With DLSS on in the \
+                 Render tab, its mode sets the size."
+            } else {
+                "With Upscaling on, a lower size still gives a sharp picture."
+            },
         ),
         _ => {
             let technique = &EXPLAINED[index - 3];

@@ -430,7 +430,7 @@ def third_person():
     scene = Scene("Old Harbor", ["Level", "Buildings", "Containers", "Props", "Items", "Enemies", "Zones", "Light"])
     scene.code("shared/player", "shared/hud", "shared/effects", "third/guard", "shared/drone", "shared/bolt",
                "third/key_card", "shared/door", "shared/medkit", "third/checkpoint", "third/platform", "third/hazard",
-               "third/goal")
+               "third/goal", "third/progress")
     game_materials(scene)
     game_objects(scene)
     scene.reusable("Guard", model="guard", body="moving", mass=80.0, animator=dict(clip="Idle"), scripts=[scene.runs("guard")])
