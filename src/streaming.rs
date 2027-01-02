@@ -11,9 +11,10 @@ use glam::Vec3;
 use wgpu::BufferUsages as Usage;
 
 use crate::{
+    instancing::Repeats,
     mesh::{Mesh, Vertex},
     scene::Scene,
-    scene_data::MeshRange,
+    scene_data::{Keeping, MeshRange, Repeated, RepeatedPart, rows},
 };
 
 /// The most memory for whole meshes, in bytes.
@@ -120,8 +121,16 @@ fn uvs(mesh: &Mesh) -> Vec<[f32; 2]> {
 }
 
 impl Geometry {
-    /// With `streams`, large meshes start as their simplest version.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, streams: bool) -> Self {
+    /// With `Keeping::Near`, large meshes start as their simplest version. With `Keeping::Once`,
+    /// `repeats` has what was found in each mesh.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        keeping: Keeping,
+        repeats: &[Option<Arc<Repeats>>],
+    ) -> Self {
+        let streams = keeping == Keeping::Near;
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut places = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
@@ -143,6 +152,9 @@ impl Geometry {
             let simplest = mesh.lods.last().filter(|_| streams);
             let simplest = simplest.filter(|_| reach.is_none() && bytes(lengths(mesh)) > SMALL);
             let mut lods = Vec::new();
+            let mut repeated = None;
+            let mut end = None;
+            let repeats = repeats.get(number).and_then(Option::as_ref);
             if let Some(simplest) = simplest {
                 let all = uvs(mesh);
                 let mut known = vec![u32::MAX; mesh.vertices.len()];
@@ -166,6 +178,39 @@ impl Geometry {
                     simple_vertices: first_vertex..vertices.len() as u32,
                     places: None,
                 });
+            } else if let Some(repeats) = repeats.filter(|_| reach.is_none()) {
+                vertices.extend_from_slice(&repeats.far.vertices);
+                places.extend(uvs(&repeats.far));
+                let far = repeats.far.lods.iter();
+                let far: Vec<_> = far.map(|lod| (add(&lod.indices), lod.error)).collect();
+                lods.extend(
+                    repeats
+                        .errors
+                        .iter()
+                        .map(|error| (far[0].0.clone(), *error)),
+                );
+                lods.extend(far);
+                numbers.push(None);
+                end = Some(vertices.len() as u32);
+                let parts = repeats.parts.iter().map(|part| {
+                    let first_vertex = vertices.len() as u32;
+                    vertices.extend_from_slice(&part.mesh.vertices);
+                    places.extend(uvs(&part.mesh));
+                    let mut lods = vec![add(&part.mesh.indices)];
+                    let simpler = part.mesh.lods.iter().take(repeats.errors.len() - 1);
+                    lods.extend(simpler.map(|lod| add(&lod.indices)));
+                    let last = lods[lods.len() - 1].clone();
+                    lods.resize(repeats.errors.len(), last);
+                    RepeatedPart {
+                        lods,
+                        first_vertex,
+                        places: part.places.iter().map(|place| rows(*place)).collect(),
+                    }
+                });
+                repeated = Some(Repeated {
+                    parts: parts.collect(),
+                    lods: repeats.errors.len(),
+                });
             } else {
                 vertices.extend_from_slice(&mesh.vertices);
                 places.extend(uvs(mesh));
@@ -174,7 +219,7 @@ impl Geometry {
                 numbers.push(None);
             }
             let (center, radius) = reach.unwrap_or_else(|| mesh.bounds());
-            let own_vertices = first_vertex..vertices.len() as u32;
+            let own_vertices = first_vertex..end.unwrap_or(vertices.len() as u32);
             if reach.is_some() {
                 // Room for where they were in the previous frame.
                 vertices.extend_from_slice(&mesh.vertices);
@@ -189,6 +234,7 @@ impl Geometry {
                 is_whole: simplest.is_none(),
                 is_posed: reach.is_some(),
                 pose: 0,
+                repeated,
             });
         }
 

@@ -15,6 +15,7 @@ use crate::{
     hearing::{Order, Unheard},
     material_editor::Asset,
     physics::{self, Physics, STEP},
+    saves::Shared,
     scripts::{API, Outcome as Build, Start, Value as Setting, module_name},
     sound_tools::shown_orders,
     tools::{LONGEST_FALL, Outcome, find, find_all, needs_editing, shown},
@@ -120,6 +121,8 @@ pub struct Ahead {
     pub time: f32,
     /// The names of the scenes that it went on to.
     went_to: Vec<String>,
+    /// What scripts saved in this time.
+    saves: Shared,
     said: Vec<String>,
 }
 
@@ -171,7 +174,10 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         };
         Ok::<_, String>((physics, game))
     };
-    let stage = editor.stage(Memories::new());
+    // It starts as if nobody played before, and the person's own saved games stay as they are.
+    let saves = Shared::default();
+    let mut stage = editor.stage(Memories::new());
+    stage.saves = saves.clone();
     let (physics, game) = start(&editor.document, &editor.library, editor.camera, stage)?;
     let mut ahead = Ahead {
         physics,
@@ -180,6 +186,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         elsewhere: None,
         time,
         went_to: Vec::new(),
+        saves: saves.clone(),
         said: Vec::new(),
     };
     if (ahead.physics.is_some() || ahead.game.is_some()) && time > LONGEST_FALL {
@@ -236,6 +243,7 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
             .extend(game.take_said().into_iter().map(|(_, text)| text));
         let mut stage = editor.stage(memories);
         stage.place = place;
+        stage.saves = saves.clone();
         ahead.went_to.extend(stage.scenes.get(place).cloned());
         let other = editor.scenes.copy(place, &editor.document);
         let (physics, game) = match other {
@@ -641,6 +649,9 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         if game.restarts() {
             answer["restarted_at"] = shown(&game.time());
         }
+        if game.quits() {
+            answer["quit_at"] = shown(&game.time());
+        }
         if let Some(error) = game.take_error() {
             answer["stopped_with"] = error.into();
         }
@@ -648,6 +659,15 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         ahead.said.extend(said);
     }
     answer["console"] = ahead.said.iter().take(200).cloned().collect();
+    let saves = ahead.saves.get();
+    if !saves.is_empty() {
+        let games = saves.games().into_iter().map(
+            |game| json!({ "name": game.name, "scene": game.scene, "remembers": game.values }),
+        );
+        answer["saved_games"] = games.collect();
+        answer["kept"] = json!(saves.values());
+    }
+    drop(saves);
     if !ahead.went_to.is_empty() {
         answer["went_on_to"] = ahead.went_to.clone().into();
     }

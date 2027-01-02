@@ -4,7 +4,7 @@ use std::{error::Error, fmt::Write};
 
 use wgpu::Features;
 
-use crate::{processor, virtualized_geometry::small};
+use crate::{dlss::Dlss, processor, virtualized_geometry::small};
 
 /// Features the engine or a planned technique uses, and what for. Only the indirect draws are
 /// needed to run.
@@ -75,6 +75,8 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Only in programs built with it, and on graphics cards that can do it.
+    pub dlss: Option<Dlss>,
 }
 
 impl Gpu {
@@ -165,14 +167,14 @@ impl Gpu {
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             };
-            let result = processor::request_device(&adapter, &tracing).await;
+            let result = Self::request_device(&adapter, &tracing).await;
             opened = result
                 .inspect_err(|error| log::warn!("continuing without ray queries: {error}"))
                 .ok();
         }
-        let (device, queue) = match opened {
+        let (device, queue, dlss) = match opened {
             Some(opened) => opened,
-            None => processor::request_device(&adapter, &plain)
+            None => Self::request_device(&adapter, &plain)
                 .await
                 .expect("could not open the graphics device"),
         };
@@ -181,7 +183,19 @@ impl Gpu {
             adapter,
             device,
             queue,
+            dlss,
         }
+    }
+
+    async fn request_device(
+        adapter: &wgpu::Adapter,
+        wanted: &wgpu::DeviceDescriptor<'_>,
+    ) -> Result<(wgpu::Device, wgpu::Queue, Option<Dlss>), Box<dyn Error>> {
+        if let Some((device, queue, dlss)) = Dlss::open(adapter, wanted) {
+            return Ok((device, queue, Some(dlss)));
+        }
+        let (device, queue) = processor::request_device(adapter, wanted).await?;
+        Ok((device, queue, None))
     }
 
     /// Opens the processor as if it were a graphics card, so that it runs the same shaders. This takes
@@ -228,7 +242,7 @@ impl Gpu {
                 wanted.backend_options = newer;
             }
         }
-        wgpu::Instance::new(wanted)
+        Dlss::instance(&wanted).unwrap_or_else(|| wgpu::Instance::new(wanted))
     }
 
     /// Waits for the graphics card, and copies a buffer that can be mapped.

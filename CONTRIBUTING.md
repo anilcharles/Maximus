@@ -29,6 +29,17 @@ On Linux, lavapipe is often in the package `mesa-vulkan-drivers`. `--reference -
 Binaural sound and sounds that come back from walls need [Steam Audio](https://valvesoftware.github.io/steam-audio).
 `./get-steam-audio.sh` puts it into `target/steam-audio`. Without it, sounds come from their side.
 
+NVIDIA DLSS can do the upscaling on a GeForce RTX graphics card, and show made-up frames between those that are drawn.
+Its files are not open source, so they are neither in this repository nor in a release, and a build has it only when asked.
+It needs Linux or Windows, and libclang (`libclang-dev`, or LLVM on Windows). By using it, you agree to
+[NVIDIA's license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt). Never pass on a build that contains it, before
+what [Upscaling](docs/rendering-experiments.md#nvidia-dlss) lists is done.
+
+```sh
+./get-dlss.sh                                # puts DLSS into target/dlss
+cargo run --release --features dlss
+```
+
 Last Light is a small maze game. Its stones and figures are made by a script, and it downloads the
 surfaces, rocks, fire pits, a barrel and a crate from [Poly Haven](https://polyhaven.com). The script needs Pillow. If Python can't check the
 certificate of the download on a Mac, set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
@@ -70,6 +81,9 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/technique_ui.rs`, `src/find_ui.rs` | The Render tab, and the window that finds anything |
 | `src/editor_windows.rs` | The start screen, settings and questions |
 | `src/new_project.rs` | Asking what a new project starts from, for its name and where it is stored |
+| `src/export.rs`, `src/export_ui.rs` | Making a game of its own from a project, which needs no Maximus, and its window |
+| `src/saves.rs` | Games that scripts save, and values that they keep for good |
+| `src/player.rs` | Playing such a game: it is the same program, with a folder `GameFiles` next to it |
 | `src/project_file.rs` | The files of projects, and letting the system open them with Maximus on a double click |
 | `src/templates.rs` | What a new project can start from, and writing its files |
 | `src/file_window.rs` | Asking for a file while the editor goes on drawing |
@@ -214,12 +228,14 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/particles.rs` | Smoke, dust and sparks |
 | `src/water.rs` | Water with waves |
 | `src/glass.rs` | See-through objects, which bend what is behind them |
+| `src/instancing.rs` | Finding the twigs that a tree repeats, to keep them once |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |
 | `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling, with MetalFX or `shaders/upscale.wgsl` |
+| `src/dlss.rs`, `src/dlss/ngx.rs` | NVIDIA DLSS: its modes, upscaling and made-up frames. Only with `--features dlss` |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/last_light.rs` | Playing Last Light: walking, embers, shades and the camera behind the traveller |
@@ -232,7 +248,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
-| `get-denoiser.sh`, `get-cpu-renderer.sh`, `get-steam-audio.sh` | Downloading Open Image Denoise, what the processor needs to follow light, and Steam Audio |
+| `get-denoiser.sh`, `get-cpu-renderer.sh`, `get-steam-audio.sh`, `get-dlss.sh` | Downloading Open Image Denoise, what the processor needs to follow light, Steam Audio, and NVIDIA DLSS |
 | `src/processor.rs` | Opening the processor as if it were a graphics card |
 | `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |
@@ -243,7 +259,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/materials.py` | Building the balls on the website's page about materials |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
-| `docs/every-setting.json` | A scene in which every technique has something to do, to measure them with `--bench --scene docs/every-setting.json` |
+| `docs/every-setting.json` | A scene in which every technique but Hierarchical Instancing has something to do, to measure them with `--bench --scene docs/every-setting.json` |
 | `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/city` | Building the sci-fi city, with its towers, trees and people. How is in `compose.py` |

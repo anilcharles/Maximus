@@ -64,6 +64,15 @@ impl ScriptAsset {
         self.is_kind(Start::Game)
     }
 
+    /// The same file without its code, for a game that is exported. Only what kind of script it has is
+    /// still known.
+    pub fn without_code(&self) -> Self {
+        let kinds = Start::ALL.into_iter().filter(|kind| self.is_kind(*kind));
+        let mut file = self.clone();
+        file.code = kinds.map(|kind| format!("{}!\n", kind.name())).collect();
+        file
+    }
+
     /// What its script is called, for people.
     pub fn title(&self) -> String {
         let words = self.name.split('_').map(crate::editor_ui::capitalized);
@@ -207,6 +216,17 @@ pub struct Built {
 }
 
 impl Built {
+    /// From what the compiler made of these files before.
+    pub fn read(scripts: &[Arc<ScriptAsset>], code: &[u8]) -> Result<Self, String> {
+        let module = game::Module::new(code)?;
+        let described = module.describe(scripts.len())?;
+        Ok(Self {
+            scripts: scripts.to_vec(),
+            module,
+            described,
+        })
+    }
+
     /// Where a file is in `described`, and its number for the module.
     pub fn place(&self, script: u32) -> Option<usize> {
         self.scripts.iter().position(|known| known.id == script)
@@ -344,6 +364,11 @@ impl Builds {
             self.described = known.collect();
         }
         self.last = Some((sources, outcome));
+    }
+
+    /// Runs what was compiled before, without a compiler.
+    pub fn take(&mut self, built: Built) {
+        self.end(built.scripts.clone(), Outcome::Ready(Arc::new(built)));
     }
 
     /// Compiles at once if it has to, for AI tools.
@@ -744,13 +769,8 @@ fn build_in(
         });
     }
     let module = std::fs::read(folder.join(format!("{ALL}.wasm"))).map_err(failed)?;
-    let module = game::Module::new(&module)?;
-    let described = module.describe(scripts.len())?;
-    Ok(Outcome::Ready(Arc::new(Built {
-        scripts: scripts.to_vec(),
-        module,
-        described,
-    })))
+    let built = Built::read(scripts, &module)?;
+    Ok(Outcome::Ready(Arc::new(built)))
 }
 
 /// The errors in what the compiler said.
@@ -850,11 +870,11 @@ pub fn module_name(name: &str) -> String {
 /// What the script of a file is called: `my_player` becomes `MyPlayer`.
 fn type_name(module: &str) -> String {
     #[rustfmt::skip]
-    const KNOWN: [&str; 35] = [
+    const KNOWN: [&str; 36] = [
         "Script", "Vec3", "Object", "Key", "Hit", "Kind", "Setting", "Settings", "Value", "String",
         "Vec", "Option", "Box", "Enemy", "Game", "Body", "Timer", "Character", "Walk", "Pickup",
         "Item", "Projectile", "Flight", "Flying", "Door", "Leaf", "Swinging", "Trigger", "Zone",
-        "Looking", "Spawner", "Supply", "Sound", "SoundGroup", "SoundValue",
+        "Looking", "Spawner", "Supply", "Sound", "SoundGroup", "SoundValue", "SavedGame",
     ];
     let words = module.split('_').map(crate::editor_ui::capitalized);
     let name: String = words.collect();
@@ -1092,7 +1112,7 @@ pickup! {{
 impl Pickup for {name} {{
     /// How this kind is. Each object can be different in the Inspector.
     fn item() -> Item {{
-        Item::new().counts(\"coins\")
+        Item::new().counts(\"coins\").stays_taken(true)
     }}
 
     /// When the player takes it, just before it is gone.

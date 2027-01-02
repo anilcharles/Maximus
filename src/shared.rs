@@ -1,4 +1,4 @@
-//! What all scenes of a project have together: code files, sounds, attenuations, the Mixer, reusable objects with the
+//! What all scenes of a project have together: code files, sounds, attenuations, the Mixer, how the game is exported, reusable objects with the
 //! models they are made of, and the materials and images that those need or that were chosen for it.
 //!
 //! Every scene has its own copy of these lists, so that undo and everything else can go on working with
@@ -93,6 +93,7 @@ impl Document {
         self.sounds.clone_from(&from.sounds);
         self.attenuations.clone_from(&from.attenuations);
         self.mixer.clone_from(&from.mixer);
+        self.export.clone_from(&from.export);
         let is_known = |id: u32| from.scripts.iter().any(|script| script.id == id);
         self.rules_off.retain(|id| is_known(*id));
         self.take_images(from, &theirs, &mine);
@@ -120,7 +121,8 @@ impl Document {
             && is_same(&self.reusables, &other.reusables)
             && is_same(&self.sounds, &other.sounds)
             && is_same(&self.attenuations, &other.attenuations)
-            && self.mixer == other.mixer;
+            && self.mixer == other.mixer
+            && self.export == other.export;
         same_lists
             && (shared.materials.iter()).all(|id| self.material(*id) == other.material(*id))
             && (shared.images.iter()).all(|id| self.image(*id) == other.image(*id))
@@ -354,6 +356,7 @@ impl Document {
             other.sounds.clone_from(&self.sounds);
             other.attenuations.clone_from(&self.attenuations);
             other.mixer.clone_from(&self.mixer);
+            other.export.clone_from(&self.export);
         }
     }
 
@@ -366,6 +369,7 @@ impl Document {
             other.sounds.clear();
             other.attenuations.clear();
             other.mixer = Default::default();
+            other.export = Default::default();
         }
         let reusables = self.reusables.clone();
         self.shorten(&reusables);

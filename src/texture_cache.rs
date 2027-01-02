@@ -27,19 +27,27 @@ pub struct TextureCache {
 impl TextureCache {
     /// In the place for files that can be made again, if this computer has one.
     pub fn of_this_computer() -> Option<Self> {
+        Self::of_program(Path::new(match cfg!(target_os = "linux") {
+            true => "maximus",
+            false => "Maximus",
+        }))
+    }
+
+    /// The same for another program, such as an exported game.
+    pub fn of_program(name: &Path) -> Option<Self> {
         let folder = |name| {
             let value = std::env::var_os(name).filter(|value| !value.is_empty());
             value.map(PathBuf::from)
         };
         let base = if cfg!(target_os = "macos") {
-            folder("HOME")?.join("Library/Caches/Maximus")
+            folder("HOME")?.join("Library/Caches").join(name)
         } else if cfg!(windows) {
-            folder("LOCALAPPDATA")?.join("Maximus/cache")
+            folder("LOCALAPPDATA")?.join(name).join("cache")
         } else {
             let cache = folder("XDG_CACHE_HOME");
             cache
                 .or_else(|| Some(folder("HOME")?.join(".cache")))?
-                .join("maximus")
+                .join(name)
         };
         Some(Self::new(base.join("textures")))
     }

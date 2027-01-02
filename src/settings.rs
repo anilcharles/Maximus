@@ -1,5 +1,7 @@
 //! Which rendering techniques are on. They can be changed while the engine runs.
 
+use crate::dlss;
+
 /// Every technique that can be switched, with the name used on the command line.
 /// A technique's bit in `Settings` is its place in this list.
 pub const TECHNIQUES: &[(&str, &str)] = &[
@@ -61,6 +63,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
     (
         "streaming",
         "only keep detailed meshes in graphics memory near the camera",
+    ),
+    (
+        "hierarchicalinstancing",
+        "keep a branch that a tree repeats only once in graphics memory",
     ),
     (
         "virtualshadows",
@@ -133,6 +139,9 @@ const OLD_PRESETS: &[(&str, &str)] = &[
 /// The sizes a picture can be drawn at, in percent of its final width and height.
 pub const SCALES: std::ops::RangeInclusive<u32> = 33..=100;
 
+/// How many pictures are shown for each one that is drawn. See dlss.rs.
+pub const FRAMES: std::ops::RangeInclusive<u32> = 1..=6;
+
 /// The preset the engine uses when nothing else is asked for.
 const DEFAULT: &str = "high";
 
@@ -141,12 +150,19 @@ pub struct Settings {
     techniques: u32,
     /// How large the picture is drawn, in percent of its final width and height.
     pub scale: u32,
+    /// Lets NVIDIA's DLSS do the upscaling, where it can. No technique, because it changes how
+    /// one is done, and belongs to no preset.
+    pub dlss: dlss::Use,
+    /// How many pictures are shown for each one that is drawn. DLSS makes up the others.
+    pub frames: u32,
 }
 
 impl Settings {
     pub const NONE: Self = Self {
         techniques: 0,
         scale: 100,
+        dlss: dlss::Use::Off,
+        frames: 1,
     };
 
     pub fn bit(name: &str) -> Option<u32> {
@@ -155,7 +171,9 @@ impl Settings {
     }
 
     /// Reads a list such as `high+gtao-sky`. The first name may be a preset, `default` or `none`,
-    /// and `scale67` draws at 67% of the final size.
+    /// and `scale67` draws at 67% of the final size. `dlss` upscales with
+    /// DLSS, in the mode that is closest to that size, and `dlssauto` in the one that fits the picture.
+    /// `frames4` shows four pictures for each one that is drawn.
     pub fn parse(text: &str) -> Result<Self, String> {
         let preset = |name| PRESETS.iter().find(|(known, _)| *known == name);
         let mut settings = Self::NONE;
@@ -167,8 +185,24 @@ impl Settings {
             let scale = name
                 .strip_prefix("scale")
                 .and_then(|text| text.parse().ok());
+            let frames = name
+                .strip_prefix("frames")
+                .and_then(|text| text.parse().ok())
+                .filter(|frames| FRAMES.contains(frames));
             let bits = match name {
                 "none" => 0,
+                "dlss" | "dlssauto" => {
+                    settings.dlss = match name {
+                        _ if !add => dlss::Use::Off,
+                        "dlss" => dlss::Use::Chosen,
+                        _ => dlss::Use::Auto,
+                    };
+                    0
+                }
+                _ if frames.is_some() => {
+                    settings.frames = frames.filter(|_| add).unwrap_or(1);
+                    0
+                }
                 "default" => {
                     settings.scale = Self::default().scale;
                     Self::default().techniques
@@ -189,7 +223,7 @@ impl Settings {
                     };
                     format!(
                         "unknown preset or technique: {name:?} (presets: {}, default, none; \
-                         techniques: {}, scale33 to scale100)",
+                         techniques: {}, scale33 to scale100, dlss, dlssauto, frames2 to frames6)",
                         names(PRESETS),
                         names(TECHNIQUES)
                     )
@@ -244,14 +278,28 @@ impl Settings {
             .map(|name| Self::bit(name).expect("a known name"));
         Self {
             techniques: self.techniques & lights.iter().sum::<u32>(),
-            scale: 100,
+            ..Self::NONE
         }
     }
 
-    /// The name of the preset that these settings are, if any.
+    /// The name of the preset that these settings are, if any. DLSS goes with all of them.
     pub fn preset(self) -> Option<&'static str> {
+        let plain = Self {
+            dlss: dlss::Use::Off,
+            frames: 1,
+            ..self
+        };
         let mut names = PRESETS.iter().map(|(name, _)| *name);
-        names.find(|name| Self::parse(name) == Ok(self))
+        names.find(|name| Self::parse(name) == Ok(plain))
+    }
+
+    /// Changes to a preset, but keeps what is no part of one.
+    pub fn choose(&mut self, preset: &str) {
+        *self = Self {
+            dlss: self.dlss,
+            frames: self.frames,
+            ..Self::parse(preset).expect("presets name known techniques")
+        };
     }
 
     /// The preset with the fewest differences.
@@ -271,7 +319,7 @@ impl Settings {
         let current = self.preset();
         let place = PRESETS.iter().position(|(name, _)| Some(*name) == current);
         let (next, _) = PRESETS[place.map_or(0, |index| (index + 1) % PRESETS.len())];
-        *self = Self::parse(next).expect("presets name known techniques");
+        self.choose(next);
         next
     }
 
@@ -284,7 +332,7 @@ impl Settings {
         TECHNIQUES
             .iter()
             .enumerate()
-            .map(|(i, (name, _))| format!("const USE_{} = {}u;\n", name.to_uppercase(), 1 << i))
+            .map(|(i, (name, _))| format!("const USE_{} = {}u;\n", name.to_uppercase(), 1u32 << i))
             .collect()
     }
 }
@@ -294,13 +342,23 @@ impl Settings {
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         if let Some(name) = self.preset() {
-            return write!(f, "{name}");
+            write!(f, "{name}")?;
+        } else {
+            write!(f, "none")?;
+            for (name, _) in TECHNIQUES {
+                write!(f, "{}{name}", if self.has(name) { '+' } else { '-' })?;
+            }
+            write!(f, "+scale{}", self.scale)?;
         }
-        write!(f, "none")?;
-        for (name, _) in TECHNIQUES {
-            write!(f, "{}{name}", if self.has(name) { '+' } else { '-' })?;
+        match self.dlss {
+            dlss::Use::Off => {}
+            dlss::Use::Chosen => write!(f, "+dlss")?,
+            dlss::Use::Auto => write!(f, "+dlssauto")?,
         }
-        write!(f, "+scale{}", self.scale)
+        match self.frames {
+            1 => Ok(()),
+            frames => write!(f, "+frames{frames}"),
+        }
     }
 }
 
@@ -356,6 +414,27 @@ mod tests {
         settings.toggle(0);
         assert_eq!(settings.next_preset(), "low");
         assert!(!Settings::parse("ultra-gtao").unwrap().has("gtao"));
+    }
+
+    #[test]
+    fn dlss_goes_with_every_preset() {
+        let mut settings = Settings::parse("high+dlss+frames4").unwrap();
+        assert_eq!((settings.dlss, settings.frames), (dlss::Use::Chosen, 4));
+        assert_eq!(settings.preset(), Some("high"));
+        for text in [
+            "high+dlss+frames4",
+            "low-sun+dlss+scale50",
+            "ultra+dlssauto+frames2",
+        ] {
+            let settings = Settings::parse(text).unwrap();
+            assert_eq!(Settings::remembered(&settings.to_string()), Some(settings));
+        }
+        settings.next_preset();
+        assert_eq!(settings.to_string(), "ultra+dlss+frames4");
+        assert_eq!(settings, Settings::parse("ultra+frames4+dlss").unwrap());
+        assert_eq!(Settings::parse("low+dlss-dlss"), Settings::parse("low"));
+        assert_eq!(settings.path_traced().frames, 1);
+        assert!(Settings::parse("high+frames7").is_err());
     }
 
     #[test]
