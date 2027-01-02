@@ -70,6 +70,10 @@ Do these by hand:
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
    In Path Traced, the samples should be at the top left instead of the frame rate, with and without View > Frame Rate.
    In Realtime, the time after GPU should change with the preset. The time after CPU should stay about the same then, far below GPU in a simple scene with a high preset, and grow while many characters move. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
+   On a screen with HDR (a MacBook Pro, or Windows with HDR on), turn on Render > HDR in a scene with lamps: they should get brighter than
+   the white of the interface, whose colors stay as they are, also while the brightness of the screen changes, after the window moves to
+   another screen and after a restart. On Path Traced it should be the same. A screenshot should look as without HDR. On other screens the
+   menu says "Not on this screen".
 5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose its folder with Choose.
    Make one from each template: it should look like its picture, have its files in a folder beside it, and play. Shoot a barrel, load the
    pistol and go through the store's door in First Person Game, ride the platform and get the key card in Third Person Game, and walk
