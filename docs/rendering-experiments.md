@@ -206,7 +206,7 @@ is under "Presets".
 Where there is no MetalFX, a shader of our own does the same, in the spirit of Unreal Engine's temporal
 upscaling (Karis, "High Quality Temporal Supersampling", 2014).
 Each frame is drawn a fraction of a pixel to the side and added to the earlier ones, which move along with
-what they show. It takes 0.14 ms on an RTX 5070 Ti at 2560×1440. A test compares it with a picture of 16 times as many pixels. These are its
+what they show. They start anew when the camera jumps: by more than 10 m and four times as far as in the frame before, or by more than 45°. It takes 0.14 ms on an RTX 5070 Ti at 2560×1440. A test compares it with a picture of 16 times as many pixels. These are its
 differences at 480×270 on that card, from 0 to 255, without upscaling and with it:
 
 | Drawn at | `outdoor`, still | `outdoor`, moving | `night`, still | `night`, moving |
@@ -225,8 +225,14 @@ Ghosting, flicker and light leaking have not been measured yet.
 `cargo run --release --features dlss` after `./get-dlss.sh`, on a GeForce RTX graphics card with Vulkan. The Render tab then has a menu
 with the modes of DLSS. While one is on, it sets the resolution. `--with high+dlss+scale67` does the same. Auto, or `dlssauto`, takes
 the mode that NVIDIA advises for the size of the picture: Quality up to 2560×1440, Performance up to 4K, and Ultra Performance above.
+Another menu has frame generation: `--with high+dlss+scale67+frames4`.
 
 - **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
+- **Frame Generation** shows one to five made-up frames for each that is drawn, as many as the graphics card can. They look
+  smoother, but a game answers no faster: the frame that was drawn is held back until the made-up ones were shown.
+  With VSync, each made-up frame takes a turn of the screen. So that at least 30 a second are drawn, a 60 Hz screen gets 2x at
+  most, and one with 120 Hz 4x. That needs a system that tells how fast the screen is. While nothing moves, none are made. NVIDIA's guide gives
+  a few hundred megabytes of graphics memory for it.
 
 Measured on an RTX 5070 Ti with Linux, Vulkan and driver 595.99.02, with the High preset and without a window, on 2027-01-02. Frames a second, with the
 milliseconds of the graphics card in brackets. The runs at 4K were quick ones.
@@ -257,18 +263,37 @@ Since these measurements, the images of materials are read as finely as for the 
 blurry. That was not measured with DLSS. With our own shader at 50%, it brought a floor and a cube with detailed images from 25.3 to 13.9 away from
 the truth, where nothing moved. Our own shader and MetalFX don't do it yet, because it was not checked for flicker.
 
+Frame Generation on the same kind of card and driver, on top of Quality (67%) and the High preset, on 2027-01-02. Frames a second, drawn and shown.
+The runs at 4K were quick ones:
+
+| Frame Generation | Forest, 1440p | Forest with Voxel Trees, 1440p | `outdoor`, 1440p | Forest, 4K | Forest with Voxel Trees, 4K | `outdoor`, 4K |
+|---|---|---|---|---|---|---|
+| Off | 83 | 123 | 328 | 62 | 84 | 222 |
+| 2x | 72, **145** | 101, **203** | 209, **419** | 55, **109** | 71, **143** | 150, **300** |
+| 3x | 68, **205** | | 179, **537** | 51, **154** | | 127, **381** |
+| 4x | 65, **260** | 87, **349** | 156, **625** | 48, **193** | 61, **243** | 110, **440** |
+| 5x | 62, **308** | | 139, **694** | 46, **228** | | 97, **485** |
+| 6x | 59, **353** | 77, **459** | 125, **749** | 43, **259** | 53, **318** | 87, **521** |
+
+A test compares made-up frames with what really is there at that moment, with 50 ms between two drawn ones at 1280×720. From 0 to 255, they were 5.0 to 5.6
+away from the truth in `outdoor`, where the closer drawn frame was 14.0 to 21.3 away, and 0.5 to 0.6 in `indoor`, where it was 0.6 to 1.5 away.
+
+Verdict: worth it where a game already draws about 60 frames a second, and the screen can show more. Making frames up takes time as well, so fewer are drawn.
+These numbers are what the card can make without a window. How evenly a real screen shows them, how much later a key is seen, and Windows were not tested.
+
 Not built:
 
 - **Ray Reconstruction**, which cleans up rays. It wants the noisy light of each ray, which no pass here gives out as it asks.
-- **Frame Generation**, which shows made-up frames between those that are drawn, and **Reflex**, which NVIDIA requires with it.
-  Written for Linux and never run, on the branch `feature/nvidia-frame-generation`.
+- Even spacing when the processor is what limits the frames. The thread that runs the game also shows the frames, so it can only spread the
+  made-up ones over time in which it has nothing else to do. Without any, they come in a burst, and the higher number looks no smoother.
+- **Reflex**, which shortens the wait between a key and the picture. NVIDIA requires it in what is released with Frame Generation.
 
 Before anyone gets a build with DLSS in it, NVIDIA's license and guides ask for this:
 
 - Written approval by NVIDIA of its marks, and of naming it on a website.
 - The logo on the start screen or in the credits, and the notice that is in the About window already.
 - NVIDIA's list for a release names an application id from them. Until then, `src/dlss/ngx.rs` has an id of our own, which they allow.
-- A notice to NVIDIA before something is sold.
+- Reflex, as above, and a notice to NVIDIA before something is sold.
 - A license for those who get it that protects NVIDIA's files, which MIT alone does not do.
 
 ### Presets
@@ -1184,7 +1209,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - While times are measured, each frame waits for the one before it, so GPU times don't overlap. A very light scene may
   therefore run the graphics card below full speed, which makes its times look longer.
 - Frames a second come from a run of their own, in which the next frame is prepared while the graphics card still
-  draws, as in the window.
+  draws, as in the window. With DLSS Frame Generation, "shown" counts made-up ones too, and GPU time leaves them out.
 - GPU time is from the start of the first pass to the end of the last. Checked against a clock on
   the processor: the whole frame always took slightly longer than its GPU time, as it should.
 - Passes can overlap on this chip, so the times of single passes don't add up. The cost of a

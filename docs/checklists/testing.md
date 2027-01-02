@@ -27,8 +27,8 @@ failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_ar
 `exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
 Three more check upscaling: that it comes closer to a picture with 16 times as many pixels, that it keeps a
-detailed sky sharp, and that finer images of materials make it sharper, as DLSS gets them. On a GeForce RTX graphics card, they check NVIDIA DLSS too:
-`./get-dlss.sh`, then `cargo test --features dlss -- --ignored upscaling`.
+detailed sky sharp, and that finer images of materials make it sharper, as DLSS gets them. On a GeForce RTX graphics card, they check NVIDIA DLSS too, and one more that
+made-up frames lie between those that were drawn: `./get-dlss.sh`, then `cargo test --features dlss -- --ignored upscaling made_up_pictures`.
 One checks that upright lines stay upright in a camera that looks up, and one that a 360° picture shows every side.
 
 Do these by hand:
@@ -42,6 +42,9 @@ Do these by hand:
    button above the viewport, also while W is held, press F5 and Shift F5, resize the window and maximize it, also in a
    scene that is slow to draw (there the picture is stretched while the size changes, and sharp soon after; elsewhere it follows at once),
    minimize it and bring it back.
+   In a program with DLSS on an RTX 40 or 50, also choose 2x to 6x for Frame Generation while the frame rate is shown: it should say how many
+   are drawn, and with VSync on a 60 Hz screen the menu should say that it is 2x.
+   Select an object far away in the Outliner and press F: nothing of the old view should be left behind.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many

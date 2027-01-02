@@ -3511,7 +3511,7 @@ pub mod tests {
         let context = egui::Context::default();
         apply_style(&context);
         for _ in 0..60 {
-            editor.frame_rate.count(1.0 / 50.0, Some(0.003));
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         let seen = |editor: &mut Editor| {
             let texts = draw(editor, &context, Vec::new());
@@ -3526,12 +3526,18 @@ pub mod tests {
         editor.frame_rate.worked(0.004);
         editor.frame_rate.worked(0.006);
         for _ in 0..30 {
-            editor.frame_rate.count(1.0 / 50.0, Some(0.003));
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         let text = editor.frame_rate.text().unwrap();
         assert_eq!(text, "50 fps  CPU 3.0 ms  GPU 5.0 ms");
+        // Three of four are made up.
+        for _ in 0..40 {
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 4);
+        }
+        let text = editor.frame_rate.text().unwrap();
+        assert!(text.starts_with("200 fps  50 drawn  CPU 3.0 ms"), "{text}");
         // A pause says nothing about the speed.
-        editor.frame_rate.count(30.0, Some(0.003));
+        editor.frame_rate.count(30.0, Some(0.003), 1);
         assert_eq!(editor.frame_rate.text(), None);
         // The mouse moves over a static picture.
         for _ in 0..90 {
@@ -3547,7 +3553,7 @@ pub mod tests {
         let context = egui::Context::default();
         apply_style(&context);
         for _ in 0..60 {
-            editor.frame_rate.count(1.0 / 50.0, Some(0.003));
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         editor.can_path_trace = true;
         let mut seen = |path_tracing, show_frame_rate, full_window| {

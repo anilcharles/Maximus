@@ -29,7 +29,7 @@ On Linux, lavapipe is often in the package `mesa-vulkan-drivers`. `--reference -
 Binaural sound and sounds that come back from walls need [Steam Audio](https://valvesoftware.github.io/steam-audio).
 `./get-steam-audio.sh` puts it into `target/steam-audio`. Without it, sounds come from their side.
 
-NVIDIA DLSS can do the upscaling on a GeForce RTX graphics card.
+NVIDIA DLSS can do the upscaling on a GeForce RTX graphics card, and show made-up frames between those that are drawn.
 Its files are not open source, so they are neither in this repository nor in a release, and a build has it only when asked.
 It needs Linux or Windows, and libclang (`libclang-dev`, or LLVM on Windows). By using it, you agree to
 [NVIDIA's license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt). Never pass on a build that contains it, before
@@ -236,7 +236,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling, with MetalFX or `shaders/upscale.wgsl` |
-| `src/dlss.rs`, `src/dlss/ngx.rs` | NVIDIA DLSS: its modes, and upscaling with it. Only with `--features dlss` |
+| `src/dlss.rs`, `src/dlss/ngx.rs` | NVIDIA DLSS: its modes, upscaling and made-up frames. Only with `--features dlss` |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/last_light.rs` | Playing Last Light: walking, embers, shades and the camera behind the traveller |

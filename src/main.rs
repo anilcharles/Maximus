@@ -496,10 +496,12 @@ impl App {
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
         // The nodes of a material or code can be in the viewport's place.
         let size = (!self.editor.is_tab_open()).then_some(size);
+        let mut settings = self.editor.settings;
+        settings.frames = self.editor.shown_frames();
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
-            settings: self.editor.settings,
+            settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
         let path_trace = self.editor.is_path_tracing() && self.editor.is_scene_seen();
@@ -535,6 +537,19 @@ impl App {
         self.editor.idle.clone_from(&target.renderer.idle);
         // It is gone after it failed.
         self.editor.can_dlss = target.renderer.has_dlss();
+        let most_frames = target.renderer.most_frames();
+        if most_frames < self.editor.most_frames {
+            let text = match self.editor.can_dlss {
+                true => "Frame Generation stopped working.",
+                false => "DLSS stopped working. Maximus does the upscaling now.",
+            };
+            self.editor.say(Level::Warning, text);
+        }
+        self.editor.most_frames = most_frames;
+        // It takes a while to ask.
+        if most_frames > 1 && self.editor.settings.frames > 1 {
+            self.editor.refresh_rate = target.refresh_rate();
+        }
         self.editor.automatic_dlss = dlss::automatic(target.renderer.output_size());
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
@@ -552,7 +567,9 @@ impl App {
         if shown && target.is_resting {
             self.editor.frame_rate.rest(passed);
         } else if shown {
-            self.editor.frame_rate.count(passed, computed);
+            self.editor
+                .frame_rate
+                .count(passed, computed, target.shown_frames);
             if path_trace.is_some() {
                 self.editor.frame_rate.forget_work();
             } else if let Some(work) = target.work_time() {
@@ -845,6 +862,7 @@ impl ApplicationHandler for App {
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
         self.editor.can_dlss = target.renderer.has_dlss();
+        self.editor.most_frames = target.renderer.most_frames();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.devices = target.devices();
         self.editor.can_path_trace = !self.editor.devices.is_empty();
@@ -1230,6 +1248,10 @@ impl Arguments {
                     println!(
                         "  {:<20} the same, in the mode that fits the picture",
                         "dlssauto"
+                    );
+                    println!(
+                        "  {:<20} show 4 pictures for each that is drawn, or 2 to 6, with DLSS",
+                        "frames4"
                     );
                 }
             }

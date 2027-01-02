@@ -60,6 +60,7 @@ struct Frame {
     previous_jitter: vec4f,
     // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
     // y: how much of the sky is covered by clouds, z: how high they start
+    // w: how much longer a picture is seen that is drawn than one that is shown, as some are made up
     air: vec4f,
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
     // previous frame. w: how large a pixel is for reading the images of materials, in pixels
