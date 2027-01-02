@@ -79,5 +79,5 @@ this with `--bench`, name a saved one: `--scene target/forest/forest.json`.
 
 Images with more than 2048 pixels cost more than before, **also with virtual texturing off**: about 21
 MiB of main memory each instead of 5, and about four times as long to compress. Images are only
-compressed the first time. Those files take 2 GiB at most, enough for about 95 images of 4096
+compressed the first time. Those files take 8 GiB at most, enough for about 380 images of 4096
 pixels.

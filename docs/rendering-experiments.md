@@ -58,7 +58,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 | Ray queries | Reported on macOS 15 or newer, but **the chip has no ray tracing hardware**, so they run in software | The flag must never be read as "has hardware ray tracing" |
 | Bindless textures, subgroups, 16-bit floats, 32-bit texture atomics | Yes | GPU-driven rendering and compute passes are possible |
 | Indirect draws with a first instance | Yes | The GPU can choose which objects are drawn |
-| Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU |
+| Multi-draw with a GPU count | No | GPU-driven rendering needs one indirect draw per mesh, recorded by the CPU. For meshes with up to 8 objects, the CPU leaves out those that no view can need |
 | Block compression (BC7) | Expected, because [Apple](https://developer.apple.com/metal/capabilities/) lists it for every Mac with its own chips, but not confirmed with `--gpu-info` yet | Textures take a quarter of the memory |
 | Mesh shaders | Reported | Of little use for virtualized geometry: no indirect draws of them before M3. It uses ordinary draws, see [virtualized geometry](virtualized-geometry.md) |
 | Timers at pass boundaries | Yes | Every pass can be timed |
@@ -1353,7 +1353,7 @@ graphics memory are as before.
 
 Compressing takes about 0.2 s for each texture of 2048×2048 with 4 cores, and about four times as long
 for the largest, 4096×4096. The result is kept in a file, so that only
-happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
+happens the first time: after that, the five models take 0.6 s. The files take 8 GiB at most, and the
 ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
 
 ### Rejected or not tested
@@ -1422,12 +1422,14 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   real one, and so is fog.
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
   streaming and displacement by a material leave them out.
-  On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
+  On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080,
+  measured when each frame still waited for their shapes.
   So in the window and while `--bench` measures, those more than 6 m from the camera take turns: in each frame, at most about 200,000 of
   their triangles are prepared for rays, fewer if they have many meshes, and the nearer ones have a turn more often. In a crowd of 74 with 23,000
   triangles each, one 25 m away waits about 20 frames. Until then, bounced light and the shadows of `manylights` show it in its last
   pose, in the right place. Other shadows, path tracing and saved pictures are exact. How much faster that is on a Mac was not
-  measured yet.
+  measured yet. There, a frame doesn't wait for the new shapes either: rays hit the last one for a few more frames, also of
+  characters nearby, and each character takes its ray data in graphics memory twice.
 - Each character that moves by itself needs its own copy of its meshes. When those don't all fit, as with about 75 detailed
   ones on a graphics card with small buffers, the others share up to 16 copies for each look, animation and speed, each at
   another place in the animation (`src/crowds.rs`). Their cloaks and hair then don't swing, and a script can't change what they play.

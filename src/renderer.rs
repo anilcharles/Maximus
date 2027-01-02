@@ -1393,7 +1393,24 @@ impl Renderer {
                 }
             }
         }
-        self.shared.visibility.update(&self.queue, views);
+        let (has_maps, lamp_sides) = (uniform.lens.z > 0.0, self.lamp_sides);
+        let given = visibility::Foresight {
+            scene: &self.scene,
+            data: &self.shared.data,
+            time: frame.time,
+            camera: frame.camera.position,
+            culls: settings.has("culling"),
+            simplifies: settings.has("lod"),
+            is_drawn: &|view| match view {
+                visibility::CAMERA | visibility::LATE => true,
+                view if view < visibility::FIRST_LAMP_VIEW => has_maps && settings.has("shadows"),
+                view => {
+                    let side = view - visibility::FIRST_LAMP_VIEW;
+                    settings.has("lampshadows") && lamp_sides >> side & 1 == 1
+                }
+            },
+        };
+        self.shared.visibility.update(&self.queue, views, &given);
         self.detail = half_pixel;
         self.moved = Some(Moved {
             camera: frame.camera,
@@ -4594,6 +4611,135 @@ mod tests {
         assert_eq!(wrong, Vec::<&str>::new());
     }
 
+    /// However many images a material has. On a Mac, the red of such a ground was lost with tiles.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn grounds_of_many_images_keep_their_red() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(640, 360);
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        // Two reddish colors, two images of bumps and two of plain numbers, all larger than a tile.
+        let images = [
+            [200, 120, 60],
+            [128, 128, 255],
+            [230, 170, 140],
+            [128, 128, 255],
+            [180, 180, 180],
+            [90, 90, 90],
+        ];
+        let mut document = Document::default();
+        for (index, color) in images.into_iter().enumerate() {
+            let name = format!("maximus-ground-{}-{index}.png", std::process::id());
+            let file = std::env::temp_dir().join(name);
+            let image = image::RgbImage::from_fn(1024, 1024, |x, y| {
+                let fine = ((x / 8 + y / 8) % 2) as u8 * 20;
+                image::Rgb(color.map(|part: u8| part.saturating_sub(fine)))
+            });
+            image.save(&file).unwrap();
+            library.load_image(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            document.images.push(Arc::new(ImageAsset {
+                id: index as u32 + 1,
+                name: format!("{index}"),
+                file,
+                folder: None,
+            }));
+        }
+        let world = |graph: &mut Graph, image: usize, read_as: &str| {
+            let node = graph.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
+            let image = Value::Number(image as f32);
+            graph.set(node, "image", image).unwrap();
+            graph
+                .set(node, "read_as", Value::Text(read_as.into()))
+                .unwrap();
+            node
+        };
+        let mut two = Graph::default();
+        let color = world(&mut two, 1, "Color");
+        let bumps = world(&mut two, 2, "Normal");
+        two.connect(color, "rgb", 1, "base_color").unwrap();
+        two.connect(bumps, "rgb", 1, "normal").unwrap();
+        // Cobblestone with snow in between, and then more of both on top.
+        let mixed = |layers: usize| {
+            let mut graph = Graph::default();
+            let [rough, mask] = [5, 6].map(|image| world(&mut graph, image, "Linear"));
+            graph.connect(rough, "g", 1, "roughness").unwrap();
+            for (first, read_as, input) in [(1, "Color", "base_color"), (2, "Normal", "normal")] {
+                let mut below = (world(&mut graph, first, read_as), "rgb");
+                for layer in 1..layers {
+                    let above = world(&mut graph, first + layer % 2 * 2, read_as);
+                    let mix = graph.add(Kind::Lerp, [0.0; 2]).unwrap();
+                    graph.connect(below.0, below.1, mix, "a").unwrap();
+                    graph.connect(above, "rgb", mix, "b").unwrap();
+                    graph.connect(mask, "r", mix, "alpha").unwrap();
+                    below = (mix, "out");
+                }
+                graph.connect(below.0, below.1, 1, input).unwrap();
+            }
+            graph
+        };
+        let [six, twelve] = [2, 5].map(mixed);
+
+        let camera = Camera::new(Vec3::new(1.5, 1.2, 3.0), Vec3::new(0.0, 0.3, 0.0));
+        let mut wrong = Vec::new();
+        // All materials of a scene are in one shader.
+        for (name, graphs) in [
+            ("two", vec![&two]),
+            ("six", vec![&six]),
+            ("twelve", vec![&twelve]),
+            ("all", vec![&two, &six, &twelve]),
+        ] {
+            let images = document.images.clone();
+            let mut document = with_graph(graphs[0].clone());
+            document.images = images;
+            document.objects[0].material = Some(1);
+            for (id, graph) in (2..).zip(&graphs[1..]) {
+                let source = Source::Nodes {
+                    graph: (*graph).clone(),
+                    draft: None,
+                };
+                let material = (*document.materials[0]).clone();
+                let material = MaterialAsset {
+                    id,
+                    source,
+                    ..material
+                };
+                document.materials.push(Arc::new(material));
+                document.objects[1].material = Some(id);
+            }
+            let mut renderer = fresh(&gpu, &library, &document, size);
+            for plain in ["none+sun+sky+shadows", "none+sun+sky+shadows+gi+gtao"] {
+                let [whole, tiled] = ["", "+virtualtexturing"].map(|tiles| {
+                    let settings = format!("{plain}{tiles}");
+                    let mut frame = Frame {
+                        camera,
+                        settings: Settings::parse(&settings).unwrap(),
+                        ..frame(&renderer, 0.0)
+                    };
+                    if !World::is_possible(&gpu.device) {
+                        frame.settings.switch("gi", false);
+                    }
+                    renderer.previous = None;
+                    renderer.draw_settled(&canvas.view, &frame);
+                    let picture = canvas.read(&gpu).unwrap();
+                    save_for_a_look(&picture, &format!("ground-{name}-{settings}"));
+                    picture
+                });
+                let [red, tiled_red] = [&whole, &tiled].map(|picture| {
+                    let pixels = picture.pixels();
+                    pixels.iter().map(|at| f32::from(at[0])).sum::<f32>() / pixels.len() as f32
+                });
+                let difference = tiled.difference(&whole);
+                println!("{name}, {plain}: red {red}, with tiles {tiled_red}, {difference} apart");
+                if (tiled_red - red).abs() > 2.0 || difference > 2.0 {
+                    wrong.push(format!("{name}, {plain}"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     /// Nodes that only say what a plain object can say, too.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
@@ -5968,6 +6114,139 @@ mod tests {
         renderer.known_shadows = None;
         renderer.draw(&canvas.view, &frame, None);
         assert!(still == canvas.read(&gpu).unwrap());
+    }
+
+    /// Draws of nothing are left out, but none that the graphics card needs.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn only_draws_of_nothing_are_left_out() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // Spread out, small and large, and each with a mesh of its own, like characters.
+        let mut scene = crate::scenes::by_name("night").unwrap();
+        let mut random = 1_u32;
+        let mut next = || {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 8) as f32 / (1 << 24) as f32
+        };
+        let simplest = scene
+            .meshes
+            .iter()
+            .max_by_key(|mesh| mesh.lods.len())
+            .unwrap();
+        let detailed = crate::mesh::Mesh::clone(simplest);
+        for _ in 0..120 {
+            scene.meshes.push(Arc::new(detailed.clone()));
+            let place = Vec3::new(next() - 0.5, next() * 0.2, next() - 0.5) * 90.0;
+            scene.objects.push(crate::scene::Object {
+                mesh: scene.meshes.len() - 1,
+                transform: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.2 + next() * 3.0),
+                    glam::Quat::from_rotation_y(next() * 6.0),
+                    place,
+                ),
+                ..scene.objects[0].clone()
+            });
+        }
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        for settings in [
+            "none+sun+sky+lights+clusters+culling+lod+shadows+lampshadows",
+            "none+sun+sky+lights+clusters+culling+lod+shadows+lampshadows+occlusion",
+            "none+sun+sky+shadows+lod",
+        ] {
+            for turn in 0..3 {
+                let mut frame = Frame {
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, turn as f32)
+                };
+                let way =
+                    Vec3::from_array([[1.0, 0.0, 0.3], [-0.4, 0.0, 1.0], [0.0, -1.0, 0.1]][turn]);
+                // Somewhere, right at one of the objects, and inside one.
+                let one = renderer.scene.objects.last().unwrap();
+                let (size, _, middle) = one.transform.to_scale_rotation_translation();
+                let place = match turn {
+                    0 => Vec3::new(2.0, 3.0, 2.0),
+                    turn => middle - way.normalize() * size.x * [0.0, 1.05, 0.1][turn],
+                };
+                frame.camera = Camera::new(place, place + way);
+                renderer.draw(&canvas.view, &frame, None);
+                let lamps = (0..lamp_shadows::VIEWS)
+                    .filter(|side| renderer.lamp_sides >> side & 1 == 1)
+                    .map(|side| visibility::FIRST_LAMP_VIEW + side);
+                let mut views: Vec<usize> = (0..visibility::FIRST_LAMP_VIEW).collect();
+                if settings.contains("lampshadows") {
+                    views.extend(lamps);
+                }
+                let [kept, all] = renderer.shared.visibility.check_foreseen(&gpu, &views);
+                println!("{settings}, {turn}: {kept} of {all} draws");
+                assert!(
+                    !settings.contains("culling") || kept * 4 < all,
+                    "{kept} of {all}"
+                );
+            }
+        }
+    }
+
+    /// On a Mac, rays hit a character's last shape until the next one is ready beside it.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn characters_that_take_turns_catch_up() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        let file = crate::model::tests::write_pillar("turns");
+        let mut pillar = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        pillar.animator.as_mut().unwrap().clip = "Lean".into();
+        let mut document = Document::default();
+        document.objects.push(pillar);
+        let scene = library.scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let poses = |renderer: &Renderer| renderer.shared.world.as_ref().unwrap().poses_shown();
+        let at = |renderer: &Renderer, time: f32| {
+            let mut frame = Frame {
+                settings: Settings::parse("none+lights+clusters+manylights").unwrap(),
+                ..frame(renderer, time)
+            };
+            frame.settings.switch("gi", false);
+            frame.settings.switch("upscaling", false);
+            frame
+        };
+        let first = at(&renderer, 0.0);
+        renderer.draw_settled(&canvas.view, &first);
+        let before = poses(&renderer);
+        renderer.bends_in_turns = true;
+        renderer.shared.world.as_mut().unwrap().turns_aside = true;
+        // It goes on moving, so that several turns are under way at once.
+        let mut seen = vec![before.clone()];
+        for step in 1..=24 {
+            let next = at(&renderer, step as f32 * 0.02);
+            renderer.draw(&canvas.view, &next, None);
+            seen.push(poses(&renderer));
+        }
+        seen.dedup();
+        assert!(seen.len() > 3, "{seen:?}");
+        // Then it stands still, and rays hit what the camera sees.
+        for _ in 0..12 {
+            let next = at(&renderer, 0.48);
+            renderer.draw(&canvas.view, &next, None);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        let data = &renderer.shared.data;
+        let wanted: Vec<u64> = data.meshes.iter().map(|mesh| mesh.pose).collect();
+        assert_eq!(poses(&renderer), wanted);
+        let taken = canvas.read(&gpu).unwrap();
+        let last = at(&renderer, 0.48);
+        renderer.draw_settled(&canvas.view, &last);
+        let difference = canvas.read(&gpu).unwrap().difference(&taken);
+        println!("{difference} off");
+        assert!(difference < 1.0, "{difference}");
     }
 
     /// The same scene with meshes that were bent by the processor, which stay as they are.
