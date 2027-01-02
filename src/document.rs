@@ -1464,6 +1464,21 @@ fn free_name(name: &str, taken: &HashSet<String>, next: &mut HashMap<String, u32
 /// The most images that every graphics card can choose from.
 const MOST_IMAGES: usize = 256;
 
+/// Where each image of a model is in the list, and those that have to be added at its end. Models that use
+/// the same image share it, also if each has its own copy of the file.
+fn shared_images(known: &[Arc<Image>], images: &[Arc<Image>]) -> (Vec<usize>, Vec<Arc<Image>>) {
+    let mut new: Vec<Arc<Image>> = Vec::new();
+    let places = images.iter().map(|image| {
+        let mut all = known.iter().chain(&new);
+        let same = all.position(|other| Arc::ptr_eq(other, image) || other.levels == image.levels);
+        same.unwrap_or_else(|| {
+            new.push(image.clone());
+            known.len() + new.len() - 1
+        })
+    });
+    (places.collect(), new)
+}
+
 /// The folder that a file is in.
 pub fn folder_of(path: &Path) -> PathBuf {
     let path = absolute(path).unwrap_or_else(|_| path.into());
@@ -1642,8 +1657,9 @@ impl Library {
             return Ok(known.read.notes.clone());
         }
         let model = self.files.model(path, self.cache.as_ref())?;
-        let (first_mesh, first_image) = (self.meshes.len(), self.images.len());
-        if first_image + self.pictures.len() + model.images.len() > MOST_IMAGES {
+        let first_mesh = self.meshes.len();
+        let (places, new_images) = shared_images(&self.images, &model.images);
+        if self.images.len() + self.pictures.len() + new_images.len() > MOST_IMAGES {
             return Err(format!(
                 "{} has too many images: a scene can have {MOST_IMAGES}",
                 path.display()
@@ -1670,7 +1686,7 @@ impl Library {
                 path.display()
             ));
         }
-        self.images.extend(model.images.iter().cloned());
+        self.images.extend(new_images);
         self.made.clear();
         self.forget_casts();
         if let Some(known) = known {
@@ -1679,7 +1695,7 @@ impl Library {
         let notes = model.notes.clone();
         self.models.push(Loaded {
             path: path.into(),
-            pieces: model.pieces_at(first_mesh, first_image),
+            pieces: model.pieces_at(first_mesh, &places),
             read: model,
         });
         Ok(notes)
@@ -2844,6 +2860,22 @@ mod tests {
     use crate::animation::{Easing, Key};
     use crate::{scene, scenes};
     use std::time::SystemTime;
+
+    #[test]
+    fn models_share_the_same_images() {
+        let image = |value| {
+            let levels = vec![vec![value; 4]];
+            Arc::new(Image { levels })
+        };
+        let known = [image(1), image(2)];
+        // The first was read from another file, and the last two are the same one.
+        let (places, new) = shared_images(&known, &[image(2), image(3), image(1), image(3)]);
+        assert_eq!(places, [1, 2, 0, 2]);
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].levels, image(3).levels);
+        let (places, new) = shared_images(&[], &[image(5), image(6)]);
+        assert_eq!((places, new.len()), (vec![0, 1], 2));
+    }
 
     #[test]
     fn a_sun_with_a_place_is_where_it_belongs_unless_it_was_turned() {
