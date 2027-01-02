@@ -69,6 +69,17 @@ impl Substance {
         }
     }
 
+    /// How near an explosion has to be to break it, compared to concrete: windows burst far around one.
+    pub fn withstands(self) -> f32 {
+        match self {
+            Self::Stone => 1.2,
+            Self::Concrete => 1.0,
+            Self::Brick => 0.8,
+            Self::Wood => 0.75,
+            Self::Glass => 0.4,
+        }
+    }
+
     pub fn traits(self) -> Traits {
         let (stiff, pull, shear, press, tough, density, size, rough, inside) = match self {
             Self::Concrete => (
@@ -714,13 +725,16 @@ fn seeds([low, high]: [Vec3; 2], breaks: &Breaks) -> (Vec<Vec3>, Vec3) {
     (points, stretch)
 }
 
+/// Which point a cell is around, its faces, and the planes that cut it out.
+type Cell = (usize, Vec<Face>, Vec<(Vec3, f32)>);
+
 /// The cells around the points. Only for what is there of the object.
 fn cells(
     surface: &[Face],
     points: &[Vec3],
     stretch: Vec3,
     range: std::ops::Range<usize>,
-) -> Vec<(usize, Vec<Face>, Vec<(Vec3, f32)>)> {
+) -> Vec<Cell> {
     let even: Vec<Vec3> = points.iter().map(|point| *point / stretch).collect();
     range
         .filter_map(|own| {

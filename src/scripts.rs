@@ -1564,6 +1564,7 @@ pub mod tests {
         for (text, files) in [
             (include_str!("../docs/coins.json"), 3),
             (include_str!("../docs/arena.json"), 6),
+            (include_str!("../docs/demolition.json"), 3),
         ] {
             let mut document = Document::parse(text).unwrap();
             document.check_scripts().unwrap();

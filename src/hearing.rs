@@ -1834,6 +1834,20 @@ mod tests {
     }
 
     #[test]
+    fn what_breaks_is_heard_then_if_its_sound_does_not_start_by_itself() {
+        let mut glass = wall(-10.0);
+        glass.sound = sound(AHEAD).sound;
+        glass.sound.as_mut().unwrap().starts = false;
+        glass.breaks = Some(crate::fracture::Breaks::default());
+        let mut test = Test::new(vec![glass]);
+        assert!(test.after(0.1).0.is_empty());
+        let physics = test.physics.as_mut().unwrap();
+        physics.explode(AHEAD, 3.0);
+        physics.advance(0.1);
+        assert_eq!(test.after(0.1).0.len(), 1);
+    }
+
+    #[test]
     fn a_thing_is_not_in_its_own_way() {
         let mut radio = wall(-10.0);
         radio.sound = sound(AHEAD).sound;

@@ -4313,6 +4313,51 @@ impl Script for Someone {
     }
 
     #[test]
+    fn scripts_let_things_explode_and_see_what_broke() {
+        let code = r#"use maximus::*;
+script! { pub struct Bomb { time: f32 = 0.0 } }
+impl Script for Bomb {
+    fn update(&mut self, _me: Object, dt: f32) {
+        let (near, far) = (Object::find("Near").unwrap(), Object::find("Far").unwrap());
+        let barrel = Object::find("Barrel").unwrap();
+        show(&format!("{} {} {}", near.is_broken(), far.is_broken(), barrel.is_broken()));
+        let before = self.time;
+        self.time += dt;
+        if before < 0.3 && self.time >= 0.3 {
+            explosion(vec3(0.0, 0.5, 0.0), 3.0);
+            explosion(Vec3::X * f32::NAN, 3.0);
+        }
+        if before < 0.6 && self.time >= 0.6 && (!barrel.explode() || barrel.explode() || near.explode()) {
+            panic!("it explodes once");
+        }
+    }
+}"#;
+        let wall = |name: &str, x: f32| Object {
+            name: name.into(),
+            position: vec3(x, 1.0, -1.0),
+            scale: vec3(2.0, 2.0, 0.2),
+            breaks: Some(crate::fracture::Breaks::default()),
+            ..Object::new(Shape::Cube)
+        };
+        let barrel = Object {
+            name: "Barrel".into(),
+            position: vec3(-20.0, 0.5, 0.0),
+            explodes: 2.0,
+            ..Object::new(Shape::Cube)
+        };
+        let bomb = Object::new(Shape::Cube);
+        let objects = vec![bomb, wall("Near", 0.0), wall("Far", 20.0), barrel];
+        let mut test = Test::new(objects, code);
+        test.play(0.2);
+        assert_eq!(test.game().shown(), "false false false");
+        test.play(0.5);
+        assert_eq!(test.game().shown(), "true false false");
+        test.play(1.0);
+        assert_eq!(test.game().take_error(), None);
+        assert_eq!(test.game().shown(), "true false true");
+    }
+
+    #[test]
     fn the_arena_can_be_played() {
         let text = include_str!("../docs/arena.json");
         let mut document = Document::parse(text).unwrap();

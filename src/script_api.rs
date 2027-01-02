@@ -2256,7 +2256,7 @@ impl Object {
         unsafe { host::hide(self.0, 0) }
     }
 
-    /// Lets it explode now, if it has an Explosion in its Physics. False if it hasn't, or did before.
+    /// Sets off its Explosion. False if it has none left.
     pub fn explode(self) -> bool {
         unsafe { host::explode(self.0, 0.0, 0.0, 0.0, 0.0) != 0 }
     }
@@ -2463,9 +2463,9 @@ pub struct Hit {
     pub distance: f32,
 }
 
-/// Something explodes there, such as a shell or a grenade. It reaches `radius` meters, pushes away what is loose
-/// and sets off what is Explosive. What is Breakable breaks up to about half of that. 0.5 is a bullet, 3 a grenade,
-/// and 6 brings a column down. It hurts nobody: that is up to you.
+/// Something explodes there. It reaches `radius` meters, pushes what is loose and sets off what is Explosive.
+/// Concrete breaks up to half of that: 0.5 is a bullet, 3 a grenade, 6 breaks a column. It hurts nobody:
+/// do that yourself.
 pub fn explosion(place: Vec3, radius: f32) {
     unsafe { host::explode(NOTHING, place.x, place.y, place.z, radius) };
 }

@@ -173,6 +173,10 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |
 | `src/script_tools.rs` | What AI tools can do with code |
 | `src/physics.rs` | Objects that fall and collide while a scene plays |
+| `src/destruction.rs` | Buildings and things that break while a scene plays: pieces, what falls, explosions and dust |
+| `src/fracture.rs` | Cutting an object into the pieces it can break into, and what concrete, brick or glass can take |
+| `src/loads.rs` | How much weight every joint between pieces carries, which decides if a damaged building stands |
+| `src/breaking_ui.rs`, `src/breaking_tools.rs` | How breaking looks in the inspector, and what AI tools can do with it |
 | `src/routes.rs` | Ways around walls for enemies and everyone else who walks |
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/skeleton.rs` | Bones, their animations, and fading, mixing and layering those |
@@ -274,6 +278,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
 | `docs/every-setting.json` | A scene in which every technique but Hierarchical Instancing has something to do, to measure them with `--bench --scene docs/every-setting.json` |
+| `docs/demolition.py`, `docs/demolition.json` | Building a street of houses that can be shot to pieces, and that scene |
 | `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/city` | Building the sci-fi city, with its towers, trees and people. How is in `compose.py` |

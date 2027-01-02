@@ -38,6 +38,10 @@ use crate::{
 /// out takes longer for a large building, and the game doesn't wait for it.
 const LATER: u32 = 2;
 const LATER_FOR: u32 = 400;
+/// A check on a thread of its own, which gives back the loads and the joints that carry too much.
+type Checking = JoinHandle<(Loads, Vec<u32>)>;
+/// As long as nothing broke, there is no hurry: the first check takes longest.
+const UNHURT: u32 = 20;
 /// How much stronger parts of concrete are where one stands on the other. Columns have to outlast floors.
 const STACKED: f32 = 2.8;
 /// Something has to hit this fast to break others, in meters per second, and with this much energy, in joules.
@@ -120,7 +124,7 @@ struct Thing {
     /// What still stands of it. Nothing if it is loose.
     standing: Option<u32>,
     loads: Option<Loads>,
-    job: Option<(u32, JoinHandle<(Loads, Vec<u32>)>)>,
+    job: Option<(u32, Checking)>,
     /// What lies on it or hangs from it, evened out, and what that was at the last answer.
     extra: BTreeMap<u32, Vec3>,
     known: BTreeMap<u32, Vec3>,
@@ -757,7 +761,7 @@ impl Breaking {
             reach: 3.0,
             particles: Some(ParticleSettings {
                 timing: Timing::Script,
-                burst: 40.0,
+                burst: 26.0,
                 lifetime: 1.3,
                 spread: 1.0,
                 size: 1.6,
@@ -1207,7 +1211,7 @@ impl Breaking {
             let mut cut = Vec::new();
             for &(piece, far, _) in &pieces {
                 let part = &self.parts[self.pieces[piece as usize].part as usize];
-                let strength = part.breaks.strength.sqrt();
+                let strength = part.breaks.strength.sqrt() * part.breaks.substance.withstands();
                 for place in 0..self.pieces[piece as usize].bonds.len() {
                     let bond = self.pieces[piece as usize].bonds[place];
                     if !self.broken[bond as usize] && self.chance() < 1.6 - far * strength / size {
@@ -1621,12 +1625,17 @@ impl Breaking {
                 held: held.collect(),
                 extra: extra.collect(),
             };
+            let is_whole = !question.broken.contains(&true);
             if let Some(mut loads) = thing.loads.take() {
                 let job = thread::spawn(move || {
                     let over = loads.answer(&question);
                     (loads, over)
                 });
-                let later = LATER + self.chunks[standing as usize].pieces.len() as u32 / LATER_FOR;
+                let mut later =
+                    LATER + self.chunks[standing as usize].pieces.len() as u32 / LATER_FOR;
+                if is_whole {
+                    later += UNHURT;
+                }
                 thing.job = Some((self.steps + later, job));
             }
         }
@@ -1866,6 +1875,16 @@ pub mod tests {
         // Shown again, it is whole.
         physics.set_hidden(2, false);
         assert!(!physics.is_broken(2));
+    }
+
+    #[test]
+    fn nothing_breaks_by_itself_in_the_example() {
+        let text = include_str!("../docs/demolition.json");
+        let document = Document::parse(text).unwrap();
+        let mut physics = start(&document);
+        physics.advance(0.6);
+        assert!((0..document.objects.len()).all(|index| !physics.is_broken(index)));
+        assert_eq!(fallen(&physics)[1], 0);
     }
 
     #[test]

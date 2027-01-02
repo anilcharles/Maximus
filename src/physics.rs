@@ -425,11 +425,6 @@ impl Physics {
         };
     }
 
-    #[cfg(test)]
-    pub fn time(&self) -> f32 {
-        self.time
-    }
-
     /// How long one step takes.
     pub fn cost(&self) -> Duration {
         self.cost

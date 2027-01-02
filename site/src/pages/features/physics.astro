@@ -25,6 +25,14 @@ import after from '../../assets/editor-physics-after.jpg';
     ['Soft Ground', 'Snow, sand or mud: feet, balls and crates leave their prints while you play.'],
     ['Sounds Like', 'Tiles, wood, carpet, metal and more, for how sounds come back from it.'],
   ]} />
+  <Details title={'What can break'} items={[
+    ['Breakable', 'Check it, and an object breaks where it is hit. Maximus cuts it into rough pieces by itself, before you play.'],
+    ['Buildings', 'Breakable walls, columns and floors that touch hold on to each other. Shoot a hole, and the rest stands. Take away too many columns, and a part comes down, or all of it.'],
+    ['Weight', 'Every joint carries what rests on it. What is too heavy for the joints that are left tears off and falls.'],
+    ['Made Of', 'Concrete with steel inside, brick, stone, wood or glass. Each breaks in its own way.'],
+    ['Explosion', 'Barrels that explode when they are hit, and set off the next one.'],
+    ['Joints', 'Weaker joints between parts, so that damage stops there and the house next door stays.'],
+  ]} />
   <Details title={'Shapes that fit'} items={[
     ['Basic shapes', 'Balls roll and boxes land on their sides.'],
     ['Models', 'Imported things collide with their own outline, and characters with a simple, rounded shape. A moving one does so without its dents and holes.'],
@@ -41,6 +49,7 @@ import after from '../../assets/editor-physics-after.jpg';
   ]} />
   <Details title={'Together with code'} items={[
     ['Push', 'Give something a kick, for an explosion or a ball.'],
+    ['Explosions', 'explosion(place, 4.5) breaks what is near and pushes what is loose. Scripts can ask if something broke.'],
     ['Touch', 'A script hears when two things meet.'],
     ['Rays', 'Find the first thing in a direction, where it was hit and which way its surface faces.'],
     ['Velocity', 'Read how fast something is, or set it.'],

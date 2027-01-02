@@ -468,11 +468,11 @@ impl Loads {
         let count = sums.len();
         let mut entries = Vec::with_capacity(blocks.len() * 36);
         for (&(row, column), block) in &blocks {
-            for i in 0..6 {
-                for j in 0..6 {
+            for (i, line) in block.iter().enumerate() {
+                for (j, value) in line.iter().enumerate() {
                     if row != column || i >= j {
                         let diagonal = row == column && i == j;
-                        let value = block[i][j] * if diagonal { 1.0 + 1e-9 } else { 1.0 };
+                        let value = value * if diagonal { 1.0 + 1e-9 } else { 1.0 };
                         entries.push(Triplet::new(6 * row + i, 6 * column + j, value));
                     }
                 }

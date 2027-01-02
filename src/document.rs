@@ -3382,6 +3382,31 @@ mod tests {
     }
 
     #[test]
+    fn what_breaks_is_saved_and_impossible_numbers_are_refused() {
+        let mut document = Document::default();
+        document.objects[1].explodes = 4.0;
+        document.objects[1].breaks = Some(Breaks {
+            strength: 2.0,
+            size: 0.7,
+            ..Breaks::default()
+        });
+        let text = serde_json::to_string(&document).unwrap();
+        assert_eq!(Document::parse(&text).unwrap(), document);
+        assert!(
+            !serde_json::to_string(&Document::default())
+                .unwrap()
+                .contains("explodes")
+        );
+        for (key, wrong) in [
+            ("\"strength\":2.0", "\"strength\":-1.0"),
+            ("\"explodes\":4.0", "\"explodes\":900.0"),
+        ] {
+            assert!(text.contains(key));
+            assert!(Document::parse(&text.replace(key, wrong)).is_err());
+        }
+    }
+
+    #[test]
     fn a_modelled_object_is_saved_and_drawn() {
         let library = Library::new();
         let mut document = Document::default();
