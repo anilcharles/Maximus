@@ -1,6 +1,11 @@
 //! A scene's data on the graphics card.
 
-use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Range, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -678,7 +683,8 @@ impl SceneData {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        let same_meshes = self.has_meshes_of(scene) && self.keeping[0] == self.keeping[1]
+        let same_meshes = self.has_meshes_of(scene)
+            && self.keeping[0] == self.keeping[1]
             && see_through(scene).all(|mesh| self.meshes[mesh].repeated.is_none());
         if !same_meshes {
             self.keeping[1] = self.keeping[0];

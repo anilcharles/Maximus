@@ -206,7 +206,7 @@ impl Bench<'_> {
         let start = Instant::now();
         for number in 0..frames {
             let frame = self.frame(number, settings);
-            self.renderer.stream(settings.has("streaming"));
+            self.renderer.keep(Keeping::of(&settings));
             self.renderer.draw(&self.canvas.view, &frame, None);
             // Only marks how far the graphics card is.
             let encoder = self.gpu.device.create_command_encoder(&Default::default());

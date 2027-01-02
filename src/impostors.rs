@@ -302,7 +302,12 @@ impl Studio {
             cameras: (0..SIDES * SIDES)
                 .map(|number| uniform("impostor camera", bytemuck::bytes_of(&camera(number))))
                 .collect(),
-            first: gfx::buffer(device, "first object", &[0u32; visibility::VIEWS], BufferUsages::STORAGE),
+            first: gfx::buffer(
+                device,
+                "first object",
+                &[0u32; visibility::VIEWS],
+                BufferUsages::STORAGE,
+            ),
             rows: (0..SIDES)
                 .map(|row| uniform("impostor row", bytemuck::bytes_of(&[row, 0, 0, 0])))
                 .collect(),

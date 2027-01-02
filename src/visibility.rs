@@ -263,15 +263,19 @@ impl Lists {
     }
 }
 
+/// The indices, the first vertex and the instances.
+type PartDraw = (Range<u32>, i32, Range<u32>);
+
 /// What a shader needs as `copies` to draw a single object with one version of its parts, and what to
-/// draw: the indices, the first vertex and the instances. `visible` has to be a 0 for every view.
-pub fn draw_parts(
-    repeated: &Repeated,
-    lod: usize,
-) -> (Vec<Vec4>, Vec<(Range<u32>, i32, Range<u32>)>) {
-    let (mut entries, mut places, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+/// draw. `visible` has to be a 0 for every view.
+pub fn draw_parts(repeated: &Repeated, lod: usize) -> (Vec<Vec4>, Vec<PartDraw>) {
+    let (mut entries, mut places) = (Vec::new(), Vec::<Vec4>::new());
+    let mut draws = Vec::new();
     for (number, part) in repeated.parts.iter().enumerate() {
-        let (start, count) = (repeated.parts.len() + places.len(), part.places.len() as u32);
+        let (start, count) = (
+            repeated.parts.len() + places.len(),
+            part.places.len() as u32,
+        );
         entries.push(Vec4::from_array(
             [0, start as u32, count, 1].map(f32::from_bits),
         ));
