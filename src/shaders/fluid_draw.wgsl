@@ -70,7 +70,11 @@ fn fs_main(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     for (var i = 0.0; i < steps && left > 0.01; i += 1.0) {
         let distance = start + (i + random) * length;
         let place = camera + direction * distance - fluid.corner;
-        let found = textureSampleLevel(matter, linear_sampler, place / size, 0.0).xy;
+        // It fades away before the grid ends, or it would be cut off there.
+        let part_up = place / size;
+        let sides = min(part_up, 1.0 - part_up);
+        let fades = smoothstep(0.0, 0.25, 1.0 - part_up.y) * smoothstep(0.0, 0.1, min(sides.x, sides.z));
+        let found = textureSampleLevel(matter, linear_sampler, part_up, 0.0).xy * fades;
         if found.x + found.y < 0.004 {
             continue;
         }

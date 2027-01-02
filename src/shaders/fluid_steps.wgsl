@@ -96,8 +96,12 @@ fn move_air(@builtin(global_invocation_id) id: vec3u) {
 
 // If a place, in meters from the corner, is in the box that gives it off
 fn in_source(place: vec3f) -> f32 {
-    let away = abs(place - fluid.source) - fluid.source_half;
-    return saturate(0.5 - max(away.x, max(away.y, away.z)) / fluid.cell);
+    let away = (place - fluid.source) / fluid.source_half;
+    // Round from above, or it would look like a burning box.
+    let round = (1.0 - length(away.xz)) * min(fluid.source_half.x, fluid.source_half.z);
+    let high = (1.0 - abs(away.y)) * fluid.source_half.y;
+    // Less at the edge, and never thinner than a cell.
+    return saturate(0.5 + round / (fluid.cell + 0.35 * fluid.source_half.x)) * saturate(0.5 + high / fluid.cell);
 }
 
 @compute @workgroup_size(4, 4, 4)

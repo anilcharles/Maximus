@@ -27,8 +27,8 @@ const FAR: f32 = 40.0;
 const STEP: f32 = 1.0 / 60.0;
 const MOST_STEPS: u32 = 4;
 /// What is there from the start has burnt for a while: so many steps, which are longer.
-const FIRST_STEPS: u32 = 60;
-const FIRST_STEP: f32 = 1.0 / 24.0;
+const FIRST_STEPS: u32 = 40;
+const FIRST_STEP: f32 = 1.0 / 16.0;
 /// How often the pressure is evened out in a step. An even number.
 const ROUNDS: usize = 20;
 /// The most cells on a side.
@@ -109,7 +109,7 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
     // Wind leans it over, and the grid with it.
     let lean = (wind / rise * 0.6).clamp_length_max(1.0) * reach;
     let wide = 2.0 * half.x.max(half.z) + reach * if is_fire { 0.8 } else { 1.1 };
-    let high = 2.0 * half.y + reach * 1.35;
+    let high = 2.0 * half.y + reach * 1.6;
     let cell = (high / 104.0).max(wide / 88.0);
     let fit = |length: f32| ((length / cell).ceil() as i32).next_multiple_of_8();
     let cells = IVec3::new(
@@ -149,7 +149,9 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
         fading: 0.9 / life,
         weight: 9.81 * settings.weight,
         swirl: 0.5 + 2.0 * settings.swirl / reach.sqrt(),
-        thickness: 8.0 * emitter.amount.clamp(0.1, 10.0) * settings.size
+        thickness: if is_fire { 8.0 } else { 14.0 }
+            * emitter.amount.clamp(0.1, 10.0)
+            * settings.size
             / (2.0 * half.x + 0.2 * reach),
         time,
         seed: (emitter.seed % 1000) as f32 * 0.001,
