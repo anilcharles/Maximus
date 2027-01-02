@@ -4556,6 +4556,135 @@ mod tests {
         assert_eq!(wrong, Vec::<&str>::new());
     }
 
+    /// However many images a material has. On a Mac, the red of such a ground was lost with tiles.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn grounds_of_many_images_keep_their_red() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(640, 360);
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        // Two reddish colors, two images of bumps and two of plain numbers, all larger than a tile.
+        let images = [
+            [200, 120, 60],
+            [128, 128, 255],
+            [230, 170, 140],
+            [128, 128, 255],
+            [180, 180, 180],
+            [90, 90, 90],
+        ];
+        let mut document = Document::default();
+        for (index, color) in images.into_iter().enumerate() {
+            let name = format!("maximus-ground-{}-{index}.png", std::process::id());
+            let file = std::env::temp_dir().join(name);
+            let image = image::RgbImage::from_fn(1024, 1024, |x, y| {
+                let fine = ((x / 8 + y / 8) % 2) as u8 * 20;
+                image::Rgb(color.map(|part: u8| part.saturating_sub(fine)))
+            });
+            image.save(&file).unwrap();
+            library.load_image(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            document.images.push(Arc::new(ImageAsset {
+                id: index as u32 + 1,
+                name: format!("{index}"),
+                file,
+                folder: None,
+            }));
+        }
+        let world = |graph: &mut Graph, image: usize, read_as: &str| {
+            let node = graph.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
+            let image = Value::Number(image as f32);
+            graph.set(node, "image", image).unwrap();
+            graph
+                .set(node, "read_as", Value::Text(read_as.into()))
+                .unwrap();
+            node
+        };
+        let mut two = Graph::default();
+        let color = world(&mut two, 1, "Color");
+        let bumps = world(&mut two, 2, "Normal");
+        two.connect(color, "rgb", 1, "base_color").unwrap();
+        two.connect(bumps, "rgb", 1, "normal").unwrap();
+        // Cobblestone with snow in between, and then more of both on top.
+        let mixed = |layers: usize| {
+            let mut graph = Graph::default();
+            let [rough, mask] = [5, 6].map(|image| world(&mut graph, image, "Linear"));
+            graph.connect(rough, "g", 1, "roughness").unwrap();
+            for (first, read_as, input) in [(1, "Color", "base_color"), (2, "Normal", "normal")] {
+                let mut below = (world(&mut graph, first, read_as), "rgb");
+                for layer in 1..layers {
+                    let above = world(&mut graph, first + layer % 2 * 2, read_as);
+                    let mix = graph.add(Kind::Lerp, [0.0; 2]).unwrap();
+                    graph.connect(below.0, below.1, mix, "a").unwrap();
+                    graph.connect(above, "rgb", mix, "b").unwrap();
+                    graph.connect(mask, "r", mix, "alpha").unwrap();
+                    below = (mix, "out");
+                }
+                graph.connect(below.0, below.1, 1, input).unwrap();
+            }
+            graph
+        };
+        let [six, twelve] = [2, 5].map(mixed);
+
+        let camera = Camera::new(Vec3::new(1.5, 1.2, 3.0), Vec3::new(0.0, 0.3, 0.0));
+        let mut wrong = Vec::new();
+        // All materials of a scene are in one shader.
+        for (name, graphs) in [
+            ("two", vec![&two]),
+            ("six", vec![&six]),
+            ("twelve", vec![&twelve]),
+            ("all", vec![&two, &six, &twelve]),
+        ] {
+            let images = document.images.clone();
+            let mut document = with_graph(graphs[0].clone());
+            document.images = images;
+            document.objects[0].material = Some(1);
+            for (id, graph) in (2..).zip(&graphs[1..]) {
+                let source = Source::Nodes {
+                    graph: (*graph).clone(),
+                    draft: None,
+                };
+                let material = (*document.materials[0]).clone();
+                let material = MaterialAsset {
+                    id,
+                    source,
+                    ..material
+                };
+                document.materials.push(Arc::new(material));
+                document.objects[1].material = Some(id);
+            }
+            let mut renderer = fresh(&gpu, &library, &document, size);
+            for plain in ["none+sun+sky+shadows", "none+sun+sky+shadows+gi+gtao"] {
+                let [whole, tiled] = ["", "+virtualtexturing"].map(|tiles| {
+                    let settings = format!("{plain}{tiles}");
+                    let mut frame = Frame {
+                        camera,
+                        settings: Settings::parse(&settings).unwrap(),
+                        ..frame(&renderer, 0.0)
+                    };
+                    if !World::is_possible(&gpu.device) {
+                        frame.settings.switch("gi", false);
+                    }
+                    renderer.previous = None;
+                    renderer.draw_settled(&canvas.view, &frame);
+                    let picture = canvas.read(&gpu).unwrap();
+                    save_for_a_look(&picture, &format!("ground-{name}-{settings}"));
+                    picture
+                });
+                let [red, tiled_red] = [&whole, &tiled].map(|picture| {
+                    let pixels = picture.pixels();
+                    pixels.iter().map(|at| f32::from(at[0])).sum::<f32>() / pixels.len() as f32
+                });
+                let difference = tiled.difference(&whole);
+                println!("{name}, {plain}: red {red}, with tiles {tiled_red}, {difference} apart");
+                if (tiled_red - red).abs() > 2.0 || difference > 2.0 {
+                    wrong.push(format!("{name}, {plain}"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     /// Nodes that only say what a plain object can say, too.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
