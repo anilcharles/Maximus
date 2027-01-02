@@ -796,7 +796,7 @@ const TOOLS: &[Tool] = &[
         ChangeScenes,
         change_scenes,
         "A project has one or more scenes, each with its own objects, and a tab for each. They are \
-         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code, sounds, the Mixer and \
+         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code, sounds, the Mixer, screens and \
          reusable objects belong to all scenes, and so do the materials that those need or that \
          change_material shares. Other materials, and imported models, images and HDRIs, belong to one scene: import them \
          again in another, or save a reusable object, which takes its model along. \
@@ -1888,7 +1888,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials, images, models, HDRIs, scripts, reusable objects, sounds and attenuations.
+    /// Materials, images, models, HDRIs, scripts, reusable objects, sounds, attenuations and screens.
     Assets,
 }
 
@@ -2656,7 +2656,13 @@ fn folders_of(document: &Document) -> Value {
         let code = document.scripts.iter();
         let code = code.filter_map(|known| named(&known.folder, &known.file()));
         let inside = materials.chain(images).chain(files).chain(reusables);
-        let inside = inside.chain(sounds).chain(attenuations).chain(code);
+        let screens = document.screens.iter();
+        let screens = screens.filter_map(|known| named(&known.folder, &known.name));
+        let inside = inside
+            .chain(sounds)
+            .chain(attenuations)
+            .chain(code)
+            .chain(screens);
         (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     json!({

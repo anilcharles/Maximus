@@ -2811,6 +2811,7 @@ impl Editor {
                 && self.drag.is_none()
                 && !in_graph
                 && !in_cue
+                && !self.is_in_screen()
             {
                 match key {
                     Key::Q => self.tool = Tool::Select,

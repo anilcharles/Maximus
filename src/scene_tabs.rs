@@ -595,7 +595,7 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 heading(ui, &question);
-                ui.label(soft("Its objects and its own materials go too. Code, sounds and reusable objects stay in the other scenes. This can't be undone."));
+                ui.label(soft("Its objects and its own materials go too. Code, sounds, screens and reusable objects stay in the other scenes. This can't be undone."));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let delete = wide_button(ui, icons::CLOSE, "Delete", true, 90.0).clicked();

@@ -629,13 +629,13 @@ impl Game {
     }
 
     /// The place of the scene that a script wants to go to, and what is remembered there.
-    /// If a script goes on with a saved game.
-    pub fn loads(&self) -> bool {
-        self.host().loads
-    }
-
     pub fn goes_to(&self) -> Option<(usize, Memories)> {
         Some((self.host().goes_to?, self.host().memories.clone()))
+    }
+
+    /// If that is because a script loaded a saved game.
+    pub fn loads(&self) -> bool {
+        self.host().loads
     }
 
     /// Which scene it is, with what was remembered when it started.

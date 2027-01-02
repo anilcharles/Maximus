@@ -216,11 +216,13 @@ impl Document {
     }
 }
 
-/// The ready-made player before it had health, before it collapsed, and before it knew controllers.
-const OLD_PLAYERS: [&str; 3] = [
+/// The ready-made player before it had health, before it collapsed, before it knew controllers, and before
+/// health bars could show its health.
+const OLD_PLAYERS: [&str; 4] = [
     include_str!("player_script_old.rs"),
     include_str!("player_script_health.rs"),
     include_str!("player_script_keys.rs"),
+    include_str!("player_script_controllers.rs"),
 ];
 
 /// How far the stick turns the camera in one second, to the side and up, in radians.
@@ -609,6 +611,8 @@ impl Editor {
         let was_paused = self.play == Play::Paused;
         let orders = self.game.as_mut().map(Game::take_sound_orders);
         let groups = self.hearing.take_groups(orders.unwrap_or_default());
+        // Without scripts, nobody else has what was set in screens.
+        let values = memories.clone();
         self.end_play();
         self.open_scene(place);
         self.played_from = Some(first).filter(|first| *first != self.scenes.place());
@@ -617,6 +621,9 @@ impl Editor {
             // The code stops it, which was said already.
             self.go_back_to_first();
             return;
+        }
+        if self.game.is_none() {
+            self.overlay.values = values;
         }
         self.hearing.keep_groups(groups);
         if was_paused {

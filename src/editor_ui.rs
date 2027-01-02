@@ -153,6 +153,8 @@ impl Editor {
         let (mode, next) = (self.mode().name(), self.mode_after().name());
         let text = match self.game {
             // All other keys are for the game.
+            Some(_) if self.esc_closes_screen() => "Esc to close it".into(),
+            Some(_) if self.can_pause_with_screen() => "Esc to pause".into(),
             Some(_) => "Esc to stop".into(),
             None => format!("{mode}     M for {next}     Esc to stop"),
         };
@@ -980,7 +982,12 @@ impl Editor {
             self.pilot_note().map(String::from)
         };
         if let Some(note) = note {
-            note_at(ui, rect, &note);
+            // Health bars are often in the corner.
+            let side = match self.overlay.has_any() {
+                true => rect.width() * 0.38,
+                false => 0.0,
+            };
+            note_at(ui, rect.with_min_x(rect.left() + side), &note);
         }
     }
 

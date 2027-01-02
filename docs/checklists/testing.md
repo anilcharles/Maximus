@@ -193,7 +193,7 @@ Do these by hand:
      1600 pixels wide
    - the website: [site/pictures.mjs](../../site/pictures.mjs) and [site/CHECKLIST.md](../../site/CHECKLIST.md)
 23. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
-   Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
+   Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops. With a pause menu, Esc opens that first.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
    marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
    In a new scene, make a script with New Script in Assets and open it: it says that it is on no object, and so does Play. Choose
@@ -222,7 +222,7 @@ Do these by hand:
    the texts name its own buttons, also after the game starts again. Open the menu while walking: the first row stays chosen. Lead through it with the cross too.
    Make a `Third Person Game`, walk over a checkpoint, stop, play again and press L: it goes on there. Do the same in the exported
    game after closing it. Game > Delete Saved Games makes it start as if nobody had played.
-   In a level, choose New Screen in Assets > Screens, for each of Main Menu, Pause Menu and Health and Points. Drag parts, change
+   In a level, choose New Screen in Assets > Screens, for each of Main Menu, Pause Menu and Health and Points, and double click it. Drag parts, change
    their size with and without Alt, drag one into another panel in the tree, press Try, and undo it all. Play: New Game starts it,
    Esc opens the pause menu, and the health bar falls when the player is hurt. Add a screen that opens with a key, with a slider and
    a switch: change them with the mouse, the keys and a controller, stop and play again, and they are as they were. Do all of it in

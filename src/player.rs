@@ -144,6 +144,8 @@ pub struct Player {
     menu: Option<Page>,
     /// The row that the keys are at.
     row: usize,
+    /// A key has just opened the menu, and must not choose something in it too.
+    is_new: bool,
     /// How loud the whole game is without what the player chose, in decibels.
     loudness: Option<f32>,
     /// The scene that comes next, and what is remembered there.
@@ -257,6 +259,7 @@ impl Player {
             state: State::Loading(0),
             menu: None,
             row: 0,
+            is_new: false,
             loudness: None,
             next: None,
         })
@@ -487,6 +490,7 @@ impl Editor {
             return false;
         };
         (player.menu, player.row) = (Some(Page::Settings), 0);
+        player.is_new = true;
         self.play = Play::Paused;
         true
     }
@@ -691,6 +695,7 @@ impl Editor {
                 input.events.iter().any(is_enter),
             )
         });
+        let enter = enter && !std::mem::take(&mut player.is_new);
         let count = rows.len();
         if up {
             player.row = (player.row + count - 1) % count;

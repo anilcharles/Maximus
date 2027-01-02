@@ -145,7 +145,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Give the mouse back, then stop. In the full window, stop at once",
+                "Give the mouse back, then stop. In the full window, stop at once. With a pause menu, open that first",
             ),
             (
                 "Other keys",

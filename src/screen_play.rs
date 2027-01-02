@@ -98,7 +98,7 @@ pub struct Overlay {
     /// What should be heard next.
     sounds: Vec<u32>,
     /// What players set in a game without scripts, which has nothing else to remember it.
-    values: Memories,
+    pub values: Memories,
     pub pictures: Pictures,
     /// The mouse and the keys belong to a screen.
     takes: bool,
@@ -158,6 +158,10 @@ impl Overlay {
         sounds.map(|sound| SoundOrder::Play(INTERFACE, sound, At::Everywhere))
     }
 
+    fn is_open(&self, id: u32) -> bool {
+        self.open.iter().any(|open| open.screen.id == id)
+    }
+
     fn close(&mut self, id: u32) {
         let Some(place) = self.open.iter().position(|open| open.screen.id == id) else {
             return;
@@ -172,7 +176,18 @@ impl Overlay {
     }
 
     fn show(&mut self, screen: Arc<ScreenAsset>) {
-        self.open.retain(|open| open.screen.id != screen.id);
+        let known = self.open.iter();
+        let place = known
+            .into_iter()
+            .position(|open| open.screen.id == screen.id);
+        if let Some(place) = place {
+            let known = self.open.remove(place);
+            if Arc::ptr_eq(&known.screen, &screen) {
+                // It only gets to the front.
+                self.open.push(known);
+                return;
+            }
+        }
         self.leaving.retain(|open| open.screen.id != screen.id);
         self.open.push(Open {
             asks: screen.has_buttons(),
@@ -694,6 +709,8 @@ impl Editor {
                 .map(|screen| screen.id)
                 .next();
             match id {
+                // Scripts may say it in every step.
+                Some(id) if opens && self.overlay.is_open(id) => {}
                 Some(id) if opens => self.open_screen_in_game(id),
                 Some(id) => self.close_screen_in_game(id),
                 None if !std::mem::replace(&mut self.overlay.said, true) => {
@@ -723,8 +740,25 @@ impl Editor {
         let Some(id) = screen.map(|screen| screen.id) else {
             return false;
         };
+        if self.overlay.is_open(id) {
+            // It has nothing to press, which would have closed it. The editor stops the game.
+            if self.player.is_some() {
+                self.dismiss_screen(id);
+            }
+            return self.player.is_some();
+        }
         self.open_screen_in_game(id);
         true
+    }
+
+    /// If Esc opens a screen of the project now.
+    pub fn can_pause_with_screen(&self) -> bool {
+        let screens = self.document.screens.iter();
+        let mut esc = screens.filter(|screen| screen.opens == Opens::WithEsc);
+        !self.overlay.takes
+            && esc
+                .next()
+                .is_some_and(|screen| !self.overlay.is_open(screen.id))
     }
 
     /// A key that opens or closes a screen of the project. Returns if it did, or else it is for the game.
@@ -749,8 +783,7 @@ impl Editor {
         let Some(id) = screens.find(|screen| opens(screen)).map(|screen| screen.id) else {
             return false;
         };
-        let is_open = self.overlay.open.iter().any(|open| open.screen.id == id);
-        if is_open {
+        if self.overlay.is_open(id) {
             self.dismiss_screen(id);
         } else if self.overlay.takes {
             // Another menu is in front.
@@ -924,8 +957,9 @@ impl Editor {
                 self.go_to_scene(place, Memories::new());
             }
             Act::GoToScene(scene) => {
-                let memories = self.game.as_ref().map(|game| game.memories().clone());
-                self.go_to_scene(self.scene_after(*scene), memories.unwrap_or_default());
+                let memories = self.game.as_ref().map(|game| game.memories());
+                let memories = memories.unwrap_or(&self.overlay.values).clone();
+                self.go_to_scene(self.scene_after(*scene), memories);
             }
             Act::Continue => self.go_on_with_saved(None),
             Act::SavedGames => {
@@ -997,6 +1031,8 @@ impl Editor {
         let now = self.screen_clock();
         let has_saved = front.is_some() && self.has_saved_games();
         let mut overlay = std::mem::take(&mut self.overlay);
+        // They are needed for drawing.
+        self.overlay.values = std::mem::take(&mut overlay.values);
         let (moved, held) = ui.input(|input| {
             let pointer = &input.pointer;
             (pointer.delta() != Vec2::ZERO, pointer.primary_down())
@@ -1099,6 +1135,7 @@ impl Editor {
             );
             ui.request_repaint();
         }
+        overlay.values = std::mem::take(&mut self.overlay.values);
         self.overlay = overlay;
         if let Some((screen, id, value)) = slid
             && let Some(part) = screen.part(id)
@@ -1274,6 +1311,12 @@ mod tests {
         editor.overlay.values.insert("talks".into(), "1".into());
         editor.share_input();
         assert!(editor.is_screen_asking());
+        // What it says is also drawn, and the button isn't there before.
+        let context = egui::Context::default();
+        crate::widgets::apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        assert_eq!(editor.overlay.open[0].buttons.len(), 1);
+        assert_eq!(editor.overlay.values["talks"], "1");
         // Another one hides it.
         let id = |editor: &Editor, name: &str| {
             let mut screens = editor.document.screens.iter();

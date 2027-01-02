@@ -1690,7 +1690,8 @@ pub mod screen {
 // ---------------------------------------------------------------- Saved games
 
 /// Saves the game under a name, such as `"Slot 1"`, and returns if that worked. What `remember` and `count`
-/// know is saved, and the scene, which is the next one right after `load_scene` or `next_scene`.
+/// know is saved, and the scene, which is the next one right after `load_scene` or `next_scene`. It is still there
+/// when the game is closed and started again.
 ///
 /// Where things are is not saved by itself. Remember what matters, and look for it in `start`:
 ///
@@ -2133,7 +2134,7 @@ impl Object {
     }
 
     /// Plays an animation once and stays as it is at its end, such as for lying down. If it
-    /// plays already, it goes on, and at its end it stays there.
+    /// plays already, it goes on, and at its end it stays there. To see it again, play something else before.
     pub fn play_and_stay(self, animation: &str, fade: f32) -> bool {
         self.animate(1, animation, fade, 0.0)
     }
@@ -2199,7 +2200,8 @@ impl Object {
     /// as seen from the bone. It goes through others then, but `touched` says whom it touches. Returns
     /// false if that can't be.
     ///
-    /// The Inspector can do this too, under Attached.
+    /// The Inspector can do this too, under Attached. For something that is on the back first and in the
+    /// hand later, attach two of them there, and use `hide` and `show`.
     pub fn attach(self, to: Object, bone: &str) -> bool {
         let length = bone.len() as u32;
         unsafe { host::attach(self.0, to.0, bone.as_ptr(), length, std::ptr::null()) != 0 }
