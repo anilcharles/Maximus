@@ -246,11 +246,9 @@ impl World {
             let known = std::mem::take(&mut self.blases);
             let old = (&known[..], &self.resting[..]);
             let stand_ins = self.stand_ins.as_ref();
-            self.blases =
-                create_blases((device, queue), scene, data, old, stand_ins, self.detail);
+            self.blases = create_blases((device, queue), scene, data, old, stand_ins, self.detail);
             self.rest(known);
-            self.meshes =
-                create_meshes(device, scene, data, self.stand_ins.as_ref(), self.detail);
+            self.meshes = create_meshes(device, scene, data, self.stand_ins.as_ref(), self.detail);
         }
         if edit != Edit::Kept {
             self.tlas = create_tlas(device, scene);
@@ -880,12 +878,7 @@ fn create_blas(
 }
 
 /// Room for a mesh that still has to be prepared.
-fn empty_blas(
-    device: &wgpu::Device,
-    data: &SceneData,
-    mesh: usize,
-    detail: Detail,
-) -> wgpu::Blas {
+fn empty_blas(device: &wgpu::Device, data: &SceneData, mesh: usize, detail: Detail) -> wgpu::Blas {
     device.create_blas(
         &wgpu::CreateBlasDescriptor {
             label: Some("mesh"),
@@ -988,7 +981,14 @@ mod tests {
         let first = show(&mut library, &square);
         let (last, count) = (first.meshes.len() - 1, first.meshes.len());
         let mut data = SceneData::new(&gpu.device, &gpu.queue, &first);
-        let mut world = World::new(&gpu.device, &gpu.queue, &first, &data, Detail::Everything, false);
+        let mut world = World::new(
+            &gpu.device,
+            &gpu.queue,
+            &first,
+            &data,
+            Detail::Everything,
+            false,
+        );
         let mut go = |world: &mut World, scene: Scene| {
             let edit = data.edit(&gpu.device, &gpu.queue, &scene, 0.0, &Default::default());
             assert!(edit == Edit::ReplacedMeshes);

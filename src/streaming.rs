@@ -807,6 +807,7 @@ mod tests {
                 finest: mesh.lods.len(),
                 is_posed: false,
                 pose: 0,
+                repeated: None,
             })
             .collect();
         let meshes = (0..count)

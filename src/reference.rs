@@ -98,6 +98,7 @@ impl Reference {
             &renderer.scene,
             renderer.data(),
             Detail::Everything,
+            false,
         );
         let paths = PathSettings::default();
         let memory = Memory::new(device, paths.method, renderer.size());
@@ -660,6 +661,7 @@ impl Live {
                     &mut encoder,
                     &renderer.scene,
                     renderer.data(),
+                    frame.camera.position,
                     frame.time,
                     None,
                 );

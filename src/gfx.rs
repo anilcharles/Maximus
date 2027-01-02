@@ -555,7 +555,6 @@ mod tests {
             // These are only read as a part of the others.
             if [
                 "common.wgsl",
-                "finished_ground.wgsl",
                 "copies.wgsl",
                 "fog_before.wgsl",
                 "graph.wgsl",

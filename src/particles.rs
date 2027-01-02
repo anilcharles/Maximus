@@ -1552,7 +1552,14 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut renderer = Renderer::new(gpu, scene(change), format, glam::UVec2::splat(64));
         let (device, queue) = (&gpu.device, &gpu.queue);
-        let mut world = World::new(device, queue, &renderer.scene, renderer.data(), false);
+        let mut world = World::new(
+            device,
+            queue,
+            &renderer.scene,
+            renderer.data(),
+            crate::rays::Detail::Everything,
+            false,
+        );
         let mut traced = Traced::new(device, queue);
         for &time in times {
             let frame = Frame {
@@ -1571,7 +1578,14 @@ mod tests {
             };
             let mut encoder = device.create_command_encoder(&Default::default());
             let scene = &renderer.scene;
-            world.follow(&mut encoder, scene, renderer.data(), time, None);
+            world.follow(
+                &mut encoder,
+                scene,
+                renderer.data(),
+                moment.camera,
+                time,
+                None,
+            );
             let known = (renderer.frame_buffer(), renderer.data());
             traced.follow(device, queue, &mut encoder, known, &world, scene, moment);
             queue.submit([encoder.finish()]);

@@ -12,10 +12,7 @@ use crate::{
     demos::V8,
     dlss,
     editor::{Command, Editor, Mode, Page, Request},
-    editor_ui::{
-        COMMAND, DRAWN_AT, DRAWN_AT_NEEDS, EXPLAINED, SHIFT, capitalized, example_picture,
-        path_value, why_not,
-    },
+    editor_ui::{COMMAND, EXPLAINED, SHIFT, capitalized, example_picture, path_value, why_not},
     icons, mcp,
     path_settings::{GROUPS, NEEDED, OPTIONS, PathSettings},
     pictures::home,

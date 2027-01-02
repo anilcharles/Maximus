@@ -78,8 +78,8 @@ struct Frame {
     // How much there is on what lies below the sky, each from 0 to 1. x: water, y: snow, z: how many drops fall
     // into it. w: 1 if it is known what has a roof
     weather: vec4f,
-    // x: how many more pixels than one each pixel of an impostor may cover. y: with virtualized geometry,
-    // the largest error that can't be seen, for each meter from the camera. Otherwise 0.
+    // x: with virtualized geometry, the largest error that can't be seen, for each meter from the
+    // camera. Otherwise 0.
     savings: vec4f,
 }
 
@@ -394,9 +394,9 @@ fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
     if !uses(USE_IMPOSTORS) || stand_in == 0u {
         return false;
     }
-    // Every pixel of the pictures then covers at most one of the finished picture, or `savings.x` more.
+    // Every pixel of the pictures then covers at most one of the finished picture.
     let pixels = radius / length(center - frame.camera_position.xyz) / (2.0 * frame.slopes.w);
-    return pixels < 0.5 * f32(IMPOSTOR_TILE) * (1.0 + frame.savings.x);
+    return pixels < 0.5 * f32(IMPOSTOR_TILE);
 }
 
 // True if the camera sees the whole mesh of an object, and not its clusters. From this far away, a
@@ -404,7 +404,7 @@ fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
 // `error` is that of this version, see `MeshRange::simple_error`.
 fn is_drawn_whole(error: f32, center: vec3f, radius: f32, scale: f32) -> bool {
     let distance = max(length(center - frame.camera_position.xyz) - radius, 0.0);
-    return frame.savings.y <= 0.0 || error * scale <= frame.savings.y * distance;
+    return frame.savings.x <= 0.0 || error * scale <= frame.savings.x * distance;
 }
 
 // False if everything in the box around an object is behind what is drawn so far. `pyramid` is

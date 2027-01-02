@@ -5,7 +5,6 @@ use std::{
     ops::RangeInclusive,
     path::{Path, PathBuf, absolute},
     sync::{Arc, Mutex, PoisonError},
-    thread,
 };
 
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3, vec3};
@@ -37,7 +36,8 @@ use crate::{
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
     reusable::Reusable,
-    scene::{Beam, Character, Held, Light, LightKeys, Material, Motion, Scene, SharedMaterials,
+    scene::{
+        Beam, Character, Held, Light, LightKeys, Material, Motion, Scene, SharedMaterials,
         around_ellipse,
     },
     screens::ScreenAsset,
@@ -3176,48 +3176,6 @@ pub fn outer_points<'a>(vertices: impl Iterator<Item = &'a Vertex>) -> Vec<Vec3>
         }
     }
     points
-}
-
-const LANES: usize = 16;
-
-/// A few points next to each other, so that the processor can look at them all at once.
-struct Block([[f32; LANES]; 3]);
-
-impl Block {
-    /// The places that are left over repeat the first point.
-    fn new(points: &[Vec3]) -> Self {
-        let at = |lane: usize| points.get(lane).unwrap_or(&points[0]);
-        Self(std::array::from_fn(|axis| {
-            std::array::from_fn(|lane| at(lane)[axis])
-        }))
-    }
-
-    fn along(&self, direction: Vec3) -> [f32; LANES] {
-        let [x, y, z] = &self.0;
-        std::array::from_fn(|lane| {
-            x[lane] * direction.x + y[lane] * direction.y + z[lane] * direction.z
-        })
-    }
-}
-
-fn furthest(points: &[Vec3], blocks: &[Block], direction: Vec3) -> Option<Vec3> {
-    let mut most = [f32::NEG_INFINITY; LANES];
-    let mut from = [0u32; LANES];
-    for (number, block) in blocks.iter().enumerate() {
-        let along = block.along(direction);
-        for lane in 0..LANES {
-            let further = along[lane] > most[lane];
-            most[lane] = if further { along[lane] } else { most[lane] };
-            from[lane] = if further { number as u32 } else { from[lane] };
-        }
-    }
-    let lane = (0..LANES).max_by(|a, b| most[*a].total_cmp(&most[*b]))?;
-    let place = from[lane] as usize * LANES + lane;
-    // A place that was left over stands for the first point of its block.
-    points
-        .get(place)
-        .or_else(|| points.get(from[lane] as usize * LANES))
-        .copied()
 }
 
 #[cfg(test)]

@@ -17,7 +17,6 @@ use crate::{
     environment::Panorama,
     exposure::{self, Exposure, Meter},
     film,
-    finished_ground::{self, FinishedGround},
     gfx::{self, view},
     glass::{self, Glass},
     gpu::Gpu,
@@ -60,8 +59,7 @@ pub const HDR_FORMAT: Format = Format::Rgba16Float;
 /// Color, normal and motion. Glow follows in `HDR_FORMAT` if a material has some, and then what
 /// only some materials have in `TRAITS_FORMAT`. Must match
 /// `FragmentOutput` in gbuffer.wgsl.
-pub const GBUFFER_FORMATS: [Format; 3] =
-    [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
+const GBUFFER_FORMATS: [Format; 3] = [Format::Rgba8UnormSrgb, Format::Rgba16Float, MOTION_FORMAT];
 /// Two whole numbers, for `pack_traits` in common.wgsl.
 const TRAITS_FORMAT: Format = Format::Rg32Uint;
 /// The blocks that the view is cut into to sort lamps. Must match `CLUSTERS` in common.wgsl.
@@ -127,11 +125,6 @@ impl FrameUniform {
             ..Self::zeroed()
         }
     }
-
-    /// For `ground_pipelines`: as how far away materials are drawn.
-    pub fn look_from(&mut self, far: f32) {
-        self.lens.x = far;
-    }
 }
 
 /// Ways to do less that look about the same. Only changed to compare.
@@ -144,20 +137,14 @@ pub struct Savings {
     /// The same for the ground, as the camera sees it, in halves of a pixel that is drawn. Its material
     /// takes longest, and runs for whole groups of four pixels at the edges of each triangle.
     pub ground_error: f32,
-    /// How many pixels each pixel of an impostor may cover, in each direction.
-    pub impostor_pixels: f32,
-    /// The material of near ground is worked out once: see finished_ground.rs.
-    pub finished_ground: bool,
 }
 
 impl Default for Savings {
     fn default() -> Self {
         Self {
             shadows: true,
-            shadow_error: 2.0,
+            shadow_error: 4.0,
             ground_error: 1.0,
-            impostor_pixels: 1.0,
-            finished_ground: false,
         }
     }
 }
@@ -435,8 +422,6 @@ pub struct Renderer {
     /// For meshes seen from the front only, for those seen from both sides, and for those with
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
-    /// Made again after every edit.
-    finished_ground: Option<FinishedGround>,
     gbuffer_bindings: [wgpu::BindGroup; 3],
     /// Made when there is something that makes some.
     particles: Option<Particles>,
@@ -658,7 +643,6 @@ impl Renderer {
             measures: false,
             shown_at: None,
             gbuffer_pipelines,
-            finished_ground: None,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, extra),
             #[cfg(test)]
             image_pixel: None,
@@ -838,7 +822,6 @@ impl Renderer {
             virtualized.objects_replaced(&self.scene);
         }
         self.gbuffer_bindings = bind_gbuffer(device, &self.gbuffer_pipelines, shared);
-        self.finished_ground = None;
         if let Some(mut shadows) = shared.virtual_shadows.take() {
             shadows.images_replaced(&self.shadow_inputs());
             self.shared.virtual_shadows = Some(shadows);
@@ -961,11 +944,6 @@ impl Renderer {
         // bounced light then took 50 ms longer, and gigabytes more.
         let mut settings = settings;
         settings.switch("manylights", many_lights);
-        // Shadows have to fit what casts them, but bounced light doesn't.
-        let detail = match many_lights {
-            true => Detail::Everything,
-            false => Detail::Rough,
-        };
         // The shadows of lamps show single leaves.
         let simple = bounces && settings.has("simpleleaves") && !many_lights;
         let has_weather = self.scene.graphs.weather;
@@ -979,18 +957,17 @@ impl Renderer {
             (false, true) => Detail::Rough,
             _ => Detail::Everything,
         };
-        let known = self.shared.world.as_ref();
+        let known_world = self.shared.world.as_ref();
         // A detailed world makes bounced light slower and takes gigabytes in a large scene. But two
         // pictures can take turns, and only one of them may need it.
-        let is_too_fine = needs && known.is_some_and(|known| known.detail() > needed);
+        let is_too_fine = needs && known_world.is_some_and(|known| known.detail() > needed);
         self.shared.too_fine = if is_too_fine {
             self.shared.too_fine + 1
         } else {
             0
         };
-        let is_wrong = known.is_none_or(|known| {
-            needs && (known.detail() < needed || known.is_simple() != simple)
-        });
+        let is_wrong = known_world
+            .is_none_or(|known| needs && (known.detail() < needed || known.is_simple() != simple));
         if (needs || collides) && (is_wrong || self.shared.too_fine > TOO_FINE) {
             self.shared.too_fine = 0;
             let (device, queue) = (&self.device, &self.queue);
@@ -1454,7 +1431,7 @@ impl Renderer {
                 let has_roofs = f32::from(u8::from(self.roofs.is_some()));
                 Vec4::new(cover.wet, cover.snow, cover.drops, has_roofs)
             },
-            savings: Vec4::new(self.savings.impostor_pixels - 1.0, 0.0, 0.0, 0.0),
+            savings: Vec4::ZERO,
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
@@ -1482,8 +1459,8 @@ impl Renderer {
         views[visibility::LATE].1 = views[visibility::CAMERA].1;
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         let shadows = self.plan_shadows(frame, cascades);
-        // The soft edge of a shadow hides an error of two texels. With a virtual shadow map, only
-        // fog, water and particles look into this one.
+        // The soft edge of a shadow hides an error of two texels, and for plants four look the same. With
+        // a virtual shadow map, only fog, water and particles look into this one.
         let coarser = if self.targets.sun.is_some() {
             [12.0; 2]
         } else {
@@ -1521,7 +1498,9 @@ impl Renderer {
                 }
             },
         };
-        self.shared.visibility.update(&self.queue, views, kept, &given);
+        self.shared
+            .visibility
+            .update(&self.queue, views, kept, &given);
         self.detail = mesh_error;
         self.moved = Some(Moved {
             camera: frame.camera,
@@ -1740,7 +1719,7 @@ impl Renderer {
         let upscales = targets.upscaler.is_some();
         let wrong = [
             ("virtualizedgeometry", self.clustered),
-            ("streaming", shared.data.streams()),
+            ("streaming", shared.data.keeping() == Keeping::Near),
             ("impostors", flat),
             ("upscaling", upscales),
             (
@@ -1816,7 +1795,6 @@ impl Renderer {
             .is_some_and(|last| (self.shared.data).is_same_at(&self.scene, last.time, frame.time));
         let uniform = self.prepare(frame);
         self.stream_meshes(frame);
-        self.finish_ground(frame);
         if uses_tiles && reset && !self.loads_in_background {
             self.wait_for_tiles(uniform);
         }
@@ -1874,7 +1852,7 @@ impl Renderer {
         };
         let clusters = self.shared.virtualized.as_ref().filter(|_| self.clustered);
         let wrong = clusters.map_or(0.0, |clusters| clusters.error_of_whole(exact));
-        let place = std::mem::offset_of!(FrameUniform, savings) + size_of::<f32>();
+        let place = std::mem::offset_of!(FrameUniform, savings);
         (self.queue).write_buffer(
             &self.shared.frame_buffer,
             place as u64,
@@ -2542,7 +2520,14 @@ impl Renderer {
         probes.follow(frame.settings, frame.time);
         let place = frame.camera.position;
         let turns = self.bends_in_turns.then_some(place);
-        world.follow(&mut encoder, &self.scene, &shared.data, place, frame.time, turns);
+        world.follow(
+            &mut encoder,
+            &self.scene,
+            &shared.data,
+            place,
+            frame.time,
+            turns,
+        );
         self.queue.submit([encoder.finish()]);
         let write = |uniform: &FrameUniform| {
             let bytes = bytemuck::bytes_of(uniform);
@@ -2565,32 +2550,6 @@ impl Renderer {
             probes.next_turn(still)
         };
         write(&uniform);
-    }
-
-    /// Works out some of the ground around the camera, or all of it if nobody waits.
-    fn finish_ground(&mut self, frame: &Frame) {
-        if !self.savings.finished_ground {
-            self.finished_ground = None;
-            return;
-        }
-        let shared = &self.shared;
-        if self.finished_ground.is_none() {
-            self.finished_ground = FinishedGround::new(&finished_ground::Inputs {
-                device: &self.device,
-                scene: &self.scene,
-                data: &shared.data,
-                frame_buffer: &shared.frame_buffer,
-                visible: shared.visibility.visible(),
-            });
-        }
-        let Some(ground) = &mut self.finished_ground else {
-            return;
-        };
-        let gpu = (&self.device, &self.queue);
-        let (place, forward) = (frame.camera.position, frame.camera.forward());
-        while ground.update(gpu, &self.scene, &shared.data, place, forward) > 0
-            && !self.builds_in_background
-        {}
     }
 
     fn draw_gbuffer(
@@ -2665,13 +2624,6 @@ impl Renderer {
         } else {
             visibility::CAMERA
         };
-        let ground = (self.finished_ground.as_ref())
-            .filter(|_| !from_behind && !self.clustered && self.savings.finished_ground);
-        if let Some(ground) = ground {
-            ground.start(&mut pass);
-            let (visibility, data) = (&self.shared.visibility, &self.shared.data);
-            visibility.draw(&mut pass, data, view, |batch| ground.has(batch));
-        }
         for kind in 0..self.gbuffer_pipelines.len() {
             // The second doesn't leave out either side.
             let pipeline = if from_behind { kind.max(1) } else { kind };
@@ -2685,7 +2637,7 @@ impl Renderer {
                         (true, _) => 2,
                         (false, two_sided) => usize::from(two_sided),
                     };
-                    batch_kind == kind && ground.is_none_or(|ground| !ground.has(batch))
+                    batch_kind == kind
                 });
         }
     }
@@ -3162,56 +3114,6 @@ fn bind_gbuffer(
             resources.push((40, tracks.buffer.as_entire_binding()));
         }
         gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
-    })
-}
-
-/// What gbuffer.wgsl reads.
-pub fn surface_resources<'a>(
-    data: &'a SceneData,
-    frame_buffer: &'a wgpu::Buffer,
-    visible: wgpu::BindingResource<'a>,
-) -> Vec<(u32, wgpu::BindingResource<'a>)> {
-    let mut resources = vec![
-        (0, frame_buffer.as_entire_binding()),
-        (1, data.objects.as_entire_binding()),
-        (2, data.materials.as_entire_binding()),
-        (3, visible),
-        (4, data.uvs.as_entire_binding()),
-        (8, data.parameters.as_entire_binding()),
-        (9, data.vertices.as_entire_binding()),
-    ];
-    resources.extend(data.image_bindings([5, 6, 7]));
-    resources
-}
-
-/// The shaders of finished_ground.rs: what finishes ground, and what then reads it.
-pub fn ground_sources(graphs: &Graphs) -> [(String, String); 2] {
-    let (code, source) = (graphs.shader_code(), gbuffer_source(graphs));
-    // A tile is seen by the camera from anywhere, so how far away it is has to be fixed.
-    let far = "distance(p.position, frame.camera_position.xyz)";
-    // Seen from above, this has no edges where a direction would jump.
-    let normal = "encode_direction(surface.normal)";
-    let finish = (
-        code.replace(far, "frame.lens.x"),
-        source.replace(normal, "surface.normal.xz"),
-    );
-    let read = source + include_str!("shaders/finished_ground.wgsl");
-    [finish, (code, read)]
-}
-
-/// For `ground_sources`.
-pub fn ground_pipelines(device: &wgpu::Device, graphs: &Graphs) -> [wgpu::RenderPipeline; 2] {
-    let buffers = [Some(wgpu::VertexBufferLayout {
-        array_stride: size_of::<Vertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-    })];
-    let [finish, read] = ground_sources(graphs);
-    [(finish, "fs_main"), (read, "fs_ground")].map(|((code, source), fragment)| {
-        let module = gfx::shader_with(device, "ground", &code, &source);
-        let side = Some(wgpu::Face::Back);
-        let entries = ("vs_main", fragment);
-        create_gbuffer_pipeline(device, &module, side, entries, &buffers, &GBUFFER_FORMATS)
     })
 }
 
@@ -6458,35 +6360,6 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
-    fn many_lights_needs_lamps() {
-        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
-        if !World::is_possible(&gpu.device) {
-            return;
-        }
-        let canvas = Canvas::new(&gpu, SIZE);
-        for name in ["night", "outdoor"] {
-            let mut scene = crate::scenes::by_name(name).unwrap();
-            if name == "outdoor" {
-                scene.lights.clear();
-            }
-            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
-            let settings = Settings::parse("none+sun+lights+gi+manylights").unwrap();
-            let frame = Frame {
-                settings,
-                ..frame(&renderer, 0.0)
-            };
-            for _ in 0..2 {
-                renderer.draw(&canvas.view, &frame, None);
-            }
-            let has_lamps = name == "night";
-            let detail = renderer.shared.world.as_ref().unwrap().detail();
-            assert_eq!(detail == Detail::Everything, has_lamps, "{name}");
-            assert_eq!(renderer.targets.many_lights.is_some(), has_lamps, "{name}");
-        }
-    }
-
-    #[test]
-    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn a_bright_screen_only_changes_what_is_bright() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         let size = SIZE * 2;
@@ -6604,6 +6477,9 @@ mod tests {
         for _ in 0..3 {
             renderer.draw(&canvas.view, &frame, None);
         }
+        // And nothing has to be drawn.
+        let known = renderer.known_shadows.unwrap();
+        assert_eq!(known.drawn, [false; shadows::CASCADES]);
         let still = canvas.read(&gpu).unwrap();
         renderer.known_shadows = None;
         renderer.draw(&canvas.view, &frame, None);
@@ -6732,13 +6608,6 @@ mod tests {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .unwrap();
         }
-        // And nothing has to be drawn.
-        let known = renderer.known_shadows.unwrap();
-        assert_eq!(known.drawn, [false; shadows::CASCADES]);
-        let still = canvas.read(&gpu).unwrap();
-        renderer.known_shadows = None;
-        renderer.draw(&canvas.view, &frame, None);
-        assert!(still == canvas.read(&gpu).unwrap());
         let data = &renderer.shared.data;
         let wanted: Vec<u64> = data.meshes.iter().map(|mesh| mesh.pose).collect();
         assert_eq!(poses(&renderer), wanted);

@@ -169,24 +169,6 @@ pub fn cost(name: &str) -> (&'static str, Color32, String) {
             GO,
             text("that was in a forest with detailed trees. Simple scenes take as long as before."),
         ),
-        "occlusion" => (
-            "Saves time",
-            GO,
-            "Measured on a Mac with an M1 Max: in a large landscape, a frame is ready in about two \
-             thirds of the time.",
-        ),
-        "virtualshadows" => (
-            "Costs time",
-            WARNING,
-            "Measured on a Mac with an M1 Max: in a large landscape, a frame takes longer with it, \
-             mostly while the camera moves or plants sway.",
-        ),
-        "impostors" => (
-            "Saves time",
-            GO,
-            "Measured on a Mac with an M1 Max: a frame is ready sooner with it where there are \
-             many plants.",
-        ),
         "demandprobes" => (
             "up to 1.5 ms",
             GO,

@@ -2944,14 +2944,6 @@ pub const DRAWN_AT: &str = "How large the picture is drawn before Upscaling enla
 pub const DRAWN_AT_NEEDS: &str =
     "Only used with Upscaling. Without it, everything is drawn at full size.";
 
-/// What makes the picture large.
-pub fn upscaler_name(has_metal_fx: bool) -> &'static str {
-    match has_metal_fx {
-        true => "Uses MetalFX from Apple.",
-        false => "Uses the upscaler of Maximus, because MetalFX is not available.",
-    }
-}
-
 pub const NO_RAYS: &str = "This needs a graphics card with ray queries.";
 const PAGED: &str = "virtualshadows";
 /// What to say about a technique that this computer can't do.

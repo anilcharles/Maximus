@@ -410,8 +410,8 @@ fn upload<T: Pod>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::Color32;
     use crate::gpu::Gpu;
+    use egui::Color32;
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]

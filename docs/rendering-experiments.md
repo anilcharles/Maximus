@@ -20,9 +20,9 @@ illumination (GI) and reflections.
 | Geometry | Terrain carved by water and shaped by hand. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, simple leaves for light rays, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
-The first version was a forward renderer with 4× MSAA. Upscaling now does the«¦ antialiasing, with»
-«antialiasing:¦MetalFX or,» MetalFX on a Mac, and a shader of our own everywhere else. Who builds it
-themselves «can¦a» «have¦shader» «[NVIDIA¦of» «DLSS](#nvidia-dlss)¦our» «too.¦own.»
+The first version was a forward renderer with 4× MSAA. Upscaling now does the
+antialiasing: MetalFX on a Mac, and a shader of our own everywhere else. Who builds it
+themselves can have [NVIDIA DLSS](#nvidia-dlss) too.
 
 What the experiments need:
 
@@ -100,7 +100,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
    preset, because only large scenes need them, and so are voxel trees and hierarchical instancing. Virtual shadow maps are off in every preset
-   because they were slower in «Cinematic, because they cost time in¦the» «most¦mountains, see [below](#virtual-shadow-maps). Occlusion culling is on from High» «scenes.¦on.»
+   because they were slower in the mountains, see [below](#virtual-shadow-maps). Occlusion culling and impostors are on from High on.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset, because it takes about 5 ms longer on the M1 Max.
 6. **GTAO.** Done.
@@ -331,8 +331,8 @@ Cinematic also has fog that light shines through, clouds, contact shadows, scree
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
 not in the measurements below.
 
-The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. «¦These were made
-with MetalFX. »With all of these sets run one after
+The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. These were made
+with MetalFX. With all of these sets run one after
 the other, the graphics memory was 434 to 459 MiB.
 
 | Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
@@ -678,12 +678,12 @@ moved and an object was edited look the same as new ones (0.03 of 255 difference
 
 It takes about 140 MB of graphics memory, and a graphics card that can cut triangles off at the edge of a page (clip distances).
 Without that, the usual shadow maps stay on. A sun that turns all the time redraws all pages in each frame, which is
-likely slower than the usual shadow maps. Previews of cameras use the usual ones. «It¦Switch» «takes up to 6.1 ms¦them» on in the Render tab, or
+likely slower than the usual shadow maps. Previews of cameras use the usual ones. Switch them on in the Render tab, or
 with `--with high+virtualshadows`.
 
-**They are off in every preset, because they were slower in a large landscape.** On the M1 Max, «see¦at 2056×1290, at a lake with»
-«"What every setting¦dense grass in the mountains (1.8 million objects), a frame of High took 59 ms» «costs",¦with the usual shadow maps and 58 ms with
-virtual» ones while the camera stood still, and 78 and 124 ms while it moved. Virtual ones also took about 7 ms more of the
+**They are off in every preset, because they were slower in a large landscape.** On the M1 Max, at 2056×1290, at a lake with
+dense grass in the mountains (1.8 million objects), a frame of High took 59 ms with the usual shadow maps and 58 ms with
+virtual ones while the camera stood still, and 78 and 124 ms while it moved. Virtual ones also took about 7 ms more of the
 processor's time. In Cinematic, which has wind, a frame there took 431 ms, 323 of them for drawing pages: every page that a
 swaying plant within 20 m touches is drawn again in each frame. That wind is the reason is likely, but not measured on
 its own.
@@ -1458,6 +1458,30 @@ program:
 `streaming` decides first what fits, so that it settles. That works in a test, where the version before never
 settled. While moving at the lake, the processor is still busy for 37 ms in each frame.
 
+Four more, again by turns in one program. These are medians, with the lowest and highest run, in ms. There
+were three runs of each, but at the lake while moving only two of all but the first.
+
+| | Start, still | Start, moving | Lake, still | Lake, moving |
+|---|---|---|---|---|
+| Before | 25.9 (25.7–26.8) | 32.4 (32.0–34.6) | 44.2 (44.1–44.7) | 58.1 (57.8–59.8) |
+| 1. Plants in shadow maps wrong by up to 4 texels, not 2 | 26.2 (26.2–27.2) | 32.1 (31.8–33.1) | 43.7 (43.4–47.4) | 53.5 (53.5–53.6) |
+| 2. Ground wrong by up to a drawn pixel, not half of one | 23.4 (22.7–23.7) | 28.8 (28.6–29.2) | 39.6 (38.0–40.2) | 55.0 (54.2–55.8) |
+| The same, by up to two | 22.1 (21.4–22.2) | 28.1 (28.0–28.8) | 38.1 (37.4–38.7) | 52.3 (51.7–52.8) |
+| 3. Impostors whose pixels cover up to 1.5 × 1.5 pixels | 26.2 (26.0–26.3) | 31.9 (31.8–32.0) | 43.2 (43.1–45.5) | 58.6 (58.2–59.0) |
+| The same, up to 2 × 2 | 26.1 (25.7–26.6) | 32.1 (32.0–32.1) | 45.0 (43.5–45.2) | 57.6 (56.9–58.4) |
+| 4. Near ground drawn from above once, and then read | 26.9 (26.3–27.6) | 32.8 (32.7–33.3) | 43.8 (41.0–44.4) | 58.3 (57.9–58.7) |
+
+1. **Kept:** 4.6 ms less where the shadow maps are drawn again. The picture at the lake looks the same while the
+   camera stands still. While it moves, no two runs look the same, so that was not compared.
+2. **Off:** faster everywhere, but ridges and rocks far away lose small detail. `--compare` can still try it with
+   `high~ground2`.
+3. **Taken out:** not faster than the runs differ, and trees far away got thinner and blurred.
+4. **Taken out:** not faster than the runs differ. It was six maps of 1024² texels around the camera, the finest
+   with 1.5 cm for each. It only reaches about 245 m, and at the start the camera is too high above the ground for it.
+
+They were not measured together. While the camera moves fast between trees, places whose probes are not lit yet
+are too bright for a moment.
+
 What is uncertain: a virtual machine and a browser ran on the same computer, and the rounds differ by up to
 9 ms with streaming and 4 ms without. That `manylights` does nothing without lamps is not measured yet.
 
@@ -1516,10 +1540,9 @@ What is uncertain: a virtual machine and a browser ran on the same computer, and
   quickly can show it for a moment.
 - Where the camera gets to faster than the probes are lit, the even light of the sky stands in for them. So a dark room can be too bright for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
-- «¦Without MetalFX, or once it failed because the graphics card gave up on a frame, a shader of our own
-  upscales (`src/shaders/upscale.wgsl`). How it looks next to MetalFX is not
-  measured yet.
-- »Objects with **Emissive** are seen but light nothing. The lamp inside them does that, in the reference too.
+- Without MetalFX, or once it failed because the graphics card gave up on a frame, a shader of our own
+  upscales (`src/shaders/upscale.wgsl`).
+- Objects with **Emissive** are seen but light nothing. The lamp inside them does that, in the reference too.
   Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which
   finds small ones only by chance: they give noise, and a lamp is better there.
 - Leaves and grass in the test scenes let no light through, in the reference too. Imported ones and

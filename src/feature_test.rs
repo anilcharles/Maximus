@@ -24,6 +24,7 @@ use crate::{
     profiler::Profiler,
     renderer::{Frame, Renderer, Savings},
     scene::{Object, Scene},
+    scene_data::Keeping,
     settings::Settings,
 };
 
@@ -51,9 +52,6 @@ const NO_SHADOWS_KEPT: &str = "~redrawn";
 /// The same, with another number in `Savings`, such as `high~shadows4`.
 const SHADOW_ERROR: &str = "~shadows";
 const GROUND_ERROR: &str = "~ground";
-const IMPOSTOR_PIXELS: &str = "~flat";
-/// The same, with the material of near ground worked out only once.
-const FINISHED_GROUND: &str = "~finished";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
 /// for much longer, and nothing else on the screen moves until then.
 const TOO_LONG: f64 = 1.0;
@@ -218,8 +216,6 @@ fn savings(name: &str) -> Result<Savings, String> {
         shadows: !name.contains(NO_SHADOWS_KEPT),
         shadow_error: number(name, SHADOW_ERROR, usual.shadow_error)?,
         ground_error: number(name, GROUND_ERROR, usual.ground_error)?,
-        impostor_pixels: number(name, IMPOSTOR_PIXELS, usual.impostor_pixels)?,
-        finished_ground: name.contains(FINISHED_GROUND),
     })
 }
 
@@ -271,7 +267,7 @@ impl Test<'_> {
                 };
                 self.renderer.builds_in_background = number > 0;
                 let before = Instant::now();
-                self.renderer.stream(settings.has("streaming"));
+                self.renderer.keep(Keeping::of(&settings));
                 self.renderer.draw(&self.canvas.view, &frame, None);
                 self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
                 let most = if number < FIRST { LONGEST } else { TOO_LONG };
@@ -320,7 +316,7 @@ impl Test<'_> {
             // window.
             self.renderer.builds_in_background = number > 0;
             let before = Instant::now();
-            self.renderer.stream(settings.has("streaming"));
+            self.renderer.keep(Keeping::of(&settings));
             let profiler = is_timed.then_some(&mut self.profiler);
             self.renderer.draw(&self.canvas.view, &frame, profiler);
             let sent = before.elapsed();

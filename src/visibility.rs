@@ -218,7 +218,8 @@ impl Foreseen {
                     if size > 1.01 && !is_large || size < 0.99 && is_large {
                         continue;
                     }
-                    let allowed = distances.map(|distance| (per_meter * distance + always) / ball.scale);
+                    let allowed =
+                        distances.map(|distance| (per_meter * distance + always) / ball.scale);
                     wanted[first + ball.batch] |= versions(data, ball.batch, allowed);
                 }
             }

@@ -117,6 +117,7 @@ pub struct MeshRange {
 }
 
 /// A mesh that is drawn as copies of its parts when it is close. See instancing.rs.
+#[derive(Clone)]
 pub struct Repeated {
     /// How many of its versions are made of parts. In `MeshRange::lods`, those are the first one that
     /// is whole instead, for everything that can't draw copies.
@@ -124,6 +125,7 @@ pub struct Repeated {
     pub parts: Vec<RepeatedPart>,
 }
 
+#[derive(Clone)]
 pub struct RepeatedPart {
     /// As many as `Repeated::lods`.
     pub lods: Vec<Range<u32>>,

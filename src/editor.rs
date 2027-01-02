@@ -788,6 +788,7 @@ impl Editor {
             can_path_trace: false,
             devices: Devices::default(),
             can_bounce_light: false,
+            clusters_fit: true,
             can_dlss: false,
             automatic_dlss: 0,
             most_frames: 1,

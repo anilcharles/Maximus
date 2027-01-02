@@ -4809,37 +4809,6 @@ pub mod tests {
     }
 
     #[test]
-    fn the_shaders_of_finished_ground_can_be_read() {
-        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
-
-        let mut graphs = crate::materials::Graphs::default();
-        let mut still = Graph::default();
-        let color = still.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
-        still.set(color, "image", Value::Number(1.0)).ok();
-        let output = Kind::WorldAlignedTexture.info().outputs[0].id;
-        still.connect(color, output, 1, "base_color").unwrap();
-        let mut turning = still.clone();
-        let time = turning.add(Kind::Time, [0.0; 2]).unwrap();
-        turning.connect(time, "out", 1, "roughness").unwrap();
-        let numbers = [still, turning].map(|graph| graphs.add_code(&graph.compile(None)).unwrap());
-        assert_eq!(
-            numbers.map(|number| graphs.is_same_from_everywhere(number)),
-            [true, false]
-        );
-        let [finish, read] = crate::renderer::ground_sources(&graphs);
-        assert!(finish.0.contains("frame.lens.x") && finish.1.contains("surface.normal.xz"));
-        for (code, source) in [finish, read] {
-            let source = crate::gfx::full_source(&code, &source);
-            let module = wgpu::naga::front::wgsl::parse_str(&source)
-                .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
-            let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
-            if let Err(error) = validator.validate(&module) {
-                panic!("{}", error.emit_to_string(&source));
-            }
-        }
-    }
-
-    #[test]
     fn a_shading_model_says_which_inputs_count() {
         let inputs = Kind::Material.info().inputs;
         for shading in Shading::ALL {
