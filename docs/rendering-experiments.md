@@ -1002,6 +1002,7 @@ What is uncertain: a virtual machine and a browser ran on the same computer, and
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.
+- Where the camera gets to faster than the probes are lit, the even light of the sky stands in for them. So a dark room can be too bright for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Without MetalFX, or once it failed because the graphics card gave up on a frame, a shader of our own
   upscales (`src/shaders/upscale.wgsl`). How it looks next to MetalFX is not

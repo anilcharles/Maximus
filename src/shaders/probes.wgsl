@@ -43,8 +43,11 @@ struct ProbeLight {
     mirrored: vec3f,
     // How much of it is known, from 0 to 1. The light has been multiplied by it.
     known: f32,
-    // False if no probe nearby was ever lit.
+    // False if no probe nearby was ever lit, or those that were know too little while others wait. Then the
+    // light of the sky stands in.
     ready: bool,
+    // A probe nearby was not lit yet.
+    waits: bool,
 }
 
 // How much a probe counts for a surface. `facing`: the cosine of the angle to it. `known`: how far it
@@ -92,6 +95,7 @@ fn probe_level_light(
         let probe = probe_index(level, cell);
         let state = probe_states[probe];
         if state.w == 0 || any(state.xyz != cell) {
+            sum.waits = true;
             continue;
         }
         sum.ready = true;
@@ -112,10 +116,11 @@ fn probe_level_light(
             probe_place(probe, LIGHT_TILE, light_size, mirrored), 0.0).rgb;
         sum.known += weight;
     }
-    // Hardly any probe sees the surface: rather ask a coarser grid.
-    let known = saturate(sum.known * 1.0e5);
+    // Hardly any probe sees the surface: rather ask a coarser grid. Sooner if others still wait, which
+    // may see it better.
+    let known = saturate(sum.known * select(1.0e5, 10.0, sum.waits));
     let scale = known / max(sum.known, 1e-12);
-    return ProbeLight(sum.diffuse * scale, sum.mirrored * scale, known, sum.ready);
+    return ProbeLight(sum.diffuse * scale, sum.mirrored * scale, known, sum.ready, sum.waits);
 }
 
 // How far a place is inside a grid, from 0 at its edge to 1.
@@ -140,10 +145,15 @@ fn probe_light_at(position: vec3f, normal: vec3f, view: vec3f, mirrored: vec3f) 
         sum.mirrored += share * light.mirrored;
         sum.known += share * light.known;
         sum.ready |= light.ready;
+        sum.waits |= light.waits;
         if sum.known > 0.99 {
             break;
         }
     }
+    // The probes that see the surface may only wait for their turn. Those that were lit before them, but are
+    // inside something solid or behind it, say nothing then: shadows would be black where a camera gets to
+    // faster than the probes.
+    sum.ready &= sum.known > 0.5 || !sum.waits || !uses(USE_SKY);
     // Beyond the probes there is only the even light of the sky. But where they can't see a
     // surface, the sky surely doesn't reach it either.
     let reached = inside_level(PROBE_LEVELS - 1u, position);
