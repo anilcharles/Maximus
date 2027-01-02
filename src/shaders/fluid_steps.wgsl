@@ -94,6 +94,12 @@ fn move_air(@builtin(global_invocation_id) id: vec3u) {
     textureStore(result, id, vec4f(speed, 0.0));
 }
 
+// If a place, in meters from the corner, is in the box that gives it off
+fn in_source(place: vec3f) -> f32 {
+    let away = abs(place - fluid.source) - fluid.source_half;
+    return saturate(0.5 - max(away.x, max(away.y, away.z)) / fluid.cell);
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn find_outflow(@builtin(global_invocation_id) id: vec3u) {
     let at = vec3i(id);
@@ -101,6 +107,7 @@ fn find_outflow(@builtin(global_invocation_id) id: vec3u) {
     out += flow(at + vec3i(1, 0, 0)).x - flow(at - vec3i(1, 0, 0)).x;
     out += flow(at + vec3i(0, 1, 0)).y - flow(at - vec3i(0, 1, 0)).y;
     out += flow(at + vec3i(0, 0, 1)).z - flow(at - vec3i(0, 0, 1)).z;
+    out -= 2.0 * fluid.spread * in_source((vec3f(id) + 0.5) * fluid.cell);
     // The pressure of the step before is a good start.
     let old = at + vec3i(round(fluid.shift));
     var before = 0.0;
@@ -184,8 +191,7 @@ fn move_matter(@builtin(global_invocation_id) id: vec3u) {
     now.x *= exp(-fluid.fading * fluid.step);
     if fluid.strength > 0.0 {
         let place = at * fluid.cell;
-        let away = abs(place - fluid.source) - fluid.source_half;
-        let inside = saturate(0.5 - max(away.x, max(away.y, away.z)) / fluid.cell);
+        let inside = in_source(place);
         // It comes in tongues that move about.
         let world = (fluid.corner + place) / max(fluid.source_half.x + fluid.source_half.z, 0.05);
         let chance = textureSampleLevel(particle_noise, particle_sampler,

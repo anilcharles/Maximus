@@ -56,6 +56,10 @@ pub struct ChangeParticles {
     /// For rain and snow: they fall around the camera wherever it is, and the scale says how far. Without it,
     /// they only fall in the object's box.
     around_camera: Option<bool>,
+    /// For smoke and fire: air that really flows, curls and goes around what is in its way, instead of soft
+    /// balls. Only the four nearest to the camera, and not in Path Traced. Then burst, trail, end_size,
+    /// end_opacity and on_hit do nothing.
+    volume: Option<bool>,
 }
 
 /// So that null is something else than nothing.
@@ -99,6 +103,9 @@ pub fn change_particles(editor: &mut Editor, given: ChangeParticles) -> Result<O
             &[("around_camera", given.around_camera.is_some())],
         ),
     ];
+    if given.volume.is_some() && !matches!(kind, Kind::Smoke | Kind::Fire) {
+        return Err("Only smoke and fire can be a volume.".into());
+    }
     let mut useless =
         (useless.iter().filter(|(is_useless, _)| *is_useless)).flat_map(|(_, all)| *all);
     if let Some((useless, _)) = useless.find(|(_, is_given)| *is_given) {
@@ -132,6 +139,7 @@ pub fn change_particles(editor: &mut Editor, given: ChangeParticles) -> Result<O
     }
     new.end_color = given.end_color.unwrap_or(new.end_color);
     new.around_camera = given.around_camera.unwrap_or(new.around_camera);
+    new.volume = given.volume.unwrap_or(new.volume);
     object.particles = Some(new);
     object.check()?;
     let answer = shown_particles(&object).unwrap_or_default();

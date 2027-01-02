@@ -910,6 +910,14 @@ nothing has to be sorted, and smoke throws shadows, shows in mirrors and glass, 
 The denoiser only knows surfaces, so it would take fire and sparks for noise. While it is on, they are drawn on its picture
 without any noise: each particle is lit once with rays, and each pixel puts the nearest twelve that it sees in order.
 
+**Smoke and fire as volumes.** With **Volume** in the Inspector, smoke and fire are air that flows instead of soft balls. Each
+has a grid of up to 104 cells in height around it. In steps of 1/60 s, the graphics card carries heat and smoke along, lifts what is hot,
+lets it whirl and finds the pressure that keeps air from piling up ("Stable Fluids", Stam, 1999, with the whirls of Fedkiw et al., 2001, and the
+MacCormack step of Selle et al., 2008). A ray along each axis of a cell finds what is solid, so flames spread below a ceiling and smoke goes around
+a beam. Sun, sky and lamps get into it through its own smoke. The four nearest are drawn like that, up to 40 times their
+height away, for about 8 to 16 MB each. The others, and all in Path Traced, are particles. It can't be shown at any time at once: after a jump it burns for 2.5 seconds
+first, so a picture only looks the same again if time went on in the same way. It throws no shadow on the ground in Realtime. **Not timed on a real graphics card.**
+
 Not in it: in Realtime they cast no shadows, lamps shine on them through walls, and mirrors and water don't show them. Depth of
 field and motion blur take them for a part of what is behind them, and so does upscaling, which can smear them a little. Leaves
 and everything else with holes don't stop them, nor does what glows, and without a graphics card that follows rays, nothing does. There are no

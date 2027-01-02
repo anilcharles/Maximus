@@ -40,6 +40,11 @@ struct Fluid {
     reach: f32,
     // If `solid` is known
     has_solid: f32,
+    // How much room what comes out takes, in meters a second for each cell
+    spread: f32,
+    unused_1: f32,
+    unused_2: f32,
+    unused_3: f32,
 }
 
 @group(0) @binding(30) var<uniform> fluid: Fluid;

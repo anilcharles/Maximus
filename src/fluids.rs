@@ -65,6 +65,8 @@ struct FluidData {
     seed: f32,
     reach: f32,
     has_solid: f32,
+    spread: f32,
+    unused: [f32; 3],
 }
 
 /// The emitters that are drawn as volumes, the nearest first.
@@ -116,7 +118,7 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
         fit(wide + lean.z.abs()),
     );
     let cells = cells.max(size).min(IVec3::splat(MOST_CELLS as i32));
-    let low = middle + lean * 0.5 - Vec3::new(0.0, half.y + reach * 0.08, 0.0);
+    let low = middle + lean * 0.5 - Vec3::new(0.0, half.y + (reach * 0.08).max(cell), 0.0);
     let all = cells.as_vec3() * cell;
     let corner = low - Vec3::new(all.x, 0.0, all.z) * 0.5;
     // In whole cells, so that nothing gets blurred when it moves along.
@@ -153,6 +155,10 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
         seed: (emitter.seed % 1000) as f32 * 0.001,
         reach,
         has_solid: 0.0,
+        // Little of it for what rises by itself, and much in an explosion.
+        spread: settings.spread * settings.spread * strength.min(3.0) * rise * cell
+            / half.min_element().max(cell),
+        unused: [0.0; 3],
     }
 }
 
@@ -171,6 +177,8 @@ struct Grid {
     seed: u32,
     /// What it was made for: nothing of it fits another size of cells.
     data: FluidData,
+    /// What was asked for in the last picture, and when that was.
+    asked: (FluidData, f32),
     /// Until when it was moved on.
     time: f32,
     velocity: [TextureView; 2],
@@ -213,6 +221,7 @@ impl Grid {
         Self {
             seed,
             data,
+            asked: (data, f32::MIN),
             time,
             velocity: two("air"),
             matter: two("smoke and heat"),
@@ -308,21 +317,20 @@ impl Fluids {
                 grid.data.cell == now.cell
                     && grid.data.cells == now.cells
                     && (-1e-4..1.0).contains(&(moment.time - grid.time))
+                    // Edited while time stands still
+                    && (moment.time != grid.asked.1 || grid.asked.0 == now)
             };
             let at = match found.filter(|&at| goes_on(&self.grids[at])) {
                 Some(at) => at,
                 None => {
                     self.grids.retain(|grid| grid.seed != emitter.seed);
-                    let (fresh, began) = match found {
-                        // A plume that only needs a larger grid would start anew too, which is rare.
-                        _ => (now, moment.time - FIRST_STEPS as f32 * FIRST_STEP),
-                    };
-                    self.grids
-                        .push(Grid::new(device, emitter.seed, fresh, began));
+                    let began = moment.time - FIRST_STEPS as f32 * FIRST_STEP;
+                    self.grids.push(Grid::new(device, emitter.seed, now, began));
                     self.grids.len() - 1
                 }
             };
             let grid = &mut self.grids[at];
+            grid.asked = (now, moment.time);
             let behind = moment.time - grid.time;
             let (count, step) = match behind > 1.0 {
                 true => (FIRST_STEPS, FIRST_STEP),
@@ -501,4 +509,88 @@ fn run(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &bindings, &[]);
     pass.dispatch_workgroups(x, y, z);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        animation::Moves,
+        document::{self, Document, Library, Shape},
+        particle_settings::Timing,
+    };
+
+    fn still() -> Moment {
+        Moment {
+            time: 1.0,
+            wind: glam::Vec2::ZERO,
+            camera: Vec3::ZERO,
+            has_volumes: true,
+        }
+    }
+
+    fn scene(count: usize, change: impl Fn(&mut document::Object)) -> Scene {
+        let mut document = Document::default();
+        for number in 0..count {
+            let mut object = document::Object::new(Shape::Fire);
+            object.name = format!("Fire {number}");
+            object.position = Vec3::new(0.0, 0.5, 3.0 * number as f32);
+            let mut settings = object.particle_settings().unwrap();
+            settings.volume = true;
+            object.particles = Some(settings);
+            change(&mut object);
+            document.objects.push(object);
+        }
+        Library::new().scene(&document, Moves::Game)
+    }
+
+    #[test]
+    fn only_the_nearest_are_volumes() {
+        let scene = scene(7, |_| ());
+        let moment = Moment {
+            camera: Vec3::new(0.0, 1.0, 18.0),
+            ..still()
+        };
+        assert_eq!(shown(&scene, moment), [6, 5, 4, 3]);
+        let away = Moment {
+            camera: Vec3::splat(5000.0),
+            ..moment
+        };
+        assert!(shown(&scene, away).is_empty());
+    }
+
+    #[test]
+    fn a_grid_has_room_for_what_rises_in_it() {
+        for (reach, side) in [(0.3, 0.1), (1.0, 0.5), (30.0, 4.0), (1.0, 40.0)] {
+            let scene = scene(1, |object| {
+                object.reach = reach;
+                object.scale = Vec3::splat(side);
+            });
+            let moment = Moment {
+                wind: glam::Vec2::new(4.0, 1.0),
+                ..still()
+            };
+            let data = plan(&scene.emitters[0], &scene, moment, 1.0, IVec3::ZERO);
+            let size = data.cells * data.cell;
+            assert!(data.cells.max_element() <= MOST_CELLS as f32, "{data:?}");
+            assert!(size.y > reach + data.source.y, "{data:?}");
+            let low = data.source - data.source_half;
+            let high = data.source + data.source_half;
+            assert!(
+                low.cmpge(Vec3::ZERO).all() && high.cmple(size).all(),
+                "{data:?}"
+            );
+            assert!(data.strength > 0.5);
+        }
+    }
+
+    #[test]
+    fn a_burst_takes_only_a_moment() {
+        let scene = scene(1, |object| {
+            object.particles.as_mut().unwrap().timing = Timing::Once;
+        });
+        let fire = &scene.emitters[0];
+        assert!(fire.gives_off(0.1) > 1.0);
+        assert_eq!(fire.gives_off(0.5), 0.0);
+    }
 }
