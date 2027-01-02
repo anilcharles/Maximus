@@ -847,7 +847,7 @@ Options:
                        --bench measures several, separated by commas
   --out DIR            where --bench saves its results, and --last-light its
                        pictures (default: target/bench)
-  --pictures-only      let --bench skip the timing, or --last-light save
+  --pictures-only      let --bench and --compare skip the timing, or --last-light save
                        pictures instead of opening the game
   --quick              let --bench use short runs and one picture for each scene
   --size WIDTHxHEIGHT  how large the pictures of --bench are, and the one of
@@ -997,6 +997,7 @@ impl Arguments {
                 settings: self.settings.clone(),
                 views: self.views.clone(),
                 size: self.size,
+                pictures_only: self.pictures_only,
             })?,
             Some("--bench") => bench::run(&bench::Options {
                 dir: self.out.clone().into(),

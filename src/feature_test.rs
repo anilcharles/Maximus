@@ -1,7 +1,13 @@
 //! Measures whether a technique is worth its time: the same scene with and without it, in turns, from
 //! the same places. A run only counts if what it measured was really drawn.
 
-use std::{error::Error, fs::OpenOptions, io::Write, path::PathBuf, time::Instant};
+use std::{
+    error::Error,
+    fs::OpenOptions,
+    io::Write,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use glam::{UVec2, Vec3};
 use serde_json::{Value, json};
@@ -25,6 +31,8 @@ use crate::{
 const LENGTH: (u32, u32) = (30, 50);
 /// Runs that count, of each kind.
 const RUNS: usize = 3;
+/// How often a picture is saved along the path of a camera, in frames.
+const PICTURES: u32 = 30;
 /// More than this, and something is wrong with the computer or the scene.
 const MOST_RUNS: usize = 6;
 /// How fast the camera moves to the side, in meters per second, and for how long in one direction.
@@ -68,6 +76,8 @@ pub struct Options {
     /// As `name:x,y,z:x,y,z`, from where and to where. None is the view that the scene was saved with.
     pub views: Vec<String>,
     pub size: UVec2,
+    /// Saves pictures of every view and along every path, and measures nothing.
+    pub pictures_only: bool,
 }
 
 fn place(text: &str) -> Option<Vec3> {
@@ -201,6 +211,18 @@ fn number(name: &str, what: &str, usual: f32) -> Result<f32, String> {
         .map_err(|_| format!("no number after {what} in {name:?}"))
 }
 
+/// What the name of some settings says after the techniques.
+fn savings(name: &str) -> Result<Savings, String> {
+    let usual = Savings::default();
+    Ok(Savings {
+        shadows: !name.contains(NO_SHADOWS_KEPT),
+        shadow_error: number(name, SHADOW_ERROR, usual.shadow_error)?,
+        ground_error: number(name, GROUND_ERROR, usual.ground_error)?,
+        impostor_pixels: number(name, IMPOSTOR_PIXELS, usual.impostor_pixels)?,
+        finished_ground: name.contains(FINISHED_GROUND),
+    })
+}
+
 struct Test<'a> {
     gpu: &'a Gpu,
     renderer: Renderer,
@@ -218,6 +240,53 @@ impl Test<'_> {
         };
         let counts: Vec<_> = scene.meshes.iter().map(|mesh| count(mesh)).collect();
         scene.objects.iter().map(|object| counts[object.mesh]).sum()
+    }
+
+    /// Draws a view without moving, and then the path to one side, and saves what it looks like.
+    fn save_pictures(
+        &mut self,
+        start: &Camera,
+        ground: &[Option<f32>],
+        settings: Settings,
+        (folder, view, name): (&Path, &str, &str),
+    ) -> Result<(), Box<dyn Error>> {
+        for moves in [false, true] {
+            let last = if moves {
+                (TURN * 60.0) as u32
+            } else {
+                LENGTH.0
+            };
+            for number in 0..=last {
+                let time = number as f32 / 60.0;
+                let camera = if moves {
+                    moved(start, time, ground)
+                } else {
+                    *start
+                };
+                let frame = Frame {
+                    camera,
+                    time,
+                    settings,
+                    grid: false,
+                };
+                self.renderer.builds_in_background = number > 0;
+                let before = Instant::now();
+                self.renderer.stream(settings.has("streaming"));
+                self.renderer.draw(&self.canvas.view, &frame, None);
+                self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+                let most = if number < FIRST { LONGEST } else { TOO_LONG };
+                if before.elapsed().as_secs_f64() > most {
+                    return Err(format!("{view}, {name}: {TOO_SLOW}").into());
+                }
+                let file = match moves {
+                    true if number % PICTURES == 0 => format!("{view}-path{number:03}-{name}.png"),
+                    false if number == last => format!("{view}-still-{name}.png"),
+                    _ => continue,
+                };
+                self.canvas.read(self.gpu)?.save(&folder.join(file))?;
+            }
+        }
+        Ok(())
     }
 
     /// Draws the frames of one run, and returns what it found with the picture of the last one.
@@ -344,6 +413,15 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             "{view}: the camera is at {}, the ground at {ground:?}",
             camera.position
         );
+        if options.pictures_only {
+            for (name, settings) in &settings {
+                test.renderer.allow_metal_fx(!name.contains(OWN));
+                test.renderer.savings = savings(name)?;
+                let names = (pictures.as_path(), view.as_str(), *name);
+                test.save_pictures(camera, &ground, *settings, names)?;
+            }
+            continue;
+        }
         for moves in [false, true] {
             let all: Vec<_> = (std::iter::once((*base, *without)))
                 .chain(others.iter().copied())
@@ -356,14 +434,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
                         continue;
                     }
                     test.renderer.allow_metal_fx(!name.contains(OWN));
-                    let usual = Savings::default();
-                    test.renderer.savings = Savings {
-                        shadows: !name.contains(NO_SHADOWS_KEPT),
-                        shadow_error: number(name, SHADOW_ERROR, usual.shadow_error)?,
-                        ground_error: number(name, GROUND_ERROR, usual.ground_error)?,
-                        impostor_pixels: number(name, IMPOSTOR_PIXELS, usual.impostor_pixels)?,
-                        finished_ground: name.contains(FINISHED_GROUND),
-                    };
+                    test.renderer.savings = savings(name)?;
                     let (mut result, picture) =
                         test.run(camera, moves.then_some(&ground[..]), *settings)?;
                     let is_good = result["wrong"].as_array().is_some_and(Vec::is_empty);
