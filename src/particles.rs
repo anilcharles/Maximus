@@ -20,6 +20,7 @@ use glam::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use wgpu::{BufferUsages as Usage, TextureView};
 
 use crate::{
+    fluids::{self, Fluids},
     gfx::{self, view},
     particle_settings::{Kind, OnHit, ParticleSettings, Said, SharedSaid, Timing},
     profiler::Profiler,
@@ -167,6 +168,36 @@ impl Flow {
 const BURST_NUMBERS: i64 = 1 << 17;
 
 impl Emitter {
+    /// If it is drawn by fluids.rs where that is possible.
+    pub fn is_volume(&self) -> bool {
+        self.settings.volume && matches!(self.kind, Kind::Smoke | Kind::Fire)
+    }
+
+    /// The age of the newest burst that is seen, and where it is if a script said that.
+    pub fn last_burst(&self, time: f32) -> Option<(f32, Option<Mat4>)> {
+        let bursts = self.bursts(f64::from(time)).into_iter();
+        let newest = bursts.min_by(|a, b| a.age.total_cmp(&b.age))?;
+        Some((newest.age as f32, newest.place))
+    }
+
+    /// How much comes out right now, where 1 is usual.
+    pub fn gives_off(&self, time: f32) -> f32 {
+        // A burst takes a moment.
+        const BURST: f64 = 0.25;
+        let time = f64::from(time);
+        let steady = match self.settings.timing == Timing::Steady {
+            true => {
+                let flows = self.flows().into_iter();
+                let now = flows.filter(|flow| flow.since <= time && time < flow.until);
+                now.map(|flow| flow.rate / self.rate_of_one()).sum::<f64>() as f32
+            }
+            false => 0.0,
+        };
+        let bursts = self.bursts(time).into_iter();
+        let bursts = bursts.filter(|burst| burst.age < BURST);
+        steady + bursts.map(|burst| 1.5 * burst.amount.max(0.0)).sum::<f32>()
+    }
+
     /// If it matters what is in their way.
     pub fn hits(&self) -> bool {
         self.settings.on_hit != OnHit::Pass && self.kind != Kind::Dust
@@ -425,15 +456,24 @@ pub struct Moment {
     pub time: f32,
     pub wind: Vec2,
     pub camera: Vec3,
+    /// If some are drawn by fluids.rs instead.
+    pub has_volumes: bool,
 }
 
 /// The particles of all emitters, so few that there is room for them. Those that are far away and have many
 /// give way first.
 fn shared_waves(scene: &Scene, moment: Moment) -> Vec<Vec<Known>> {
     let time = f64::from(moment.time);
-    let mut all: Vec<_> = (scene.emitters.iter())
-        .map(|emitter| {
+    let volumes = match moment.has_volumes {
+        true => fluids::shown(scene, moment),
+        false => Vec::new(),
+    };
+    let mut all: Vec<_> = (scene.emitters.iter().enumerate())
+        .map(|(index, emitter)| {
             emitter.forget();
+            if volumes.contains(&index) {
+                return (1, 0.0, Vec::new());
+            }
             let place = emitter.source.transform_at(moment.time).w_axis.truncate();
             let away = match emitter.settings.around_camera && emitter.kind.falls() {
                 true => 0.0,
@@ -1020,6 +1060,7 @@ pub struct Inputs<'a> {
 /// Draws the particles of the engine's own pictures.
 pub struct Particles {
     pub crowd: Crowd,
+    fluids: Option<Fluids>,
     place: wgpu::ComputePipeline,
     /// Counting into slices, where each starts, handing out places, and order within slices.
     sort: [wgpu::ComputePipeline; 4],
@@ -1047,6 +1088,7 @@ impl Particles {
         let usage = Usage::STORAGE | Usage::COPY_DST;
         Self {
             crowd: Crowd::new(device, queue),
+            fluids: None,
             place: place_pipeline(device, "place"),
             sort,
             pipeline: gfx::render_pipeline(
@@ -1081,6 +1123,21 @@ impl Particles {
         moment: Moment,
         profiler: &mut Option<&mut Profiler>,
     ) {
+        // Before the particles: fire is behind its own sparks more often than before them.
+        if scene.emitters.iter().any(Emitter::is_volume) {
+            let crowd = &mut self.crowd;
+            (crowd.lamps).write(device, queue, &near_lamps(scene, moment));
+            let obstacles = crowd.obstacles.unwrap_or_else(|| obstacles(scene));
+            let (noise, sampler) = &crowd.noise;
+            let fluids = self.fluids.get_or_insert_with(|| Fluids::new(device));
+            let known = (obstacles, &crowd.lamps.buffer);
+            let noise = (noise, sampler);
+            fluids.draw(
+                device, encoder, inputs, scene, moment, known, noise, profiler,
+            );
+        } else {
+            self.fluids = None;
+        }
         let known = (inputs.frame_buffer, inputs.data);
         let world = inputs.world;
         if !(self.crowd).update(
@@ -1459,6 +1516,7 @@ mod tests {
                 time,
                 wind: Vec2::ZERO,
                 camera: frame.camera.position,
+                has_volumes: false,
             };
             let mut encoder = device.create_command_encoder(&Default::default());
             let scene = &renderer.scene;
@@ -1591,6 +1649,7 @@ mod tests {
             time,
             wind: Vec2::new(2.0, 0.0),
             camera: Vec3::new(0.0, 1.0, 5.0),
+            has_volumes: false,
         };
         plan(scene, moment, &HashMap::new(), 1, true)
     }

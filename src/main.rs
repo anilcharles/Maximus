@@ -48,6 +48,7 @@ mod file_ui;
 mod file_window;
 mod film;
 mod find_ui;
+mod fluids;
 mod folder_ui;
 mod folders;
 mod foliage;

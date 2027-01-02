@@ -103,6 +103,9 @@ pub struct ParticleSettings {
     pub end_opacity: f32,
     /// They are around the camera, wherever that is, instead of in their box.
     pub around_camera: bool,
+    /// Smoke and fire are air that flows instead of particles. See fluids.rs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub volume: bool,
 }
 
 impl Default for ParticleSettings {
@@ -126,6 +129,7 @@ impl Default for ParticleSettings {
             end_size: 1.0,
             end_opacity: 1.0,
             around_camera: false,
+            volume: false,
         }
     }
 }
