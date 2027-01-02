@@ -5,7 +5,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use glam::Vec3;
@@ -47,6 +50,35 @@ pub struct World {
     pub meshes: wgpu::Buffer,
     /// The moment that `follow` last placed the objects for. `None` if the scene was edited.
     placed: Option<f32>,
+    /// Characters that take turns are prepared beside what rays hit meanwhile, so that nothing has to
+    /// wait. See `turn_aside`.
+    pub turns_aside: bool,
+    turns: Vec<Turn>,
+}
+
+/// Characters that are prepared again while frames go on.
+struct Turn {
+    /// Each with what `MeshRange::pose` was.
+    meshes: Vec<(usize, u64)>,
+    stage: Stage,
+    /// Whether the graphics card is done with what this stage waits for.
+    is_done: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// The spare ones are being prepared.
+    Prepares,
+    /// Rays hit the new ones, but frames that started before can still use the old ones.
+    Rests,
+}
+
+/// Becomes true once the graphics card has done everything that it was given until now.
+fn once_done(queue: &wgpu::Queue) -> Arc<AtomicBool> {
+    let is_done = Arc::new(AtomicBool::new(false));
+    let tell = is_done.clone();
+    queue.on_submitted_work_done(move || tell.store(true, Ordering::Release));
+    is_done
 }
 
 /// On Metal, nothing else keeps rays and the placing of objects from using a mesh while it is being
@@ -87,6 +119,8 @@ impl World {
             meshes: create_meshes(device, scene, data, stand_ins.as_ref()),
             stand_ins,
             placed: None,
+            turns_aside: cfg!(target_vendor = "apple"),
+            turns: Vec::new(),
         }
     }
 
@@ -130,6 +164,7 @@ impl World {
             edit => edit,
         };
         if edit == Edit::ReplacedMeshes || other_leaves {
+            self.turns.clear();
             let known = std::mem::take(&mut self.blases);
             let (stand_ins, resting) = (self.stand_ins.as_ref(), &self.resting);
             self.blases = create_blases(device, queue, scene, data, &known, resting, stand_ins);
@@ -182,8 +217,11 @@ impl World {
         data: &SceneData,
         moved: &[usize],
     ) {
+        wait_for_meshes(device);
+        self.turns.clear();
         let mut encoder = device.create_command_encoder(&Default::default());
         for &mesh in moved {
+            self.blases[mesh].spare = None;
             if self.blases[mesh].stands_in {
                 continue;
             }
@@ -211,7 +249,11 @@ impl World {
         let bends = match turns_from {
             Some(eye) => {
                 let chosen = self.next_turns(scene, data, time, eye);
-                self.bend_some(data, &chosen)
+                if self.turns_aside {
+                    self.turn_aside(data, &chosen)
+                } else {
+                    self.bend_some(data, &chosen)
+                }
             }
             None => self.bend(data),
         };
@@ -229,7 +271,12 @@ impl World {
     /// The meshes of those characters that are prepared again in this frame: the longer they waited and
     /// the nearer they are, the sooner.
     fn next_turns(&self, scene: &Scene, data: &SceneData, time: f32, eye: Vec3) -> Vec<usize> {
-        let waited = |mesh: usize| data.meshes[mesh].pose.abs_diff(self.blases[mesh].pose);
+        let turning = self.turns.iter().flat_map(|turn| &turn.meshes);
+        let turning: HashSet<usize> = turning.map(|(mesh, _)| *mesh).collect();
+        let waited = |mesh: usize| match turning.contains(&mesh) {
+            true => 0,
+            false => data.meshes[mesh].pose.abs_diff(self.blases[mesh].pose),
+        };
         let mut places = HashMap::new();
         for object in &scene.objects {
             if data.meshes[object.mesh].is_posed {
@@ -270,6 +317,7 @@ impl World {
             return false;
         }
         wait_for_meshes(&self.device);
+        self.turns.clear();
         for &mesh in &moved {
             self.blases[mesh].pose = data.meshes[mesh].pose;
         }
@@ -279,6 +327,62 @@ impl World {
         self.queue.submit([encoder.finish()]);
         wait_for_meshes(&self.device);
         true
+    }
+
+    /// What `MeshRange::pose` was for what rays hit now.
+    #[cfg(test)]
+    pub fn poses_shown(&self) -> Vec<u64> {
+        self.blases.iter().map(|shown| shown.pose).collect()
+    }
+
+    /// Starts to prepare these meshes again beside the ones that rays hit, and shows those that are done.
+    /// If that returns true, the objects have to be placed again. Waiting for the graphics card instead
+    /// took a third of a frame with a crowd on a Mac.
+    fn turn_aside(&mut self, data: &SceneData, meshes: &[usize]) -> bool {
+        let mut shows = false;
+        let blases = &mut self.blases;
+        self.turns.retain_mut(|turn| {
+            if !turn.is_done.load(Ordering::Acquire) {
+                return true;
+            }
+            if turn.stage == Stage::Rests {
+                return false;
+            }
+            for &(mesh, pose) in &turn.meshes {
+                let shown = &mut blases[mesh];
+                if let Some(spare) = &mut shown.spare {
+                    std::mem::swap(&mut shown.blas, spare);
+                    shown.pose = pose;
+                }
+            }
+            turn.stage = Stage::Rests;
+            turn.is_done = once_done(&self.queue);
+            shows = true;
+            true
+        });
+        let moved = |mesh: &&usize| self.blases[**mesh].pose != data.meshes[**mesh].pose;
+        let moved: Vec<usize> = meshes.iter().filter(moved).copied().collect();
+        if moved.is_empty() {
+            return shows;
+        }
+        for &mesh in &moved {
+            let spare = &mut self.blases[mesh].spare;
+            spare.get_or_insert_with(|| empty_blas(&self.device, data, mesh));
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let spares = moved.iter().filter_map(|&mesh| {
+            let spare = self.blases[mesh].spare.as_ref()?;
+            Some((mesh, spare))
+        });
+        build_blases(&mut encoder, data, &spares.collect::<Vec<_>>());
+        self.queue.submit([encoder.finish()]);
+        let poses = moved.iter().map(|&mesh| (mesh, data.meshes[mesh].pose));
+        self.turns.push(Turn {
+            meshes: poses.collect(),
+            stage: Stage::Prepares,
+            is_done: once_done(&self.queue),
+        });
+        shows
     }
 
     /// Puts every object where it is at `time`. With `only_moving`, the others are still right.
@@ -292,7 +396,11 @@ impl World {
         let materials = scene.materials_at(time);
         for (index, object) in scene.objects.iter().enumerate() {
             // A material that starts to glow changes the object, too.
-            if only_moving && object.motion.is_none() && scene.changing_materials.is_empty() {
+            // Another mesh can have taken the place of one that bends.
+            let may_change = object.motion.is_some()
+                || !scene.changing_materials.is_empty()
+                || self.turns_aside && self.blases[object.mesh].is_posed;
+            if only_moving && !may_change {
                 continue;
             }
             let material = &materials[object.material];
@@ -332,6 +440,8 @@ impl World {
 struct Prepared {
     source: Arc<Mesh>,
     blas: wgpu::Blas,
+    /// Where the next shape is prepared, for characters that take turns.
+    spare: Option<wgpu::Blas>,
     /// How detailed the version is that it was made from, in indices.
     detail: usize,
     /// What `MeshRange::pose` was. 0 if nothing bends it.
@@ -547,6 +657,7 @@ fn create_blases(
                     has_built = true;
                     create_blas(device, &mut encoder, data, number)
                 }),
+                spare: None,
                 detail,
                 pose: mesh.pose,
                 is_posed: mesh.is_posed,
@@ -585,7 +696,14 @@ fn create_blas(
     data: &SceneData,
     mesh: usize,
 ) -> wgpu::Blas {
-    let blas = device.create_blas(
+    let blas = empty_blas(device, data, mesh);
+    build_blases(encoder, data, &[(mesh, &blas)]);
+    blas
+}
+
+/// Room for a mesh that still has to be prepared.
+fn empty_blas(device: &wgpu::Device, data: &SceneData, mesh: usize) -> wgpu::Blas {
+    device.create_blas(
         &wgpu::CreateBlasDescriptor {
             label: Some("mesh"),
             // What bends is prepared again for every frame.
@@ -599,9 +717,7 @@ fn create_blas(
         wgpu::BlasGeometrySizeDescriptors::Triangles {
             descriptors: vec![blas_size(data, mesh)],
         },
-    );
-    build_blases(encoder, data, &[(mesh, &blas)]);
-    blas
+    )
 }
 
 /// Together, they take less time than one after the other.

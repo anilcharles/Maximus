@@ -5719,6 +5719,68 @@ mod tests {
         assert!(still == canvas.read(&gpu).unwrap());
     }
 
+    /// On a Mac, rays hit a character's last shape until the next one is ready beside it.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn characters_that_take_turns_catch_up() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        let file = crate::model::tests::write_pillar("turns");
+        let mut pillar = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        pillar.animator.as_mut().unwrap().clip = "Lean".into();
+        let mut document = Document::default();
+        document.objects.push(pillar);
+        let scene = library.scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let poses = |renderer: &Renderer| renderer.shared.world.as_ref().unwrap().poses_shown();
+        let at = |renderer: &Renderer, time: f32| {
+            let mut frame = Frame {
+                settings: Settings::parse("none+lights+clusters+manylights").unwrap(),
+                ..frame(renderer, time)
+            };
+            frame.settings.switch("gi", false);
+            frame.settings.switch("upscaling", false);
+            frame
+        };
+        let first = at(&renderer, 0.0);
+        renderer.draw_settled(&canvas.view, &first);
+        let before = poses(&renderer);
+        renderer.bends_in_turns = true;
+        renderer.shared.world.as_mut().unwrap().turns_aside = true;
+        // It goes on moving, so that several turns are under way at once.
+        let mut seen = vec![before.clone()];
+        for step in 1..=24 {
+            let next = at(&renderer, step as f32 * 0.02);
+            renderer.draw(&canvas.view, &next, None);
+            seen.push(poses(&renderer));
+        }
+        seen.dedup();
+        assert!(seen.len() > 3, "{seen:?}");
+        // Then it stands still, and rays hit what the camera sees.
+        for _ in 0..12 {
+            let next = at(&renderer, 0.48);
+            renderer.draw(&canvas.view, &next, None);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        let data = &renderer.shared.data;
+        let wanted: Vec<u64> = data.meshes.iter().map(|mesh| mesh.pose).collect();
+        assert_eq!(poses(&renderer), wanted);
+        let taken = canvas.read(&gpu).unwrap();
+        let last = at(&renderer, 0.48);
+        renderer.draw_settled(&canvas.view, &last);
+        let difference = canvas.read(&gpu).unwrap().difference(&taken);
+        println!("{difference} off");
+        assert!(difference < 1.0, "{difference}");
+    }
+
     /// The same scene with meshes that were bent by the processor, which stay as they are.
     fn bent(mut scene: Scene, time: f32) -> Scene {
         for character in std::mem::take(&mut scene.characters) {
