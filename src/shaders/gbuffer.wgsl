@@ -137,12 +137,14 @@ fn place_of(in: VertexOutput) -> Place {
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    image_pixel = frame.wind.w;
     return draw(in, front, place_of(in));
 }
 
 // Apart from the others, because leaving out pixels makes everything slower to draw.
 @fragment
 fn fs_cutout(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    image_pixel = frame.wind.w;
     let place = place_of(in);
     let material = materials[in.material];
     if material.graph != 0u {

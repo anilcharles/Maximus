@@ -47,7 +47,7 @@ use crate::{
         AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, TryGame, add_player, change_code,
         change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
     },
-    settings::Settings,
+    settings::{PRESETS, Settings},
     sky::Lighting,
     sound_tools::find_sound,
     sound_tools::{ChangeSounds, change_sounds, shown_object_sound, shown_sounds, sound_asset},
@@ -2064,7 +2064,9 @@ impl Drawing {
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
-    /// A wrong name is answered with all of them, and get_scene has the current choice.
+    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss and dlssauto only
+    /// do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
+    /// preset alone leaves it as it is.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
@@ -2322,7 +2324,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "target": shown(&editor.looks_at()),
         },
         "drawn": {
-            "quality": editor.settings.preset().map_or_else(|| editor.settings.to_string(), String::from),
+            "quality": editor.settings.to_string(),
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
@@ -3580,7 +3582,12 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     if (given.scroll_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
         return Err("`scroll_speed` has to be more than 0.".into());
     }
-    editor.settings = settings.unwrap_or(editor.settings);
+    match given.quality.as_deref() {
+        Some(name) if PRESETS.iter().any(|(known, _)| *known == name) => {
+            editor.settings.choose(name)
+        }
+        _ => editor.settings = settings.unwrap_or(editor.settings),
+    }
     editor.path_settings = paths;
     if let Some(mode) = mode {
         let was_static = editor.mode() == Mode::Static;
@@ -4037,6 +4044,21 @@ pub mod tests {
         // Going from key to key, and recording what a person drags.
         Command::Animate(Action::NextKey | Action::PreviousKey) => "",
         Command::Animate(Action::Forward | Action::Back | Action::Record) => "",
+    }
+
+    #[test]
+    fn a_preset_leaves_dlss_as_it_is() {
+        let mut editor = Editor::new(None, None);
+        for (wanted, expected) in [
+            ("high+dlss", "high+dlss"),
+            ("low", "low+dlss"),
+            ("high+dlssauto", "high+dlssauto"),
+            ("low-dlss", "low"),
+        ] {
+            let given = json!({ "quality": wanted });
+            call(&mut editor, "change_view_settings", given).unwrap();
+            assert_eq!(editor.settings.to_string(), expected);
+        }
     }
 
     #[test]

@@ -106,6 +106,7 @@ struct SurfaceOutput {
 // As a mirror, because what is seen in it has to stay sharp too.
 @fragment
 fn fs_surface(in: VertexOutput, @builtin(front_facing) front: bool) -> SurfaceOutput {
+    image_pixel = frame.wind.w;
     var out: SurfaceOutput;
     let normal = normalize(in.normal) * select(-1.0, 1.0, front);
     out.color = vec4f(1.0);
@@ -352,6 +353,7 @@ fn sends(surface: Surface, to_light: vec3f, opacity: f32) -> vec3f {
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    image_pixel = frame.wind.w;
     let place = Place(in.uv, dpdx(in.uv), dpdy(in.uv), dpdx(in.position), dpdy(in.position));
     let object = objects[in.object];
     let material = materials[object.material];

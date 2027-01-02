@@ -72,6 +72,7 @@ fn turned(rows: array<vec4f, 3>, direction: vec3f) -> vec3f {
 
 @fragment
 fn fs_main(in: VertexOutput) -> FragmentOutput {
+    image_pixel = frame.wind.w;
     let pixel = vec2u(in.clip_position.xy);
     let depth = textureLoad(depths, pixel, 0);
     let known = textureLoad(normals, pixel, 0);
