@@ -443,13 +443,17 @@ impl Trackers {
 }
 
 impl Marks {
-    /// Becomes the same as `other`, which only grows most of the time.
-    pub fn follow(&mut self, other: &Self) {
+    /// Becomes the same as `other`, which only grows most of the time. Returns whether it changed.
+    pub fn follow(&mut self, other: &Self) -> bool {
+        if self.run == other.run && self.marks.len() == other.marks.len() {
+            return false;
+        }
         if self.run != other.run || self.marks.len() > other.marks.len() {
             self.clone_from(other);
         } else {
             (self.marks).extend_from_slice(&other.marks[self.marks.len()..]);
         }
+        true
     }
 }
 
@@ -580,7 +584,10 @@ mod tests {
             ends.sort_by(|a, b| a[0].total_cmp(&b[0]));
             let far = ends.last().unwrap()[1] - ends[0][0];
             assert!(far > 2.0, "{far} at {rate}");
-            assert!(ends.windows(2).all(|pair| pair[1][0] < pair[0][1]), "{ends:?}");
+            assert!(
+                ends.windows(2).all(|pair| pair[1][0] < pair[0][1]),
+                "{ends:?}"
+            );
         }
     }
 
