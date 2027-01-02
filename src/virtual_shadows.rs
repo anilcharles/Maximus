@@ -41,6 +41,9 @@ const DEPTH: f32 = 8192.0;
 const ENTRIES: usize = LEVELS * (WINDOW * WINDOW) as usize;
 /// The most pages that are drawn at once.
 const TOGETHER: usize = 256;
+/// The texels of a page, and of its border. Must match common.wgsl.
+const PAGE_INSIDE: f32 = 120.0;
+const PAGE_BORDER: f32 = 4.0;
 /// The most pages in a frame, if the others can wait.
 const EACH_FRAME: usize = 64;
 /// How many objects can be drawn into how many pages at once, in total.
@@ -768,6 +771,19 @@ impl VirtualShadows {
             .collect();
         self.write_params(queue, to_map, pages.len());
         queue.write_buffer(&self.pages_buffer, 0, bytemuck::cast_slice(&list));
+        let wanted = visibility.foresee(data, |center, radius, found| {
+            let center = to_map.transform_point3(center).truncate();
+            for (_, page) in pages {
+                let size = page_size(page.name.0);
+                let low = page.name.1.as_vec2() * size;
+                // A little more than the border of the page.
+                let around = size * 1.1 * PAGE_BORDER / PAGE_INSIDE;
+                let nearest = center.clamp(low - around, low + size + around);
+                if center.distance(nearest) <= radius {
+                    found(size / PAGE_INSIDE);
+                }
+            }
+        });
         let draws = bytemuck::cast_slice(visibility.empty_draws());
         queue.write_buffer(&self.bindings.draws, 0, draws);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -803,7 +819,10 @@ impl VirtualShadows {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);
             let draws = &self.bindings.draws;
-            visibility.draw_with(&mut pass, data, draws, 0, |batch| batch.cutout == cutout);
+            let wanted = Some(&wanted[..]);
+            visibility.draw_with(&mut pass, data, draws, 0, wanted, |batch| {
+                batch.cutout == cutout
+            });
         }
         drop(pass);
         queue.submit([encoder.finish()]);

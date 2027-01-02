@@ -1379,7 +1379,24 @@ impl Renderer {
                 }
             }
         }
-        self.shared.visibility.update(&self.queue, views);
+        let (has_maps, lamp_sides) = (uniform.lens.z > 0.0, self.lamp_sides);
+        let given = visibility::Foresight {
+            scene: &self.scene,
+            data: &self.shared.data,
+            time: frame.time,
+            camera: frame.camera.position,
+            culls: settings.has("culling"),
+            simplifies: settings.has("lod"),
+            is_drawn: &|view| match view {
+                visibility::CAMERA | visibility::LATE => true,
+                view if view < visibility::FIRST_LAMP_VIEW => has_maps && settings.has("shadows"),
+                view => {
+                    let side = view - visibility::FIRST_LAMP_VIEW;
+                    settings.has("lampshadows") && lamp_sides >> side & 1 == 1
+                }
+            },
+        };
+        self.shared.visibility.update(&self.queue, views, &given);
         self.detail = half_pixel;
         self.moved = Some(Moved {
             camera: frame.camera,
@@ -6059,6 +6076,139 @@ mod tests {
         renderer.known_shadows = None;
         renderer.draw(&canvas.view, &frame, None);
         assert!(still == canvas.read(&gpu).unwrap());
+    }
+
+    /// Draws of nothing are left out, but none that the graphics card needs.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn only_draws_of_nothing_are_left_out() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // Spread out, small and large, and each with a mesh of its own, like characters.
+        let mut scene = crate::scenes::by_name("night").unwrap();
+        let mut random = 1_u32;
+        let mut next = || {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 8) as f32 / (1 << 24) as f32
+        };
+        let simplest = scene
+            .meshes
+            .iter()
+            .max_by_key(|mesh| mesh.lods.len())
+            .unwrap();
+        let detailed = crate::mesh::Mesh::clone(simplest);
+        for _ in 0..120 {
+            scene.meshes.push(Arc::new(detailed.clone()));
+            let place = Vec3::new(next() - 0.5, next() * 0.2, next() - 0.5) * 90.0;
+            scene.objects.push(crate::scene::Object {
+                mesh: scene.meshes.len() - 1,
+                transform: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.2 + next() * 3.0),
+                    glam::Quat::from_rotation_y(next() * 6.0),
+                    place,
+                ),
+                ..scene.objects[0].clone()
+            });
+        }
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        for settings in [
+            "none+sun+sky+lights+clusters+culling+lod+shadows+lampshadows",
+            "none+sun+sky+lights+clusters+culling+lod+shadows+lampshadows+occlusion",
+            "none+sun+sky+shadows+lod",
+        ] {
+            for turn in 0..3 {
+                let mut frame = Frame {
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, turn as f32)
+                };
+                let way =
+                    Vec3::from_array([[1.0, 0.0, 0.3], [-0.4, 0.0, 1.0], [0.0, -1.0, 0.1]][turn]);
+                // Somewhere, right at one of the objects, and inside one.
+                let one = renderer.scene.objects.last().unwrap();
+                let (size, _, middle) = one.transform.to_scale_rotation_translation();
+                let place = match turn {
+                    0 => Vec3::new(2.0, 3.0, 2.0),
+                    turn => middle - way.normalize() * size.x * [0.0, 1.05, 0.1][turn],
+                };
+                frame.camera = Camera::new(place, place + way);
+                renderer.draw(&canvas.view, &frame, None);
+                let lamps = (0..lamp_shadows::VIEWS)
+                    .filter(|side| renderer.lamp_sides >> side & 1 == 1)
+                    .map(|side| visibility::FIRST_LAMP_VIEW + side);
+                let mut views: Vec<usize> = (0..visibility::FIRST_LAMP_VIEW).collect();
+                if settings.contains("lampshadows") {
+                    views.extend(lamps);
+                }
+                let [kept, all] = renderer.shared.visibility.check_foreseen(&gpu, &views);
+                println!("{settings}, {turn}: {kept} of {all} draws");
+                assert!(
+                    !settings.contains("culling") || kept * 4 < all,
+                    "{kept} of {all}"
+                );
+            }
+        }
+    }
+
+    /// On a Mac, rays hit a character's last shape until the next one is ready beside it.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn characters_that_take_turns_catch_up() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        let file = crate::model::tests::write_pillar("turns");
+        let mut pillar = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        pillar.animator.as_mut().unwrap().clip = "Lean".into();
+        let mut document = Document::default();
+        document.objects.push(pillar);
+        let scene = library.scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let poses = |renderer: &Renderer| renderer.shared.world.as_ref().unwrap().poses_shown();
+        let at = |renderer: &Renderer, time: f32| {
+            let mut frame = Frame {
+                settings: Settings::parse("none+lights+clusters+manylights").unwrap(),
+                ..frame(renderer, time)
+            };
+            frame.settings.switch("gi", false);
+            frame.settings.switch("upscaling", false);
+            frame
+        };
+        let first = at(&renderer, 0.0);
+        renderer.draw_settled(&canvas.view, &first);
+        let before = poses(&renderer);
+        renderer.bends_in_turns = true;
+        renderer.shared.world.as_mut().unwrap().turns_aside = true;
+        // It goes on moving, so that several turns are under way at once.
+        let mut seen = vec![before.clone()];
+        for step in 1..=24 {
+            let next = at(&renderer, step as f32 * 0.02);
+            renderer.draw(&canvas.view, &next, None);
+            seen.push(poses(&renderer));
+        }
+        seen.dedup();
+        assert!(seen.len() > 3, "{seen:?}");
+        // Then it stands still, and rays hit what the camera sees.
+        for _ in 0..12 {
+            let next = at(&renderer, 0.48);
+            renderer.draw(&canvas.view, &next, None);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        let data = &renderer.shared.data;
+        let wanted: Vec<u64> = data.meshes.iter().map(|mesh| mesh.pose).collect();
+        assert_eq!(poses(&renderer), wanted);
+        let taken = canvas.read(&gpu).unwrap();
+        let last = at(&renderer, 0.48);
+        renderer.draw_settled(&canvas.view, &last);
+        let difference = canvas.read(&gpu).unwrap().difference(&taken);
+        println!("{difference} off");
+        assert!(difference < 1.0, "{difference}");
     }
 
     /// The same scene with meshes that were bent by the processor, which stay as they are.
