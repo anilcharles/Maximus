@@ -554,6 +554,9 @@ impl Editor {
 
     /// Esc in the game. In the full window, there is nothing else to do with the mouse.
     pub fn let_go_of_mouse(&mut self) {
+        if self.player.is_some() {
+            return self.open_player_menu();
+        }
         if std::mem::take(&mut self.grabbed) {
             if let Some(game) = &mut self.game {
                 game.input.held.clear();

@@ -64,6 +64,10 @@ objc2-metal-fx = "0.3"
 # Lets the processor follow light: see src/processor.rs.
 wgpu = { version = "31", features = ["vulkan-portability"] }
 
+# Gives an exported game its name and its icon.
+[target.'cfg(windows)'.dependencies]
+editpe = { version = "0.2", default-features = false, features = ["std", "images"] }
+
 # The icon of the program.
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", default-features = false }

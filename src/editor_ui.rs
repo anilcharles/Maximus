@@ -114,6 +114,10 @@ pub fn shape_icon(shape: Shape) -> Icon {
 impl Editor {
     /// Draws everything. Returns what the window has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
+        if self.player.is_some() {
+            self.show_player(ui);
+            return None;
+        }
         self.check_editing();
         self.notice_preset();
         self.previews.clear();
@@ -404,6 +408,9 @@ impl Editor {
             self.item(ui, pause, "", playing, Command::Pause);
             self.item(ui, "Step One Frame", "", playing, Command::Step);
             self.item(ui, "Stop", "Esc", playing, Command::Stop);
+            menu_line(ui);
+            let exports = editable && !playing;
+            self.item(ui, "Export Game…", "", exports, Command::ExportGame);
             menu_line(ui);
             let command = Command::Code(CodeAct::AddPlayer);
             self.item(ui, "Add Player", "", editable, command);

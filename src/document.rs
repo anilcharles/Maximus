@@ -19,6 +19,7 @@ use crate::{
     daylight::Daylight,
     displacement,
     environment::Environment,
+    export::ExportSettings,
     file_assets::{FileAsset, FileKind, full_path},
     material_graph::{Blend, Graph, Kind as NodeKind, Shading, Value},
     materials::{ImageAsset, Maker, MaterialAsset, Source},
@@ -891,6 +892,9 @@ pub struct Document {
     /// The groups of sounds, for all scenes of the project.
     #[serde(default, skip_serializing_if = "Mixer::is_plain")]
     pub mixer: Arc<Mixer>,
+    /// How the project is given to players.
+    #[serde(default, skip_serializing_if = "ExportSettings::is_plain")]
+    pub export: Arc<ExportSettings>,
     /// The code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Arc<ScriptAsset>>,
@@ -943,6 +947,7 @@ impl Default for Document {
             sounds: Vec::new(),
             attenuations: Vec::new(),
             mixer: Arc::new(Mixer::starter()),
+            export: Arc::default(),
             scripts: Vec::new(),
             rules_off: Vec::new(),
             reusables: Vec::new(),
@@ -1074,6 +1079,11 @@ impl Document {
         }
         for sound in (self.sounds.iter_mut()).filter(|sound| sound.has_file()) {
             change(&mut Arc::make_mut(sound).file);
+        }
+        if let Some(icon) = &self.export.icon {
+            let mut icon = icon.clone();
+            change(&mut icon);
+            Arc::make_mut(&mut self.export).icon = Some(icon);
         }
         for other in &mut self.others {
             other.change_files(change);
@@ -3216,6 +3226,8 @@ mod tests {
             sounds: _,
             attenuations: _,
             mixer: _,
+            // For export_game.
+            export: _,
             // For change_folders.
             object_folders: _,
             asset_folders: _,

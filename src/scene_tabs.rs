@@ -196,6 +196,17 @@ impl Editor {
         }
     }
 
+    /// The whole project as it goes into a file, with the first scene on top, whichever is open.
+    pub fn in_order(&self) -> Document {
+        let mut open = self.with_view();
+        let mut scenes = std::mem::take(&mut open.others);
+        let place = std::mem::take(&mut open.place);
+        scenes.insert(place.min(scenes.len()), open);
+        let mut first = scenes.remove(0);
+        first.others = scenes;
+        first
+    }
+
     /// What the tab of a scene says.
     pub fn scene_tab(&self, place: usize) -> String {
         if self.example.is_some() {

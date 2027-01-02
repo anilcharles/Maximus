@@ -25,6 +25,8 @@ use crate::{
     cue_editor::CueTabs,
     demos::{self, Demos},
     document::{self, Document, Library, Object, Shape},
+    export::Exporting,
+    export_ui::ExportWindow,
     file_assets::FileAct,
     file_window::{FileWindow, Purpose},
     find_ui::Finder,
@@ -45,6 +47,7 @@ use crate::{
     path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
     pictures::Pictures,
+    player::Player,
     preferences::Preferences,
     recovery::Recovery,
     reusable::ReuseAct,
@@ -154,6 +157,8 @@ pub enum Command {
     PlayFullWindow,
     /// Plays the whole game: from the first scene, whichever is open.
     PlayFromFirst,
+    /// Asks how the project becomes a game of its own.
+    ExportGame,
     Pause,
     Step,
     Stop,
@@ -624,6 +629,12 @@ pub struct Editor {
     pub waiting: Option<Command>,
     /// While the person names a new project.
     pub new_project: Option<NewProject>,
+    /// While the person chooses how the game is exported.
+    pub export_window: Option<ExportWindow>,
+    /// The game that is being written.
+    pub exporting: Option<Exporting>,
+    /// This program is an exported game, and nobody sees the editor.
+    pub player: Option<Box<Player>>,
     /// While the person chooses a file.
     pub file_window: Option<FileWindow>,
     /// The window of the editor. That one stays in front of it if the system can do that.
@@ -764,6 +775,9 @@ impl Editor {
             explained: 1,
             waiting: None,
             new_project: None,
+            export_window: None,
+            exporting: None,
+            player: None,
             file_window: None,
             window: None,
             alert: None,
@@ -914,6 +928,9 @@ impl Editor {
     }
 
     pub fn title(&self) -> String {
+        if let Some(player) = &self.player {
+            return player.game.name.clone();
+        }
         if self.show_start {
             return "Maximus".into();
         }
@@ -922,7 +939,9 @@ impl Editor {
     }
 
     pub fn is_unsaved(&self) -> bool {
-        self.example.is_none() && (self.document != self.saved || self.scenes.is_unsaved())
+        self.player.is_none()
+            && self.example.is_none()
+            && (self.document != self.saved || self.scenes.is_unsaved())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1256,6 +1275,7 @@ impl Editor {
             Command::Play => self.start(false),
             Command::PlayFullWindow => self.start(true),
             Command::PlayFromFirst => self.play_from_first(),
+            Command::ExportGame => self.ask_for_export(),
             Command::Pause => {
                 self.play = match self.play {
                     Play::Stopped => Play::Stopped,
@@ -2034,7 +2054,7 @@ impl Editor {
     }
 
     /// `saved_in` is where saving puts it. `name` is for a scene from before they had names.
-    fn show_file(
+    pub fn show_file(
         &mut self,
         path: &Path,
         saved_in: Option<PathBuf>,
@@ -2081,7 +2101,7 @@ impl Editor {
     }
 
     /// The project as it is saved, which also says from where its scenes are seen.
-    fn with_view(&self) -> Document {
+    pub fn with_view(&self) -> Document {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,

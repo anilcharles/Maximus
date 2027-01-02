@@ -25,6 +25,7 @@ use crate::{
 const SCENES: (&str, &[&str]) = ("Maximus scene", &["json"]);
 const MODELS: (&str, &[&str]) = ("3D model", &["gltf", "glb", "fbx"]);
 const PICTURES: (&str, &[&str]) = ("PNG picture", &["png"]);
+const ICONS: (&str, &[&str]) = ("Picture", &["png", "jpg", "jpeg"]);
 const SKIES: (&str, &[&str]) = ("HDRI", &["hdr", "exr"]);
 
 /// So many errors fit into one window.
@@ -46,6 +47,10 @@ pub enum Purpose {
     Folder,
     /// The folder for a new project.
     ProjectFolder,
+    /// The folder for an exported game.
+    ExportFolder,
+    /// The picture for the program of an exported game.
+    GameIcon,
     /// Another copy of this picture.
     Copy(PathBuf),
     /// An image for the materials, and the node that asked for it.
@@ -57,6 +62,13 @@ pub enum Purpose {
 }
 
 impl Purpose {
+    fn is_folder(&self) -> bool {
+        matches!(
+            self,
+            Purpose::Folder | Purpose::ProjectFolder | Purpose::ExportFolder
+        )
+    }
+
     /// Whether several files can be chosen at once. One image or one sound has to do where something
     /// waits for it.
     fn takes_several(&self) -> bool {
@@ -80,7 +92,7 @@ pub struct FileWindow {
 impl FileWindow {
     pub fn title(&self) -> &'static str {
         match self.purpose {
-            Purpose::Folder | Purpose::ProjectFolder => "Choose a folder",
+            _ if self.purpose.is_folder() => "Choose a folder",
             _ if self.purpose.takes_several() => "Choose files",
             _ => "Choose a file",
         }
@@ -98,10 +110,11 @@ impl Editor {
             Purpose::Code => CODE_FILES,
             Purpose::Sound(_) => SOUND_FILES,
             Purpose::Open | Purpose::Save(_) => SCENES,
-            Purpose::Folder | Purpose::ProjectFolder => SCENES,
+            Purpose::GameIcon => ICONS,
+            Purpose::Folder | Purpose::ProjectFolder | Purpose::ExportFolder => SCENES,
         };
         let mut dialog = AsyncFileDialog::new();
-        if !matches!(purpose, Purpose::Folder | Purpose::ProjectFolder) {
+        if !purpose.is_folder() {
             dialog = dialog.add_filter(name, endings);
         }
         if let Some(window) = &self.window {
@@ -121,6 +134,7 @@ impl Editor {
             | Purpose::Hdri
             | Purpose::Image(_)
             | Purpose::Code
+            | Purpose::GameIcon
             | Purpose::Sound(_) => {
                 let answer = dialog.pick_file();
                 self.wait_for_file(purpose, async move { one(answer.await) });
@@ -130,12 +144,14 @@ impl Editor {
                 let answer = dialog.set_file_name(format!("{name}.json")).save_file();
                 self.wait_for_file(purpose, async move { one(answer.await) });
             }
-            Purpose::Folder | Purpose::ProjectFolder => {
-                let typed = self.new_project.as_ref().map(|new| full_path(&new.folder));
-                let start = match typed {
-                    Some(typed) if purpose == Purpose::ProjectFolder => typed,
-                    _ => self.pictures.output.folder(),
+            Purpose::Folder | Purpose::ProjectFolder | Purpose::ExportFolder => {
+                let typed = match purpose {
+                    Purpose::ProjectFolder => self.new_project.as_ref().map(|new| &new.folder),
+                    Purpose::ExportFolder => self.export_window.as_ref().map(|new| &new.folder),
+                    _ => None,
                 };
+                let typed = typed.map(|folder| full_path(folder));
+                let start = typed.unwrap_or_else(|| self.pictures.output.folder());
                 if start.is_dir() {
                     dialog = dialog.set_directory(start);
                 }
@@ -233,6 +249,16 @@ impl Editor {
                     new.folder = short(&path);
                     new.focus = true;
                 }
+                None
+            }
+            Purpose::ExportFolder => {
+                if let Some(window) = &mut self.export_window {
+                    window.folder = short(&path);
+                }
+                None
+            }
+            Purpose::GameIcon => {
+                std::sync::Arc::make_mut(&mut self.document.export).icon = Some(path);
                 None
             }
             Purpose::Copy(picture) => {

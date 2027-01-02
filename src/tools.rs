@@ -626,6 +626,17 @@ const TOOLS: &[Tool] = &[
          fall, and can't be changed. Stopping puts everything back, except what the person changed in the Mixer."
     ),
     tool!(
+        "export_game",
+        "Export the game",
+        Changes,
+        ExportGame,
+        export_game,
+        "Makes a game of its own from the project, which people play without Maximus: a folder, or an app on \
+         a Mac. It is for the system that Maximus runs on, and goes into the folder Exported Games next to the \
+         project. Only a game that was exported there before is replaced. What is given for the name, the \
+         icon, the quality and the window is kept in the project. Save the project too."
+    ),
+    tool!(
         "change_view_settings",
         "Change how the editor draws",
         Changes,
@@ -2163,6 +2174,20 @@ struct SaveScene {
     replace: bool,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExportGame {
+    /// What the game is called. An empty text calls it like the project.
+    name: Option<String>,
+    /// A PNG or JPEG picture in the folder of the project, for the program. An empty text takes the logo of
+    /// Maximus again.
+    icon: Option<String>,
+    /// The quality that it starts with: low, medium, high, ultra or cinematic. Players can change it.
+    quality: Option<String>,
+    /// It starts in full screen, which is usual, or in a window.
+    full_screen: Option<bool>,
+}
+
 /// Why nothing can be changed now.
 pub fn needs_editing(editor: &Editor) -> Result<(), String> {
     needs_scene(editor)?;
@@ -3566,6 +3591,47 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     Ok(Outcome::Done(what.into(), Value::Null))
 }
 
+fn export_game(editor: &mut Editor, given: ExportGame) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let folder = folder(editor)?;
+    let mut export = (*editor.document.export).clone();
+    if let Some(name) = given.name {
+        export.name = name;
+    }
+    match given.icon.as_deref() {
+        Some("") => export.icon = None,
+        Some(name) => export.icon = Some(file_in(&folder, name)?),
+        None => {}
+    }
+    if let Some(quality) = given.quality {
+        if !crate::settings::PRESETS
+            .iter()
+            .any(|(name, _)| *name == quality)
+        {
+            let known: Vec<_> = crate::settings::PRESETS
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+            return Err(format!("`quality` has to be one of {}.", known.join(", ")));
+        }
+        export.quality = Some(quality);
+    }
+    if let Some(full_screen) = given.full_screen {
+        export.windowed = !full_screen;
+    }
+    let before = std::mem::replace(&mut editor.document.export, Arc::new(export));
+    match editor.export_now(&folder.join("Exported Games")) {
+        Ok(place) => {
+            let what = format!("Exported {}", editor.game_name());
+            Ok(Outcome::Done(what, json!({ "exported": place })))
+        }
+        Err(error) => {
+            editor.document.export = before;
+            Err(error)
+        }
+    }
+}
+
 fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outcome, String> {
     let settings = given.quality.as_deref().map(Settings::parse).transpose()?;
     let mode = given.mode.map(Drawing::mode);
@@ -3995,6 +4061,7 @@ pub mod tests {
         Command::Mixer(MixerAct::Show(_)) => "",
         Command::Mixer(_) => "change_mixer",
         Command::PlayFromFirst | Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
+        Command::ExportGame => "export_game",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",

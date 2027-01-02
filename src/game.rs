@@ -262,6 +262,8 @@ struct Host {
 pub struct Module {
     engine: Engine,
     module: wasmi::Module,
+    /// What the compiler made, for a game that is exported.
+    pub code: Vec<u8>,
 }
 
 type Of<'a> = Caller<'a, Host>;
@@ -272,7 +274,12 @@ impl Module {
         config.consume_fuel(true);
         let engine = Engine::new(&config);
         let module = wasmi::Module::new(&engine, code).map_err(|error| error.to_string())?;
-        Ok(Self { engine, module })
+        let code = code.to_vec();
+        Ok(Self {
+            engine,
+            module,
+            code,
+        })
     }
 
     fn start(&self, document: Document, camera: Camera) -> Result<Running, String> {
