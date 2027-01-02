@@ -552,6 +552,24 @@ samples of the path tracer, from 0 to 255, on a software graphics card:
 It takes 0.5 to 2.2 ms on the M1 Max, see "What every setting costs", so it is off in every preset but Cinematic. Switch it on in the Render
 tab, or with `--with high+reflections`.
 
+### Reflections of what is not in the picture
+
+With `rayreflections` (**Ray Reflections** in the Render tab) in addition to `reflections`, each pixel of a smooth surface whose
+reflection is not in the picture follows a ray instead: to what is behind the camera, below a table or around a corner. What it hits is
+lit by the sun and the lamps with a shadow ray for each, and by the probes and the sky. So a mirror in a mirror shows only the sky and what the probes know.
+
+Each pixel follows one ray in the middle of what it mirrors. For rougher surfaces, a second pass blurs what the rays and the picture found
+together, as wide as the roughness and the distance of what is mirrored ask for. From a roughness of 0.45 on it fades out, and at 0.65 no ray is followed.
+
+Two plates in front of the camera and colored things behind it, compared with 128 samples of the path tracer in blocks of
+8 × 8 pixels, from 0 to 255, on a software graphics card. Much of what is left is light that the plates throw on the floor, which realtime doesn't have:
+
+| | Reflections | With Ray Reflections |
+|---|---|---|
+| Sun, lamp, sky and bounced light | 11.3 | 7.8 |
+
+It needs a graphics card that can trace rays. Water and glass don't use it yet. **Not timed on a real graphics card**, so no preset has it.
+
 ### Impostors
 
 A detailed model that covers a few pixels still costs its simplest mesh. With `impostors`, it is drawn as

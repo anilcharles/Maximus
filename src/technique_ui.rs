@@ -24,6 +24,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "demandprobes",
             "simpleleaves",
             "reflections",
+            "rayreflections",
             "subsurface",
         ],
     ),
@@ -62,9 +63,10 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
 const LAMPS: &str = "lampshadows";
 const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
-const NEEDS: [(&str, &str); 4] = [
+const NEEDS: [(&str, &str); 5] = [
     ("simpleleaves", "gi"),
     ("demandprobes", "gi"),
+    ("rayreflections", "reflections"),
     ("virtualshadows", "shadows"),
     ("showclusters", "virtualizedgeometry"),
 ];
@@ -104,6 +106,11 @@ pub fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
         "volumetrics" => ("Costs time", WARNING, costs("0.4 to 2.3")),
         "contactshadows" => ("Costs time", WARNING, costs("0.2 to 1.6")),
         "reflections" => ("Costs time", WARNING, costs("0.5 to 2.2")),
+        "rayreflections" => (
+            "Costs time",
+            WARNING,
+            "Up to two rays and more for each pixel that mirrors something. Not measured yet.".into(),
+        ),
         "depthoffield" => ("Costs time", WARNING, costs("1.8 to 3.6")),
         "motionblur" => ("Costs time", WARNING, costs("0.9 to 2.1")),
         "film" => ("Costs time", WARNING, costs("about 0.8")),
@@ -179,7 +186,7 @@ pub fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
 }
 
 /// The passes that only some techniques need. Two share the last ones.
-const PASSES: [(&str, &[&str]); 14] = [
+const PASSES: [(&str, &[&str]); 15] = [
     ("shadows", &["shadow 1", "shadow 2", "shadow 3", "shadow 4"]),
     (
         "virtualshadows",
@@ -205,6 +212,7 @@ const PASSES: [(&str, &[&str]); 14] = [
         "reflections",
         &["closest depth", "reflections", "keep picture"],
     ),
+    ("rayreflections", &["reflection rays", "blur reflections"]),
     ("subsurface", &["subsurface"]),
     ("volumetrics", &["light fog", "add up fog", "clouds", "fog"]),
     ("autoexposure", &["brightness", "exposure"]),

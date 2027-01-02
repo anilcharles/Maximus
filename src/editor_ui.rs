@@ -2942,10 +2942,16 @@ pub fn why_not(technique: &str) -> &'static str {
     }
 }
 /// The techniques that need them.
-pub const NEEDS_RAYS: [&str; 4] = ["gi", "demandprobes", "simpleleaves", "manylights"];
+pub const NEEDS_RAYS: [&str; 5] = [
+    "gi",
+    "demandprobes",
+    "simpleleaves",
+    "manylights",
+    "rayreflections",
+];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 32] = [
+pub const EXPLAINED: [Technique; 33] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -3008,7 +3014,15 @@ pub const EXPLAINED: [Technique; 32] = [
         title: "Reflections",
         about: "Smooth surfaces mirror what else is in the picture.",
         more: "Only what the camera sees can be mirrored. Everything else comes from the sky and \
-               the bounced light, as without it.",
+               the bounced light, as without it, or from Ray Reflections.",
+    },
+    Technique {
+        name: "rayreflections",
+        title: "Ray Reflections",
+        about: "Mirrors what is outside of the picture, too.",
+        more: "Where Reflections finds nothing in the picture, a ray looks for what is there: behind \
+               the camera, below a table, around a corner. What it finds mirrors only the sky and the \
+               bounced light itself.",
     },
     Technique {
         name: "virtualizedgeometry",
