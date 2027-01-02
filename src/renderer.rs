@@ -431,6 +431,8 @@ pub struct Renderer {
     pub idle: Vec<Idle>,
     /// The techniques that had something to do since the scene was edited, as in `Settings::bits`.
     needed: u32,
+    /// Techniques are only switched to measure them, which isn't remembered in `needed`.
+    pub is_trying: bool,
     /// Nothing is drawn where the sky would be.
     hides_sky: bool,
     /// How many times the scene was edited.
@@ -449,6 +451,8 @@ pub struct Renderer {
     known_shadows: Option<FarShadows>,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
+    /// It was to do so, but clusters are still made.
+    makes_clusters: bool,
     /// Whether this frame draws impostors.
     flat: bool,
     /// Whether this frame draws distant leaves as voxels.
@@ -573,6 +577,7 @@ impl Renderer {
             facts: Facts::of(&scene),
             idle: Vec::new(),
             needed: 0,
+            is_trying: false,
             device: device.clone(),
             queue: gpu.queue.clone(),
             scene,
@@ -611,6 +616,7 @@ impl Renderer {
             planned_shadows: None,
             known_shadows: None,
             clustered: false,
+            makes_clusters: false,
             flat: false,
             voxelized: false,
             detail: 0.0,
@@ -1467,7 +1473,7 @@ impl Renderer {
             let bit = Settings::bit(name).expect("a known technique");
             if !is_idle(name) {
                 // Each camera has its own lens, and previews of others are drawn in between.
-                if *name != "depthoffield" {
+                if *name != "depthoffield" && !self.is_trying {
                     self.needed |= bit;
                 }
             } else if self.needed & bit == 0 {
@@ -1598,7 +1604,10 @@ impl Renderer {
             shadows.draw_pages(&self.shadow_inputs(), now, all, &mut profiler);
             self.shared.virtual_shadows = Some(shadows);
         }
-        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
+        let clusters = frame.settings.has("virtualizedgeometry");
+        self.clustered = clusters && self.prepare_clusters();
+        let virtualized = self.shared.virtualized.as_ref();
+        self.makes_clusters = clusters && virtualized.is_some_and(|all| all.is_making());
         self.flat = frame.settings.has("impostors");
         if self.flat {
             self.take_pictures();
@@ -1817,6 +1826,7 @@ impl Renderer {
                     time: frame.time,
                     wind: Vec2::new(uniform.wind.x, uniform.wind.y),
                     camera: frame.camera.position,
+                    toward: frame.camera.forward(),
                 },
                 &mut profiler,
             );
@@ -2182,6 +2192,16 @@ impl Renderer {
             virtualized.fit(device, &shared.data, self.targets.size);
         }
         is_ready
+    }
+
+    /// False while something that the last frame was to use is still made in the background.
+    pub fn is_ready(&self) -> bool {
+        let shared = &self.shared;
+        let voxels = shared.voxels.as_ref().filter(|_| self.voxelized);
+        let impostors = shared.impostors.as_ref().filter(|_| self.flat);
+        !self.makes_clusters
+            && voxels.is_none_or(VoxelTrees::is_ready)
+            && impostors.is_none_or(|impostors| impostors.is_ready(&shared.data))
     }
 
     /// Chooses the probes to light in this frame. The first time, lights all of them.
@@ -6294,6 +6314,62 @@ mod tests {
         let end = average(&draw(&mut renderer, "+autoexposure"));
         println!("into the light in path tracer: {first}, {later}, then {end}");
         assert!(first > later + 1.0 && later > end + 1.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn smoke_and_fire_flow_as_volumes() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.25, 0.25, 0.25];
+        let mut wall = Object::new(Shape::Cube);
+        wall.scale = Vec3::new(9.0, 5.0, 0.3);
+        wall.position = Vec3::new(0.0, 2.5, -2.5);
+        wall.color = [0.12, 0.1, 0.1];
+        document.objects.push(wall);
+        let camera = Camera::new(Vec3::new(0.3, 1.8, 6.0), Vec3::new(0.0, 1.5, 0.0));
+        let draw = |renderer: &mut Renderer, time: f32| {
+            let settings = "none+sun+sky+lights+culling+lod+shadows+gtao";
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(renderer, time)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            canvas.read(&gpu).unwrap()
+        };
+        let clean = draw(&mut fresh(&gpu, &library, &document, size), 4.0);
+        for (shape, x) in [(Shape::Smoke, -1.5), (Shape::Fire, 1.5)] {
+            let mut object = Object::new(shape);
+            object.position = Vec3::new(x, 0.2, 0.0);
+            let mut settings = object.particle_settings().unwrap();
+            settings.volume = true;
+            object.particles = Some(settings);
+            document.objects.push(object);
+        }
+        let mut renderer = fresh(&gpu, &library, &document, size);
+        let picture = draw(&mut renderer, 4.0);
+        save_for_a_look(&picture, "volumes");
+        let change = picture.difference(&clean);
+        let moved = draw(&mut renderer, 4.2).difference(&picture);
+        println!("volumes change {change}, moves {moved}");
+        assert!(change > 0.5 && moved > 0.1, "{change}, {moved}");
+        // A board above the fire is in its way.
+        let mut board = Object::new(Shape::Cube);
+        board.scale = Vec3::new(1.6, 0.1, 1.6);
+        board.position = Vec3::new(1.5, 1.1, 0.0);
+        document.objects.push(board);
+        let picture = draw(&mut fresh(&gpu, &library, &document, size), 4.0);
+        save_for_a_look(&picture, "volumes-board");
+        document.objects.last_mut().unwrap().position.x = 20.0;
+        let free = draw(&mut fresh(&gpu, &library, &document, size), 4.0);
+        let stopped = picture.difference(&free);
+        println!("a board changes {stopped}");
+        assert!(stopped > 1.0, "{stopped}");
     }
 
     #[test]

@@ -606,6 +606,11 @@ impl VirtualizedGeometry {
         self.buffers.is_some() && !self.gave_up
     }
 
+    /// True while clusters are made in the background.
+    pub fn is_making(&self) -> bool {
+        self.buffers.is_none() && !self.too_large
+    }
+
     fn create_buffers(
         &mut self,
         device: &wgpu::Device,

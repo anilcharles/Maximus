@@ -586,6 +586,11 @@ impl VoxelTrees {
         }
     }
 
+    /// False while voxels are still made in the background.
+    pub fn is_ready(&self) -> bool {
+        self.known.iter().all(|known| known.voxels.is_some())
+    }
+
     fn lists(&self, device: &wgpu::Device) -> Lists {
         let mut voxels: Vec<Voxel> = Vec::new();
         let most = device.limits().max_storage_buffer_binding_size as usize / size_of::<Voxel>();

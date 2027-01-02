@@ -498,6 +498,12 @@ impl Impostors {
         inputs.data.set_impostors(inputs.queue, &stand_ins);
     }
 
+    /// False while there are pictures to take.
+    pub fn is_ready(&self, data: &SceneData) -> bool {
+        let mut looks = self.impostors.iter();
+        looks.all(|one| one.is_ready() || !data.meshes[one.look.0].is_whole)
+    }
+
     /// Takes the next few pictures, or all that are missing.
     pub fn take_pictures(&mut self, inputs: &Inputs, all: bool) {
         // The simplest version of a mesh that isn't whole would not do.

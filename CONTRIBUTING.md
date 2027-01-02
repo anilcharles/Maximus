@@ -124,6 +124,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/procedural_ui.rs` | How it looks in the inspector |
 | `src/procedural_tools.rs` | What AI tools can do with it |
 | `src/terrain.rs` | Terrain: hills carved by water, and their material |
+| `src/fluids.rs` | Smoke and fire as air that flows in a grid |
 | `src/sculpt.rs` | Brushes that shape terrain, and how what was shaped is saved |
 | `src/sculpt_ui.rs` | Shaping terrain with the mouse, and its rows in the inspector |
 | `src/volumes.rs` | Post process volumes: places with their own fog, exposure, look and echo |
@@ -218,6 +219,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
+| `src/setting_costs.rs` | How many milliseconds each technique adds to a frame of the open scene, by switching one after the other |
 | `src/idle.rs` | Which techniques can't change the picture of a scene, and why |
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/path_methods.rs` | What each method of path tracing remembers. Their shaders are in `src/shaders/path_methods/` |

@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but lamps, sky, simple leaves, show clusters and hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -397,6 +397,7 @@ in High without demand-driven probes and the two widest grids of probes. Below z
 
 | Setting | outdoor | night | stress | indoor | every-setting |
 |---|---|---|---|---|---|
+| Sun, measured a day later | 1.7 | 0.9 | 0.8 | 0.7 | 1.1 |
 | Sun shadows | 1.8 | 1.2 | 0.8 | 0.9 | 1.1 |
 | GTAO | 0.9 | 0.9 | 0.7 | 1.0 | 1.1 |
 | Bounced light | 3.5 | 1.7 | 2.8 | 1.7 | 1.9 |
@@ -893,7 +894,7 @@ gravity, air and wind give the exact place of a particle at any time, and the gr
 only thing that no formula knows is what is in the way, so rays find that, and only once for each particle: when it is new, its
 whole way with up to six bounces is followed and kept. That has three effects:
 
-- The same moment always looks the same, also when an animation is played backwards, in the Render Queue and in Path Traced.
+- The same moment always looks the same (but for volumes, see below), also when an animation is played backwards, in the Render Queue and in Path Traced.
 - Collisions work with the meshes of the scene as they are, also behind the camera and out of the picture, and nobody has to place
   shapes for them. Rain and snow need one ray for each fall, from 100 meters above, so none falls under a roof.
 - A new ray is only needed for new particles, after changes to what stands in the way, and about four times a second while something in the scene moves.
@@ -909,6 +910,13 @@ something. Without them in the scene they cost nothing, so there is no technique
 nothing has to be sorted, and smoke throws shadows, shows in mirrors and glass, and is lit by light from everywhere.
 The denoiser only knows surfaces, so it would take fire and sparks for noise. While it is on, they are drawn on its picture
 without any noise: each particle is lit once with rays, and each pixel puts the nearest twelve that it sees in order.
+
+**Smoke and fire as volumes.** With **Volume** in the Inspector, smoke and fire are air that flows instead of soft balls. Each
+has a grid of up to 104 cells in height around it. In steps of 1/60 s, the graphics card carries heat and smoke along, lifts what is hot,
+lets it whirl and finds the pressure that keeps air from piling up ("Stable Fluids", Stam, 1999, with the whirls of Fedkiw et al., 2001, and the
+MacCormack step of Selle et al., 2008). A ray along each axis of a cell finds what is solid, so flames spread below a ceiling and smoke goes around
+a beam. Sun, sky and lamps get into it through its own smoke. The four nearest are drawn like that, up to 40 times their height away. A grid of 80 × 104 × 80 cells takes about 43 MB, and **Detail** makes the cells finer. Each burst that a script asks for has a grid of its own. The others, and all in Path Traced, are particles. It can't be shown at any time at once: after a jump it burns for 2.5 seconds
+first, so a picture only looks the same again if time went on in the same way. It throws no shadow on the ground in Realtime. **Not timed on a real graphics card.**
 
 Not in it: in Realtime they cast no shadows, lamps shine on them through walls, and mirrors and water don't show them. Depth of
 field and motion blur take them for a part of what is behind them, and so does upscaling, which can smear them a little. Leaves
@@ -944,10 +952,17 @@ automatic exposure as well. The technique is called `film` and is on in every pr
 
 Many techniques need something in the scene to work on. Before each frame, `src/idle.rs` looks for those that can't change
 the picture, such as fog without `Fog` and `Clouds`, subsurface scattering without skin or wax, or shadows while the sun gives no
-light. They are left out as if they were switched off, and the Render tab says **No effect** beside them, and why. One that had
+light. They are left out as if they were switched off, and the Render tab says **0 ms, no effect** beside them, and why. One that had
 something to do stays until the scene is edited, so that nothing starts anew each time fog comes and goes.
 
 While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
+For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs", or **Not timed yet**.
+Red is the time that a technique takes, and green is the time that it saves.
+
+**Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
+compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets
+warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory keeps the number from the M1 Max.
+On a slow graphics card, or while something else uses it, differences can be chance.
 
 ### Cheaper ambient occlusion and far shadows
 
