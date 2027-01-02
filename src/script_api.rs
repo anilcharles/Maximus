@@ -2090,6 +2090,25 @@ impl Object {
         unsafe { host::hide(self.0, 0) }
     }
 
+    /// Lets as many particles as Burst in the Inspector says come out of it at once, such as sparks where
+    /// something hits. Returns false if it has no particles.
+    ///
+    /// For an explosion, make a copy where it should be: `spawn("Explosion", place)`. What comes Once starts
+    /// when the copy is made.
+    pub fn burst(self) -> bool {
+        unsafe { host::particles(self.0, 0) != 0 }
+    }
+
+    /// No new particles come out of it. Those that are there stay until they are gone by themselves.
+    pub fn stop_particles(self) {
+        unsafe { host::particles(self.0, 1) };
+    }
+
+    /// New particles come again after `stop_particles`.
+    pub fn start_particles(self) {
+        unsafe { host::particles(self.0, 2) };
+    }
+
     /// Takes it out of the game, with its scripts.
     pub fn remove(self) {
         // Its number is used again one day.
@@ -2603,6 +2622,7 @@ mod host {
         pub fn hide(object: u32, hidden: u32);
         /// `what` is 0 to collapse, 1 to get up, 2 to ask if it lies and 3 to leave the body behind.
         pub fn body(object: u32, what: u32) -> u32;
+        pub fn particles(object: u32, what: u32) -> u32;
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;
         /// `what` is 0 for an object of the scene, and 1 for a reusable one.

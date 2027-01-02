@@ -31,6 +31,7 @@ use crate::{
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
     mixer_tools::{ChangeMixer, change_mixer, shown_mixer},
+    particle_tools::{ChangeParticles, change_particles, shown_particles},
     path_settings::PathSettings,
     pictures::{Output, WIDTHS},
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
@@ -307,6 +308,18 @@ const TOOLS: &[Tool] = &[
          it is. If anything is wrong, nothing is changed."
     ),
     tool!(
+        "change_particles",
+        "Change particles",
+        Changes,
+        ChangeParticles,
+        change_particles,
+        "Changes how the particles of an object with the shape smoke, fire, sparks, dust, rain or snow behave: when they \
+         come, where they go, what they do where they hit something, their trails and their light. Their color, power \
+         (how many), reach (how far), sway (wind), place and size are changed with change_objects. An explosion is fire, smoke \
+         and sparks at one place, each with the timing once and a spread of 1. What isn't named stays as it is. Answers with all \
+         of it. If anything is wrong, nothing is changed."
+    ),
+    tool!(
         "change_sounds",
         "Change sounds",
         Changes,
@@ -348,7 +361,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Places are in the world, so moving the object changes them. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, sounds, generators and imported models."
+         each face looks. Places are in the world, so moving the object changes them. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, fire, rain, snow, cameras, terrain, volumes, sounds, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -892,7 +905,7 @@ const OBJECT: &[Field] = &[
         Kind::Number(0.0, 5.0),
         "How much it gives way to the wind of the world, while playing. 1 is usual for plants. Only seen \
          with the technique wind. For water, how high its waves are, which the wind of the world makes, \
-         also without that technique. For smoke, dust and sparks, how much the wind takes them along.",
+         also without that technique. For smoke, dust, sparks, fire, rain and snow, how much the wind takes them along.",
     ),
     field(
         "circling",
@@ -949,12 +962,12 @@ const OBJECT: &[Field] = &[
     field(
         "power",
         Kind::Number(0.0, 1000.0),
-        "How strong a lamp is, where 8 is usual, or how much smoke, dust or sparks there are, where 1 is.",
+        "How strong a lamp is, where 8 is usual, or how many particles there are, where 1 is.",
     ),
     field(
         "reach",
         Kind::Number(0.1, 200.0),
-        "How far a lamp's light goes, how high smoke and sparks get (dust stays in its box), or how far one can see into water, in \
+        "How far a lamp's light goes, how high smoke, sparks and fire get (dust, rain and snow stay in their box), or how far one can see into water, in \
          meters.",
     ),
     field(
@@ -1104,7 +1117,7 @@ const NOT_FOR_WATER: [&str; 10] = [
     "sounds_like",
 ];
 
-/// What does nothing for smoke, dust and sparks.
+/// What does nothing for particles.
 const NOT_FOR_PARTICLES: [&str; 11] = [
     "light_size",
     "translucent",
@@ -1264,7 +1277,7 @@ const WORLD: &[Field] = &[
     field(
         "wind",
         Kind::Number(0.0, 40.0),
-        "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, dust and sparks along, makes the waves of water, \
+        "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, rain and other particles along, makes the waves of water, \
          moves cloaks and hair, and moves plants with the technique wind.",
     ),
     field(
@@ -2545,6 +2558,9 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             }
             for name in ["terrain", "volume"] {
                 value.remove(name);
+            }
+            if let Some(particles) = shown_particles(object) {
+                value.insert("particles".into(), particles);
             }
             if let Some(scenery) = shown_scenery(object) {
                 let is_volume = object.shape == Shape::Volume;
@@ -4142,6 +4158,8 @@ pub mod tests {
             // For change_terrain and change_volume.
             terrain: _,
             volume: _,
+            // For change_particles.
+            particles: _,
             // For the tools in script_tools.rs.
             scripts: _,
             // For change_characters.
@@ -4174,6 +4192,7 @@ pub mod tests {
             all.remove("generation");
             all.remove("terrain");
             all.remove("volume");
+            all.remove("particles");
             // Changed with `change_sounds`.
             all.remove("sound");
             assert_eq!(&changed(object, OBJECT, &all).unwrap(), object);

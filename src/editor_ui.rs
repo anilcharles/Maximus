@@ -27,6 +27,7 @@ use crate::{
     material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
+    particle_ui::particle_sections,
     path_settings::{
         CLEAN_UP, Choice, DEVICE, Device, Devices, GROUPS, METHOD, Method, OPTIONS, PathOption,
         PathSettings, Value,
@@ -100,6 +101,9 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Smoke => icons::SMOKE,
         Shape::Dust => icons::DUST,
         Shape::Sparks => icons::SPARKS,
+        Shape::Fire => icons::FIRE,
+        Shape::Rain => icons::RAIN,
+        Shape::Snow => icons::SNOW,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -1455,7 +1459,7 @@ impl Editor {
                     0.0..=1000.0,
                     true,
                 );
-                if object.shape != Shape::Dust {
+                if !object.shape.particles().is_some_and(|kind| kind.fills()) {
                     number(
                         ui,
                         "Range",
@@ -1475,13 +1479,15 @@ impl Editor {
                 );
                 ui.label(soft(match object.shape {
                     Shape::Dust => {
-                        "Fills its box. In the Hierarchy it can be chosen without the things in it. \
-                         Path tracing leaves it out."
+                        "Fills its box. In the Hierarchy it can be chosen without the things in it."
                     }
-                    _ => "Come out of its box, and move while the scene plays. Path tracing leaves \
-                          them out.",
+                    Shape::Rain | Shape::Snow => {
+                        "Falls while the scene plays, with the wind of the World tab."
+                    }
+                    _ => "Come out of its box, and move while the scene plays.",
                 }));
             });
+            particle_sections(ui, object, self.can_bounce_light);
         } else if object.shape == Shape::Water {
             section(ui, "Water", |ui| {
                 self.mark(ui, Property::Color, key);
@@ -1690,7 +1696,9 @@ impl Editor {
                 return;
             }
             if object.shape.is_particles() {
-                ui.label(soft("Everything goes through these."));
+                ui.label(soft(
+                    "Things go through these. What they do on a hit is under Collision.",
+                ));
                 return;
             }
             if object.shape == Shape::Water {

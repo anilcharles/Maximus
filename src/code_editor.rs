@@ -377,10 +377,8 @@ impl Editor {
                         && (object.body == Body::Moving
                             || object.sway > 0.0
                             || (object.animator.as_ref()).is_some_and(|own| !own.clip.is_empty())
-                            || matches!(
-                                object.shape,
-                                Shape::Smoke | Shape::Dust | Shape::Sparks | Shape::Water
-                            ))
+                            || object.shape.is_particles()
+                            || object.shape == Shape::Water)
             };
             let shown = shown.filter(|_| !self.document.objects.iter().any(moves));
             if let Some(file) = shown.map(|script| script.file()) {

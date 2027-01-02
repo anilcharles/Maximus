@@ -23,6 +23,7 @@ use crate::{
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
     music_player::{Place, is_in},
+    particle_settings::Said,
     physics::{Physics, STEP},
     routes::Route,
     scripts::{Built, Described},
@@ -1523,6 +1524,16 @@ impl Host {
             if let Some(physics) = &mut self.physics {
                 physics.set_hidden(index, hidden);
             }
+            if !hidden {
+                // What is shown again starts again.
+                let began = self.time.into();
+                (self.characters).say_of_particles(index, |said| {
+                    *said = Said {
+                        began,
+                        ..Default::default()
+                    }
+                });
+            }
         }
     }
 
@@ -1542,6 +1553,8 @@ impl Host {
         object.hidden = false;
         let animator = object.animator.clone().unwrap_or_default();
         self.characters.copy(index, new, &animator, self.time);
+        let began = object.shape.is_particles().then(|| self.time.into());
+        self.characters.begin_particles(new, began);
         // A copy of an arrow in a hand is free.
         object.attached = None;
         if self.characters.hold(index).is_some()
@@ -1754,6 +1767,23 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         if let Some(index) = host.changeable(object) {
             host.hide(index, hidden != 0);
         }
+    })?;
+    linker.func_wrap(M, "particles", |mut caller: Of, object: u32, what: u32| {
+        let host = caller.data_mut();
+        let Some(index) = host.changeable(object) else {
+            return 0;
+        };
+        let now = f64::from(host.time);
+        u32::from(host.characters.say_of_particles(index, |said| match what {
+            0 => said.burst(now),
+            1 => {
+                said.stopped.get_or_insert(now);
+            }
+            _ if said.stopped.is_some() => {
+                (said.began, said.stopped) = (now, None);
+            }
+            _ => {}
+        }))
     })?;
     linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
