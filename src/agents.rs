@@ -102,8 +102,9 @@ fn command(
             } } });
             // So that its tab can show when it waits for an answer.
             let settings = json!({ "preferredNotifChannel": "terminal_bell" });
-            words.extend(["--settings".into(), settings.to_string()]);
+            // This one takes every word up to the next option, also what a person types after it.
             words.extend(["--mcp-config".into(), servers.to_string()]);
+            words.extend(["--settings".into(), settings.to_string()]);
         }
         Kind::Codex => {
             for setting in [
@@ -174,30 +175,24 @@ unset MAXIMUS_ZDOTDIR
 eval "$MAXIMUS_CONNECT"
 "#;
 
-/// Whether an agent that is typed into the plain terminal is connected.
-pub fn can_connect_in_terminal() -> bool {
-    !cfg!(windows) && ["zsh", "bash", "fish"].contains(&shell_name(&shell()))
-}
-
 fn shell_name(shell: &str) -> &str {
     shell.rsplit('/').next().unwrap_or_default()
 }
 
 /// Makes `claude`, `codex` and `opencode` in a plain terminal start as the panel starts them. The shell
-/// gets a function for those that are told by what they are started with. `folder` is for a file
+/// gets a function for each. `folder` is for a file
 /// that zsh needs.
 fn in_terminal(
     program: &mut Program,
     shell: &str,
     id: u32,
     connection: &Connection,
+    is_standalone: bool,
     folder: Option<PathBuf>,
 ) -> std::io::Result<()> {
-    // Its own variable tells OpenCode everything. Whether it has to stand alone isn't known here.
-    let (_, variables) = command(Kind::OpenCode, id, connection, false);
-    program.variables.extend(variables);
-    let agents = [Kind::Claude, Kind::Codex].map(|kind| {
-        let (words, _) = command(kind, id, connection, false);
+    let agents = [Kind::Claude, Kind::Codex, Kind::OpenCode].map(|kind| {
+        let (words, variables) = command(kind, id, connection, is_standalone);
+        program.variables.extend(variables);
         let words: Vec<_> = words.iter().map(|word| quoted(word)).collect();
         (kind.program(), format!("command {}", words.join(" ")))
     });
@@ -226,7 +221,7 @@ fn in_terminal(
             let given = ["-l", "-i", "-C", &lines.join("; ")].map(String::from);
             program.command = Some((shell.into(), given.into()));
         }
-        _ => {}
+        _ => return Err(std::io::ErrorKind::Unsupported.into()),
     }
     Ok(())
 }
@@ -291,6 +286,8 @@ pub struct Agent {
     pub kind: Kind,
     pub name: String,
     pub stage: Stage,
+    /// For a plain terminal: agents that are typed into it are connected.
+    pub connects: bool,
     /// Where it works, and how that is called.
     folder: Option<PathBuf>,
     pub place: String,
@@ -462,6 +459,7 @@ impl Agents {
             kind,
             name,
             stage: Stage::Connecting,
+            connects: false,
             folder,
             place,
             then,
@@ -531,7 +529,7 @@ impl Agents {
             if !matches!(agent.stage, Stage::Connecting) {
                 continue;
             }
-            if agent.kind == Kind::OpenCode && self.looking.is_some() {
+            if matches!(agent.kind, Kind::OpenCode | Kind::Shell) && self.looking.is_some() {
                 // How it is started depends on what the shell says about it.
                 continue;
             }
@@ -564,7 +562,19 @@ impl Agents {
                 && agent.kind == Kind::Shell
             {
                 let folder = Preferences::file().map(|file| file.with_file_name("terminal"));
-                let done = in_terminal(&mut program, &shell(), agent.id, &connection, folder);
+                let shell = shell();
+                let done = match cfg!(windows) {
+                    true => Err(std::io::ErrorKind::Unsupported.into()),
+                    false => in_terminal(
+                        &mut program,
+                        &shell,
+                        agent.id,
+                        &connection,
+                        is_standalone,
+                        folder,
+                    ),
+                };
+                agent.connects = done.is_ok();
                 if let Err(error) = done {
                     log::warn!("agents in the terminal can't connect: {error}");
                 }
@@ -680,6 +690,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// Claude Code would take a question, or a word such as `mcp`, for the file of a server.
+    #[test]
+    fn what_follows_claude_is_not_taken_for_a_server() {
+        let words = command(Kind::Claude, 1, &CONNECTION, false).0;
+        let servers = words.iter().position(|word| word == "--mcp-config");
+        assert!(words[servers.unwrap() + 2].starts_with("--"));
+    }
+
     /// What is typed into the terminal starts a stand-in for each agent, also if the person's own
     /// settings change the path and the name's meaning.
     #[cfg(unix)]
@@ -688,7 +706,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let folder = std::env::temp_dir().join(format!("maximus-typed-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("bin")).unwrap();
-        for name in ["claude", "codex"] {
+        for name in ["claude", "codex", "opencode"] {
             let file = folder.join("bin").join(name);
             let says =
                 "#!/bin/sh\nfor word; do echo \"<$word>\"; done\necho \"key:$MAXIMUS_KEY\"\n";
@@ -702,7 +720,6 @@ mod tests {
         std::fs::create_dir_all(folder.join(".config/fish")).unwrap();
         std::fs::write(folder.join(".config/fish/config.fish"), &own).unwrap();
         for shell in ["/bin/zsh", "/bin/bash", "/usr/bin/fish"] {
-            // macOS starts the shells through `sh`, which may drop the functions of bash.
             if !std::path::Path::new(shell).exists() {
                 continue;
             }
@@ -716,13 +733,13 @@ mod tests {
                 .variables
                 .insert("XDG_CONFIG_HOME".into(), format!("{home}/.config"));
             let files = Some(folder.join("terminal"));
-            in_terminal(&mut program, shell, 7, &CONNECTION, files).unwrap();
+            in_terminal(&mut program, shell, 7, &CONNECTION, true, files).unwrap();
             let size = Size {
                 columns: 500,
                 lines: 60,
             };
             let terminal = Terminal::start(program, size, Arc::new(|| {})).unwrap();
-            let typed = "claude 'two words'; codex resume; echo $OPENCODE_CONFIG_CONTENT; exit\r";
+            let typed = "claude 'two words'; codex resume; opencode mcp; echo $OPENCODE_CONFIG_CONTENT; exit\r";
             terminal.write(typed.as_bytes().to_vec());
             let start = Instant::now();
             while terminal.activity() != Activity::Ended {
@@ -738,7 +755,14 @@ mod tests {
                     );
                 }
             }
-            let rest = ["<two words>", "<resume>", "key:secret", "{\"mcp\":"];
+            let rest = [
+                "<two words>",
+                "<resume>",
+                "<--standalone>",
+                "<mcp>",
+                "key:secret",
+                "{\"mcp\":",
+            ];
             for word in rest {
                 assert!(said.contains(word), "{shell} {word}\n{said}");
             }

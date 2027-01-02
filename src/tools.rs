@@ -837,7 +837,7 @@ const TOOLS: &[Tool] = &[
         Replaces,
         SaveScene,
         save_scene,
-        "Saves all scenes of the project in its file, or in another one in the folder that list_scenes gives. If the \
+        "Saves all scenes of the project in its file, or as another project in a folder of its own beside that. If the \
          format of the file gets newer, the original is kept next to it, as kept_original."
     ),
 ];
@@ -4248,7 +4248,8 @@ fn known_project(editor: &Editor, name: &str) -> Result<Option<PathBuf>, String>
     let own = own.parent().unwrap_or(&location);
     for folder in [&*folder(editor)?, &*location, own] {
         let file = file_in(folder, name)?;
-        if file.exists() && !folder.is_symlink() {
+        // A link could lead anywhere, but the first two are where the person works.
+        if file.exists() && (folder != own || !own.is_symlink()) {
             return Ok(Some(file));
         }
     }
@@ -4522,7 +4523,9 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
             let path = match known_project(editor, &name)? {
                 Some(path) => path,
                 // The same project with the other ending.
-                None if Path::new(&name).file_stem() == editor.path().and_then(Path::file_stem) => {
+                None if project_file::with_ending(Path::new(&name)).file_stem()
+                    == editor.path().and_then(Path::file_stem) =>
+                {
                     file_in(&folder(editor)?, &name)?
                 }
                 None => new_file(editor, &name)?,

@@ -6,7 +6,7 @@ use egui::{
 };
 
 use crate::{
-    agents::{Kind, Stage, can_connect_in_terminal},
+    agents::{Kind, Stage},
     editor::{Command, Editor},
     editor_ui::shape_icon,
     editor_windows::{dialog_frame, heading},
@@ -152,7 +152,7 @@ impl Editor {
         };
         let (id, kind, name) = (agent.id, agent.kind, agent.name.clone());
         let place = agent.place.clone();
-        let activity = agent.activity();
+        let (activity, connects) = (agent.activity(), agent.connects);
         bar(ui, 24.0, PANEL, 10.0, |ui| {
             if kind != Kind::Shell && activity != Activity::Ended {
                 let is_connected = self.agents.is_connected(id);
@@ -166,8 +166,8 @@ impl Editor {
                 let hint = "Once it is connected, it can look at the scene and change it. Some \
                             agents only connect after you have signed in to them.";
                 ui.label(soft(text).size(SMALL)).on_hover_text(hint);
-            } else if kind == Kind::Shell && can_connect_in_terminal() {
-                ui.label(soft("Agents here are connected too").size(SMALL))
+            } else if connects {
+                ui.label(soft("Agents you run here are connected").size(SMALL))
                     .on_hover_text(
                         "Type claude, codex or opencode to run one that can change the scene.",
                     );
