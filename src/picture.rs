@@ -101,12 +101,12 @@ impl Picture {
         Self { size, rgb }
     }
 
-    /// Stretched to another size, without anything that makes it sharper.
+    /// Stretched to another size, each pixel as the nearest one here.
     #[cfg(test)]
     pub fn enlarged(&self, size: UVec2) -> Self {
         let own = image::RgbImage::from_raw(self.size.x, self.size.y, self.rgb.clone()).unwrap();
-        let smooth = image::imageops::FilterType::Triangle;
-        let rgb = image::imageops::resize(&own, size.x, size.y, smooth).into_raw();
+        let nearest = image::imageops::FilterType::Nearest;
+        let rgb = image::imageops::resize(&own, size.x, size.y, nearest).into_raw();
         Self { size, rgb }
     }
 
