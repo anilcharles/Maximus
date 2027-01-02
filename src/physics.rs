@@ -149,6 +149,17 @@ fn step_up(
     is_floor.then_some(high - hit.time_of_impact)
 }
 
+/// Where something lies on something else.
+pub struct Contact {
+    pub object: usize,
+    pub ground: usize,
+    pub points: Vec<Vec3>,
+    /// Of a ball.
+    pub radius: Option<f32>,
+    pub has_corners: bool,
+    pub turn: Quat,
+}
+
 /// A body that lies or falls.
 pub struct Lies {
     pub object: usize,
@@ -197,7 +208,12 @@ impl Physics {
         };
         // Walls muffle sounds, so those have to know what is where too.
         let heard = |object: &Object| object.sounds().next().is_some();
-        let scripted = document.has_running_scripts() || document.objects.iter().any(heard);
+        // What walks over soft ground has to find it.
+        let soft = document
+            .objects
+            .iter()
+            .any(|object| object.softness() > 0.0);
+        let scripted = soft || document.has_running_scripts() || document.objects.iter().any(heard);
         if !scripted && !document.objects.iter().any(falls) {
             return None;
         }
@@ -231,7 +247,13 @@ impl Physics {
             };
             // Keys can say that it starts somewhere else.
             let object = &document.posed(object, Moves::Game, 0.0);
-            let collider = collider(object, library, &mut hulls);
+            let mut collider = collider(object, library, &mut hulls);
+            if let Some(collider) = collider.as_mut().filter(|_| object.softness() > 0.0) {
+                // What stands on it is a bit lower than the surface that is seen.
+                let down =
+                    object.turn().inverse() * Vec3::NEG_Y * object.softness() * crate::tracks::SUNK;
+                collider.position.translation += Vector::from_array(down.to_array());
+            }
             if collider.is_none() && !is_scripted {
                 continue;
             }
@@ -410,6 +432,47 @@ impl Physics {
         let scale = self.falling[index].as_ref()?.scale;
         let place = Mat4::from_scale_rotation_translation(scale, turn, position);
         Some(Box::new(Placed::new(index, position, place)))
+    }
+
+    /// Where things that fall lie on others, or roll over them, after the last step. Not for what rests.
+    pub fn contacts(&self) -> Vec<Contact> {
+        let world = &self.world;
+        let index = |collider: &Collider| (collider.user_data as usize).checked_sub(1);
+        let mut found = Vec::new();
+        for pair in (world.contact_pairs()).filter(|pair| pair.has_any_active_contact()) {
+            let colliders = [pair.collider1, pair.collider2].map(|one| world.colliders.get(one));
+            let [Some(a), Some(b)] = colliders else {
+                continue;
+            };
+            // On the second of them, in the world.
+            let points = pair.manifolds().iter().flat_map(|one| {
+                let place = b.position() * one.subshape_pos2().copied().unwrap_or_default();
+                let near = one.points.iter().filter(|point| point.dist < 0.02);
+                near.map(move |point| place * point.local_p2)
+            });
+            let points: Vec<_> = points
+                .map(|point| Vec3::from_array(point.to_array()))
+                .collect();
+            for (own, other) in [(a, b), (b, a)] {
+                let body = own.parent().and_then(|body| world.bodies.get(body));
+                let Some(body) = body.filter(|body| body.is_dynamic() && !body.is_sleeping())
+                else {
+                    continue;
+                };
+                let (Some(object), Some(ground)) = (index(own), index(other)) else {
+                    continue;
+                };
+                found.push(Contact {
+                    object,
+                    ground,
+                    points: points.clone(),
+                    radius: own.shape().as_ball().map(|ball| ball.radius),
+                    has_corners: own.shape().as_cuboid().is_some(),
+                    turn: place_from(body.position()).1,
+                });
+            }
+        }
+        found
     }
 
     /// Notes which objects began to touch in the last step.

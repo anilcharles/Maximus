@@ -15,8 +15,8 @@ use crate::{
 };
 
 /// How high a foot goes before it can land, and how low it has landed, as parts of the character.
-const LIFTED: f32 = 0.06;
-const LANDED: f32 = 0.03;
+pub const LIFTED: f32 = 0.06;
+pub const LANDED: f32 = 0.03;
 /// The parameter of a Sound Cue that gets the name of the material under a foot.
 const GROUND: &str = "Ground";
 
@@ -41,17 +41,17 @@ pub struct Moments {
 type Shown = (usize, Animator, Option<PathBuf>, usize);
 
 /// How a character stands on the ground, in the space of its skeleton.
-struct Stance {
-    feet: Vec<usize>,
+pub struct Stance {
+    pub feet: Vec<usize>,
     /// Where its feet are when they are down.
-    low: f32,
+    pub low: f32,
     /// From its lowest to its highest bone.
-    size: f32,
+    pub size: f32,
 }
 
 impl Stance {
     /// Nothing if it has no feet, or never lifts them.
-    fn new(cast: &Cast) -> Option<Self> {
+    pub fn new(cast: &Cast) -> Option<Self> {
         let rig = &cast.rig;
         let heights = |pose: &[crate::skeleton::Place]| -> Vec<f32> {
             let places = rig.places(pose);
@@ -274,7 +274,7 @@ impl Moments {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use glam::{Mat4, Quat, vec3};
 
     use super::*;
@@ -290,7 +290,7 @@ mod tests {
     };
 
     /// Steps in place twice a second, left and right.
-    fn walker() -> Arc<Cast> {
+    pub fn walker() -> Arc<Cast> {
         let at = |position| Place {
             position,
             ..Place::NONE

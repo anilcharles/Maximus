@@ -1027,6 +1027,12 @@ const OBJECT: &[Field] = &[
         "While playing, degrees per second end over end.",
     ),
     field(
+        "soft",
+        Kind::Number(0.0, 0.15),
+        "How many meters deep feet, balls and crates are pressed into it in the game, as into snow, sand or mud. 0 is \
+         hard. 0.04 suits wet sand, and 0.1 snow. Anything but a Terrain needs the body fixed.",
+    ),
+    field(
         "sway",
         Kind::Number(0.0, 5.0),
         "How much it gives way to the wind of the world, while playing. 1 is usual for plants. Only seen \
@@ -1188,7 +1194,8 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 15] = [
+const NOT_FOR_SUNS: [&str; 16] = [
+    "soft",
     "translucent",
     "subsurface",
     "sway",
@@ -1206,7 +1213,8 @@ const NOT_FOR_SUNS: [&str; 15] = [
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 18] = [
+const NOT_FOR_SKIES: [&str; 19] = [
+    "soft",
     "light_size",
     "light_type",
     "cone_angle",
@@ -1251,7 +1259,8 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 14] = [
+const NOT_FOR_DECALS: [&str; 15] = [
+    "soft",
     "light_size",
     "light_type",
     "cone_angle",
@@ -1269,7 +1278,8 @@ const NOT_FOR_DECALS: [&str; 14] = [
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 14] = [
+const NOT_FOR_WATER: [&str; 15] = [
+    "soft",
     "light_size",
     "light_type",
     "cone_angle",
@@ -1287,7 +1297,8 @@ const NOT_FOR_WATER: [&str; 14] = [
 ];
 
 /// What does nothing for particles.
-const NOT_FOR_PARTICLES: [&str; 15] = [
+const NOT_FOR_PARTICLES: [&str; 16] = [
+    "soft",
     "light_size",
     "light_type",
     "cone_angle",
@@ -1346,7 +1357,8 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 26] = [
+const NOT_FOR_CAMERAS: [&str; 27] = [
+    "soft",
     "light_size",
     "light_type",
     "cone_angle",
@@ -4647,6 +4659,7 @@ pub mod tests {
         object["sounds_like"] = json!("automatic");
         object["straight"] = json!(false);
         object["panorama"] = json!(false);
+        object["soft"] = json!(0.0);
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
@@ -4674,6 +4687,7 @@ pub mod tests {
             turning: _,
             tumbling: _,
             sway: _,
+            soft: _,
             translucent: _,
             subsurface: _,
             circling: _,

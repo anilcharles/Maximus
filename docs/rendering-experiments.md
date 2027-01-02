@@ -1090,6 +1090,30 @@ In `night` with a screen four times as bright as white, lamps reached 3.5 times 
 255 from the usual picture, which is what rounding to 8 bits does. Checked by reading the pictures with a program that stands in for a graphics
 card: nobody has looked at it on an HDR screen yet, and it wasn't timed on a real graphics card. Colors outside of sRGB are not used.
 
+### Soft ground
+
+With **Soft Ground** in the inspector, feet, balls and crates press into an object or a terrain while the game plays, up to 15 cm deep: snow, sand, mud.
+Stop makes it smooth again.
+
+- **A list of marks, and a map of those near the camera.** Each step, and each place where something lies or rolls, is one mark of 32 bytes. A
+  compute shader presses the marks into a map of 2048 x 2048 squares of 2 cm (16 MB, only made if something is soft). It follows the camera.
+  The list remembers up to 40,000 marks, so tracks are still there after a long walk.
+- **Depth without more triangles.** Each pixel follows its ray into the map, in up to 12 steps and 4 finer ones, as in relief mapping. So
+  a print has walls that hide each other, the images of the material follow it, and the edge around it rises a little. Path Traced does the same.
+- **Most of it costs little**, because 64 x 64 cells say where anything is at all. Without soft ground, the shaders are the same as before.
+- **Footprints come from the animation**: one when a foot comes down, as with the sound of steps. Without an animated model, the ready-made player leaves one
+  for each 0.7 m.
+
+- **Things stand in it**, half as deep as it is soft, because physics takes its surface to be lower. The flat picture of the ground hides what is
+  below, as snow does. All the way down, it would hide whole shoes.
+- **Scripts** press more: `press(from, to, width, depth)` makes craters, and the tracks of what has no feet and isn't moved by physics.
+
+Limits: marks fade out between 13 and 19 m from the camera. The mesh stays flat, so outlines are straight, and the walls of prints throw no shadow into them.
+A mark has no height: on a soft bridge above soft ground, steps show on both. Nothing fills them again, everything sinks in equally whatever it weighs, and only
+the upper sides of things are soft. Rays and shots of scripts hit the lower surface.
+
+In a test picture Path Traced was 1.9 of 255 away from Realtime, and 6.2 from the same ground without marks. It wasn't timed on a real graphics card.
+
 ### Methods for path tracing
 
 **Method** in the Render tab chooses how **Path Traced** follows light. The

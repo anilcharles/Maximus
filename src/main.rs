@@ -178,6 +178,7 @@ mod terrain;
 mod texture_cache;
 mod timeline;
 mod tools;
+mod tracks;
 mod ui_painter;
 mod update;
 mod update_ui;
@@ -523,6 +524,8 @@ impl App {
         });
         let is_static = self.editor.mode() == Mode::Static;
         target.wait_for_screen(self.editor.vsync);
+        self.editor.leave_tracks();
+        target.renderer.marks.follow(&self.editor.marks);
         self.editor.can_hdr = target.show_brighter(self.editor.hdr, self.editor.hdr_limit);
         let is_measured = self.editor.measured_since.is_some();
         let times = self.editor.show_frame_rate || self.editor.shows_costs() || is_measured;

@@ -184,6 +184,8 @@ pub struct Graphs {
     pub see_through: bool,
     /// Light gets into some materials, also into those without nodes.
     pub scatters: bool,
+    /// Something can be pressed in: see tracks.rs.
+    pub soft: bool,
 }
 
 impl Graphs {
@@ -250,8 +252,9 @@ impl Graphs {
     /// take too long to get a larger shader ready.
     pub fn path_code(&self) -> String {
         format!(
-            "const HAS_SCATTER = {};\n{}",
+            "const HAS_SCATTER = {};\nconst HAS_TRACKS = {};\n{}",
             self.scatters,
+            self.soft,
             self.shader_code()
         )
     }

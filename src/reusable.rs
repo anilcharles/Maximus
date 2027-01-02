@@ -93,6 +93,7 @@ parts! {
     "glow" "Emissive" glow;
     "motion" "Motion" turning tumbling circle circling circle_start;
     "sway" "Wind" sway;
+    "soft" "Soft Ground" soft;
     "body" "Body" body;
     "mass" "Mass" mass;
     "bounce" "Bounce" bounce;

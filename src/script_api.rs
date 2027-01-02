@@ -2469,6 +2469,12 @@ pub fn ray(from: Vec3, direction: Vec3, far: f32, without: Option<Object>) -> Op
     })
 }
 
+/// Presses a round hollow or a track into soft ground below, from one place to another, `width` meters wide.
+/// A `depth` of 1 is as deep as its Soft Ground. For craters, `from` is `to`.
+pub fn press(from: Vec3, to: Vec3, width: f32, depth: f32) {
+    unsafe { host::press(from.x, from.y, from.z, to.x, to.y, to.z, width, depth) }
+}
+
 // ---------------------------------------------------------------- Keys, mouse, camera
 
 /// Keys by where they are on an American keyboard, and the buttons of the mouse and of a controller, by where
@@ -2942,6 +2948,16 @@ mod host {
             to_y: f32,
             to_z: f32,
         ) -> u32;
+        pub fn press(
+            x: f32,
+            y: f32,
+            z: f32,
+            to_x: f32,
+            to_y: f32,
+            to_z: f32,
+            width: f32,
+            depth: f32,
+        );
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;
         /// `what` is 0 for an object of the scene, and 1 for a reusable one.

@@ -325,7 +325,7 @@ pub struct Object {
     pub motion: Option<Motion>,
     /// How much it gives way to the wind. 1 is usual for plants.
     pub sway: f32,
-    /// How many meters one can see into it, if it is water.
+    /// How many meters one can see into it, if it is water. Otherwise how soft the ground is, in meters.
     pub clear: f32,
     /// From 0 to 1, to make copies look different.
     pub random: f32,
@@ -690,6 +690,7 @@ impl Scene {
                 material.two_sided,
             )
         });
+        self.graphs.soft = self.objects.iter().any(|object| object.clear > 0.0);
         self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
     }

@@ -30,6 +30,7 @@ use crate::{
     saves,
     scripts::{Built, Described},
     synth::hit_word,
+    tracks::Mark,
 };
 
 /// How much one step may do. Far more than any game needs, and still over in a few seconds.
@@ -304,6 +305,8 @@ struct Host {
     placed_camera: bool,
     /// How fast the mouse and the stick turn the camera. 1 is as the player chose.
     look_speed: f32,
+    /// What scripts pressed into soft ground, until the editor takes it.
+    marks: Vec<Mark>,
     /// Screens to open or close, by their names.
     screen_orders: Vec<(bool, String)>,
     /// The names of those that are open.
@@ -397,6 +400,7 @@ impl Module {
             camera,
             placed_camera: false,
             look_speed: 1.0,
+            marks: Vec::new(),
             screen_orders: Vec::new(),
             screens: Vec::new(),
             following: None,
@@ -669,6 +673,10 @@ impl Game {
 
     pub fn take_said(&mut self) -> Vec<(Level, String)> {
         std::mem::take(&mut self.host_mut().said)
+    }
+
+    pub fn take_marks(&mut self) -> Vec<Mark> {
+        std::mem::take(&mut self.host_mut().marks)
     }
 
     pub fn take_sound_orders(&mut self) -> Vec<SoundOrder> {
@@ -2101,6 +2109,27 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             u32::from((host.characters).say_of_particles(index, |said| said.burst(now, place)))
         },
     )?;
+    linker.func_wrap(
+        M,
+        "press",
+        |mut caller: Of,
+         x: f32,
+         y: f32,
+         z: f32,
+         to_x: f32,
+         to_y: f32,
+         to_z: f32,
+         width: f32,
+         depth: f32| {
+            let host = caller.data_mut();
+            let (from, to) = (vec3(x, y, z), vec3(to_x, to_y, to_z));
+            let is_good = from.is_finite() && to.is_finite() && width > 0.0 && depth > 0.0;
+            // A frame has no use for more.
+            if is_good && host.marks.len() < 1000 {
+                host.marks.push(Mark::between(from, to, width, depth));
+            }
+        },
+    )?;
     linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
         if let Some(index) = host.changeable(object) {
@@ -2754,6 +2783,19 @@ impl Script for Test {{
         );
         assert!(!test.game().document().objects[2].hidden);
         assert!(test.said()[0].contains("Turn it into objects"));
+    }
+
+    #[test]
+    fn scripts_press_soft_ground() {
+        let start = "press(Vec3::ZERO, Vec3::X * 2.0, 0.5, 1.0); press(Vec3::X * f32::NAN, Vec3::X, 0.5, 1.0);";
+        let mut test = Test::new(
+            vec![object("A", Body::None, Vec3::Y)],
+            &script(start, "", ""),
+        );
+        test.play(0.1);
+        let marks = test.game().take_marks();
+        assert_eq!(marks, [Mark::between(Vec3::ZERO, Vec3::X * 2.0, 0.5, 1.0)]);
+        assert!(test.game().take_marks().is_empty());
     }
 
     #[test]

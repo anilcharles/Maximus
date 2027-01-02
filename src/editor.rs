@@ -68,6 +68,7 @@ use crate::{
     terrain::Terrain,
     texture_cache::TextureCache,
     timeline::{Action, Timeline},
+    tracks::{Marks, Trackers},
     update::{Message as UpdateMessage, Updates, Window as UpdateWindow},
     walk::{USUAL_SCROLLING, USUAL_SPEED, Walk},
 };
@@ -631,6 +632,9 @@ pub struct Editor {
     pub show_frame_rate: bool,
     /// Every frame waits for the screen.
     pub vsync: bool,
+    /// What is pressed into soft ground since the game started.
+    pub marks: Marks,
+    pub trackers: Trackers,
     /// What is brighter than white is brighter on the screen, too, if `can_hdr`.
     pub hdr: bool,
     /// How many times as bright as white at most.
@@ -817,6 +821,8 @@ impl Editor {
             show_grid: true,
             show_frame_rate: preferences.frame_rate,
             vsync: !preferences.no_vsync,
+            marks: Marks::default(),
+            trackers: Trackers::default(),
             hdr: preferences.hdr,
             hdr_limit: preferences.hdr_limit,
             can_hdr: false,
@@ -1859,6 +1865,7 @@ impl Editor {
         self.game = None;
         self.end_screens();
         self.hearing.clear();
+        self.forget_tracks();
         self.grabbed = false;
         self.waits_to_play = None;
         self.time = 0.0;

@@ -707,8 +707,8 @@ impl WindowTarget {
                     view,
                 } = &mut *job;
                 if let Some(processor) = &mut self.processor {
-                    let scene = &mut self.renderer.scene;
-                    processor.draw(&self.gpu, scene, view, &still.frame, *paths);
+                    let Renderer { scene, marks, .. } = &mut self.renderer;
+                    processor.draw(&self.gpu, scene, marks, view, &still.frame, *paths);
                     if processor.has_failed {
                         let why = processor.take_problem();
                         // The viewport starts a new one.
@@ -837,6 +837,8 @@ impl WindowTarget {
         };
         let gpu = processor.as_ref().unwrap_or(&self.gpu);
         let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+        // There are only some while a game plays.
+        renderer.marks.follow(&self.renderer.marks);
         let canvas = Canvas::new(gpu, size);
         if let Some(paths) = paths {
             let frame = Frame {
@@ -1033,8 +1035,8 @@ impl WindowTarget {
             _ if self.scene_is_hidden => self.is_resting = rests,
             _ if self.changes_size => {}
             (_, Some(processor)) => {
-                let scene = &mut self.renderer.scene;
-                processor.draw(&self.gpu, scene, &self.viewport, frame, paths);
+                let Renderer { scene, marks, .. } = &mut self.renderer;
+                processor.draw(&self.gpu, scene, marks, &self.viewport, frame, paths);
             }
             (Some(path_tracer), _) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);

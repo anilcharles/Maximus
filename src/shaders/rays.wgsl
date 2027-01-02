@@ -230,6 +230,11 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             + above_triangle(position, pb, nb) * w.x + above_triangle(position, pc, nc) * w.y);
     }
     (*hit).surface.view = -direction;
+    //#tracks var pressed = Pressed(vec3f(0.0), (*hit).surface.normal, 0.0);
+    //#tracks if object.clear > 0.0 {
+    //#tracks     pressed = pressed_ground((*hit).surface.position, (*hit).surface.normal, -direction, object.clear);
+    //#tracks     (*hit).surface.normal = pressed.normal;
+    //#tracks }
     (*hit).surface.color = material.color;
     (*hit).surface.roughness = material.roughness;
     (*hit).surface.metallic = material.metallic;
@@ -250,15 +255,19 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
         let uv_a = image_place(object, uvs[a], load_vertex(a, 0u), load_vertex(a, 3u));
         let uv_x = image_place(object, uvs[b], load_vertex(b, 0u), load_vertex(b, 3u)) - uv_a;
         let uv_y = image_place(object, uvs[c], load_vertex(c, 0u), load_vertex(c, 3u)) - uv_a;
-        let place = Place(uv_a + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+        var place = Place(uv_a + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+        //#tracks place.uv += moved_on_images(place, pressed.moved);
         if material.graph != 0u {
             let normal = (*hit).surface.normal;
+            var seen = (*hit).surface.position;
+            //#tracks seen += pressed.moved;
             let made = run_graph(
                 material.graph, material.parameters,
                 graph_place(
-                    object, side, graph_lies(normal, place), place.uv, (*hit).surface.position,
+                    object, side, graph_lies(normal, place), place.uv, seen,
                     normal, -direction));
             (*hit).surface = graph_surface((*hit).surface, made, place);
+            //#tracks (*hit).surface.color = pressed_color((*hit).surface.color, pressed.depth);
             (*hit).emission = select(0.0, 1.0, made.is_flat);
             (*hit).glow = max(made.glow, vec3f(0.0));
             // Like a sheet, both sides of it are outside.
@@ -273,6 +282,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
         // Many samples of the largest images look better than smaller ones.
         (*hit).surface = add_images((*hit).surface, material, place, mat2x2f());
     }
+    //#tracks (*hit).surface.color = pressed_color((*hit).surface.color, pressed.depth);
     return true;
 }
 
