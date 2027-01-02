@@ -102,10 +102,11 @@ parts! {
     "light_size" "Source Radius" light_size;
     "terrain" "Terrain" terrain;
     "volume" "Volume" volume;
-    "lens" "Lens" filmback focal_length f_stop focus;
+    "lens" "Lens" filmback focal_length f_stop focus straight panorama;
     "animation" "Animation" animator;
     "scripts" "Scripts" scripts;
     "sound" "Sound" sound;
+    "daylight" "Place and Time" daylight;
     "sky" "Sky" sky;
     "generation" "Rules" generation;
 }
