@@ -1,23 +1,13 @@
-//! NVIDIA's DLSS: makes a small picture large, and makes up pictures between those that are drawn.
+//! NVIDIA's DLSS: makes a small picture large.
 //!
 //! Only in programs built with `--features dlss`, because NVIDIA's license does not fit an
 //! open-source project: see get-dlss.sh. Everywhere else, and on graphics cards that can't do it,
 //! there is no `Dlss`, and upscaler.rs does the upscaling.
-//!
-//! Made-up pictures cost little time, but show nothing new: between two drawn pictures, things are
-//! put where they probably were. The newer of the two has to wait for that, so what one does is seen
-//! a little later than without them.
-
-use glam::Mat4;
-
-use crate::camera::Camera;
 
 /// Whether this program was built with DLSS. Otherwise, it says nothing about it.
 pub const IS_BUILT_IN: bool = cfg!(all(feature = "dlss", not(target_os = "macos")));
 /// Why it can't be switched on.
 pub const NEEDED: &str = "This needs a GeForce RTX graphics card from NVIDIA, with Vulkan.";
-/// The same for made-up pictures.
-pub const NEEDED_FOR_FRAMES: &str = "This needs a GeForce RTX 40 or 50 graphics card.";
 
 /// How large DLSS wants the picture to be drawn. NVIDIA names its modes, and gives each a size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,43 +55,14 @@ pub fn mode(scale: u32) -> usize {
     nearest.expect("there are modes")
 }
 
-/// What is needed to make up pictures between the last one and this.
-#[cfg_attr(
-    not(all(feature = "dlss", not(target_os = "macos"))),
-    expect(dead_code, reason = "only DLSS reads it")
-)]
-pub struct Between<'a> {
-    /// The finished picture.
-    pub shown: &'a wgpu::TextureView,
-    /// As for upscaling, at the size that was drawn.
-    pub depth: &'a wgpu::TextureView,
-    pub motion: &'a wgpu::TextureView,
-    pub moved: &'a Moved,
-}
-
-/// How the camera moved since the last picture.
-#[derive(Clone)]
-#[cfg_attr(
-    not(all(feature = "dlss", not(target_os = "macos"))),
-    expect(dead_code, reason = "only DLSS reads it")
-)]
-pub struct Moved {
-    pub camera: Camera,
-    pub aspect: f32,
-    /// Where things were seen before, without the jitter of upscaling.
-    pub before: Mat4,
-    /// True if the last picture showed something else.
-    pub reset: bool,
-}
-
 #[cfg(all(feature = "dlss", not(target_os = "macos")))]
-pub use ngx::{Dlss, Generator, Scaler};
+pub use ngx::{Dlss, Scaler};
 
 #[cfg(all(feature = "dlss", not(target_os = "macos")))]
 mod ngx;
 
 #[cfg(not(all(feature = "dlss", not(target_os = "macos"))))]
-pub use missing::{Dlss, Generator, Scaler};
+pub use missing::{Dlss, Scaler};
 
 /// Stands in for all of it. None of these can be made.
 #[cfg(not(all(feature = "dlss", not(target_os = "macos"))))]
@@ -110,7 +71,6 @@ mod missing {
 
     use glam::UVec2;
 
-    use super::Between;
     use crate::upscaler::Input;
 
     #[derive(Clone)]
@@ -128,15 +88,7 @@ mod missing {
             None
         }
 
-        pub fn most_frames(&self) -> u32 {
-            match self.0 {}
-        }
-
         pub fn scaler(&self, _: &wgpu::Queue, _: UVec2, _: u32) -> Option<Scaler> {
-            match self.0 {}
-        }
-
-        pub fn generator(&self, _: &wgpu::Queue, _: [UVec2; 2]) -> Option<Generator> {
             match self.0 {}
         }
     }
@@ -153,18 +105,6 @@ mod missing {
             _: &mut wgpu::CommandEncoder,
             _: &Input,
         ) -> Option<wgpu::CommandBuffer> {
-            match self.0 {}
-        }
-    }
-
-    pub struct Generator(Infallible);
-
-    impl Generator {
-        pub fn draw(&mut self, _: &wgpu::Queue, _: &Between, _: u32, _: u32) -> bool {
-            match self.0 {}
-        }
-
-        pub fn picture(&self) -> &wgpu::TextureView {
             match self.0 {}
         }
     }

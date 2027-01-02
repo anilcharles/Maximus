@@ -508,9 +508,7 @@ impl App {
         if shown && target.is_resting {
             self.editor.frame_rate.rest(passed);
         } else if shown {
-            self.editor
-                .frame_rate
-                .count(passed, computed, target.shown_frames);
+            self.editor.frame_rate.count(passed, computed);
             if path_trace.is_some() {
                 self.editor.frame_rate.forget_work();
             } else if let Some(work) = target.work_time() {
@@ -687,7 +685,6 @@ impl ApplicationHandler for App {
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
         self.editor.can_dlss = target.renderer.has_dlss();
-        self.editor.most_frames = target.renderer.most_frames();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.devices = target.devices();
         self.editor.can_path_trace = !self.editor.devices.is_empty();
@@ -1042,10 +1039,6 @@ impl Arguments {
                 );
                 if dlss::IS_BUILT_IN {
                     println!("  {:<20} let NVIDIA DLSS do the upscaling", "dlss");
-                    println!(
-                        "  {:<20} show 4 pictures for each that is drawn, or 2 to 6, with DLSS",
-                        "frames4"
-                    );
                 }
             }
             // Also how an update checks that a new version runs: see install.rs.
