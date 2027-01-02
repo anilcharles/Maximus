@@ -22,7 +22,7 @@ use wgpu::{BufferUsages as Usage, TextureView};
 use crate::{
     fluids::{Fluids, Subject},
     gfx::{self, view},
-    particle_settings::{Kind, OnHit, ParticleSettings, Said, SharedSaid, Timing},
+    particle_settings::{Before, Kind, OnHit, ParticleSettings, Said, SharedSaid, Timing},
     profiler::Profiler,
     rays::World,
     renderer::HDR_FORMAT,
@@ -208,10 +208,14 @@ impl Emitter {
         steady + bursts.map(|burst| 1.5 * burst.amount.max(0.0)).sum::<f32>()
     }
 
-    /// How much of what fell is on the ground, from 0 to 1, if it takes `times` seconds to gather and to go.
-    pub fn gathered(&self, time: f32, [gathers, goes]: [f64; 2]) -> f32 {
-        let time = f64::from(time);
-        let mut left = 0.0;
+    /// How much of what fell is on the ground, from 0 to 1.
+    pub fn gathered(&self, time: f64) -> f64 {
+        // How many seconds it takes until about two thirds are there, and until about two thirds are gone.
+        let [gathers, goes] = match self.kind {
+            Kind::Snow => [60.0, 180.0],
+            _ => [12.0, 90.0],
+        };
+        let mut left = self.said().before.map_or(0.0, |before| before.gathered);
         for flow in self.flows().iter().filter(|flow| flow.since <= time) {
             let full = match flow.rate / self.rate_of_one() {
                 amount if amount > 0.0 => (0.6 + 0.4 * amount).min(1.0),
@@ -221,7 +225,7 @@ impl Emitter {
             let past = flow.until.min(time) - flow.since;
             left = full + (left - full) * (-past / pace).exp();
         }
-        left as f32
+        left
     }
 
     /// If it matters what is in their way.
@@ -270,8 +274,8 @@ impl Emitter {
         let mut since = if start > 0.0 { start } else { f64::MIN };
         let mut from = (start, 0.0);
         let mut amount = self.amount;
-        if let Some((when, known, number)) = said.before {
-            (since, from, amount) = (when, (when, number), known);
+        if let Some(before) = said.before {
+            (since, from, amount) = (before.time, (before.time, before.number), before.amount);
         }
         let mut flows = Vec::new();
         for &(when, next) in &said.amounts {
@@ -298,11 +302,13 @@ impl Emitter {
     }
 
     /// Keeps only the newest changes of the amount, if there are very many.
-    fn forget(&self) {
+    pub fn forget(&self) {
         if self.said().amounts.len() < 2 * MOST_AMOUNTS {
             return;
         }
         let flows = self.flows();
+        let gathered = (self.said().amounts.get(MOST_AMOUNTS - 1))
+            .map_or(0.0, |(when, _)| self.gathered(*when));
         let mut said = self
             .said
             .write()
@@ -311,7 +317,12 @@ impl Emitter {
             return;
         };
         if let Some(flow) = flows.iter().find(|flow| flow.since == when) {
-            said.before = Some((when, amount, flow.number_at(when)));
+            said.before = Some(Before {
+                time: when,
+                amount,
+                number: flow.number_at(when),
+                gathered,
+            });
             said.amounts.drain(..MOST_AMOUNTS);
         }
     }

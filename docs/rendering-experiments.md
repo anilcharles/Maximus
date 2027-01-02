@@ -920,7 +920,7 @@ first, so a picture only looks the same again if time went on in the same way. I
 Not in it: in Realtime they cast no shadows, lamps shine on them through walls, and mirrors and water don't show them. Depth of
 field and motion blur take them for a part of what is behind them, and so does upscaling, which can smear them a little. Leaves
 and everything else with holes don't stop them, nor does what glows, and without a graphics card that follows rays, nothing does. There are no
-images or meshes as particles yet. Rain doesn't make surfaces wet, and snow doesn't pile up.
+images or meshes as particles yet. What rain and snow leave behind is below, under Wet ground and snow.
 **The speed on the M1 Max is not known.**
 
 ### Decals
@@ -1115,6 +1115,7 @@ Rain and snow around the camera leave something on all that lies below the sky (
 - Rain that starts later takes about 12 seconds to make things wet and 90 to dry, snow 60 to settle and 180 to melt. It follows from the time alone, so a moment always looks the same.
 - **Below roofs** it stays dry. Realtime keeps a map of the highest thing at each place around the camera: 3 × 256 × 256 cells of 0.25, 1 and 4 meters, for 1.5 MB. Rays look at a sixteenth of it again in each picture. Without a graphics card that can trace rays, everything counts as below the sky.
 - It is put on the finished surfaces before they are lit, so it works with all materials, decals, far trees and virtualized geometry at once. What rays hit (reflections, bounced light, Path Traced) looks up to the sky by itself.
+- Only what stands still counts as a roof, or people and cars would leave bare ground behind them. They get wet evenly, without puddles, and snow lies evenly on them, because a pattern would slide over them.
 - Leaves keep nothing dry. Glass, water and what glows stay as they are, and rain in a box of its own (without Follow View) makes nothing wet.
 - **Measured** on the software card, in a scene with a roof: the picture is 3.5 (wet) and 5.0 (snow) of 255 away from Path Traced. Not timed on a real graphics card yet.
 

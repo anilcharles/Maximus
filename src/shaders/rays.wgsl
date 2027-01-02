@@ -18,6 +18,7 @@
 const EVERYTHING = 0xffu;
 const NOT_GLOWING = 1u;
 const GLASS = 4u;
+const ROOF = 8u;
 
 
 struct Hit {
@@ -115,7 +116,7 @@ fn is_solid(found: RayIntersection) -> bool {
         return true;
     }
     var uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
-    if object.tiled != 0u {
+    if (object.tiled & IS_TILED) != 0u {
         let normal = load_vertex(corner.x, 3u) * w.x
             + load_vertex(corner.y, 3u) * w.y + load_vertex(corner.z, 3u) * w.z;
         let position = load_vertex(corner.x, 0u) * w.x
@@ -183,6 +184,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
 }
 
 // What rain and snow left on it, if nothing is above it.
+//#weather var<private> hit_moves: bool;
 //#weather fn rain_on(hit: ptr<function, Hit>) {
 //#weather     if max(frame.weather.x, frame.weather.y) <= 0.0 || (*hit).surface.normal.y < -0.35 {
 //#weather         return;
@@ -191,17 +193,21 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
 //#weather     var query: ray_query;
 //#weather     let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_NO_OPAQUE;
 //#weather     rayQueryInitialize(&query, world,
-//#weather         RayDesc(flags, NOT_GLOWING | GLASS, 0.0, 5000.0, start, vec3f(0.0, 1.0, 0.0)));
+//#weather         RayDesc(flags, ROOF, 0.0, 5000.0, start, vec3f(0.0, 1.0, 0.0)));
 //#weather     while rayQueryProceed(&query) {}
 //#weather     if rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE {
 //#weather         return;
 //#weather     }
 //#weather     let surface = (*hit).surface;
-//#weather     let made = weathered(surface.position, surface.normal, surface.color, surface.roughness, surface.metallic, 1.0);
+//#weather     let made = weathered(surface.position, surface.normal, surface.color, surface.roughness, surface.metallic,
+//#weather         1.0, hit_moves);
 //#weather     (*hit).surface.normal = made.normal;
 //#weather     (*hit).surface.color = made.color;
 //#weather     (*hit).surface.roughness = made.roughness;
 //#weather     (*hit).surface.metallic = made.metallic;
+//#weather     // Snow lies on the varnish too.
+//#weather     (*hit).surface.coat *= 1.0 - made.snow;
+//#weather     (*hit).surface.fuzz *= 1.0 - made.snow;
 //#weather }
 
 fn trace_dry(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
@@ -217,6 +223,7 @@ fn trace_dry(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>
         return false;
     }
     let object = objects[found.instance_custom_data];
+    //#weather hit_moves = (object.tiled & MOVES) != 0u;
     let material = materials[object.material];
     // x: the first index, y: the first vertex, z: 1 if it is seen from both sides,
     // w: its first patch, or 0 if it has none

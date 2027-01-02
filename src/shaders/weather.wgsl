@@ -48,16 +48,19 @@ fn rings(place: vec2f, drops: f32) -> vec2f {
         let away = fract(at) - (0.3 + 0.4 * chance.xy);
         let far = length(away);
         let age = fract(turn);
-        let ring = (far - age * 0.45) * 28.0;
+        let ring = (far - age * 0.42) * 16.0;
         let high = exp(-ring * ring * 0.35) * (1.0 - age) * smoothstep(0.5, 0.35, far)
             * step(chance.z, drops);
-        slope += away / max(far, 1e-3) * sin(ring * 2.0) * high * 0.35;
+        slope += away / max(far, 1e-3) * sin(ring * 1.8) * high * 0.3;
     }
     return slope;
 }
 
-// `open` is how much of it lies below the sky, without anything above.
-fn weathered(position: vec3f, normal: vec3f, color: vec3f, roughness: f32, metallic: f32, open: f32) -> Weathered {
+// `open` is how much of it lies below the sky, without anything above. What `moves` has no puddles, and even
+// snow, because patterns would slide over it.
+fn weathered(
+    position: vec3f, normal: vec3f, color: vec3f, roughness: f32, metallic: f32, open: f32, moves: bool,
+) -> Weathered {
     var out = Weathered(normal, color, roughness, metallic, 0.0);
     let wet = frame.weather.x * open * smoothstep(-0.35, 0.35, normal.y);
     if wet > 0.0 {
@@ -68,12 +71,12 @@ fn weathered(position: vec3f, normal: vec3f, color: vec3f, roughness: f32, metal
         // It gathers where the ground is level.
         let level = smoothstep(0.96, 0.995, normal.y);
         let deep = weather_noise(position.xz / PUDDLE_SIZE) - 1.0 + 0.62 * wet;
-        let puddle = smoothstep(0.0, 0.07, deep) * level;
+        let puddle = select(smoothstep(0.0, 0.07, deep) * level, 0.0, moves);
         if puddle > 0.0 {
             let away = distance(position, frame.camera_position.xyz);
             var slope = vec2f(0.0);
-            if frame.weather.z > 0.0 && away < 25.0 {
-                slope = rings(position.xz, frame.weather.z) * smoothstep(25.0, 8.0, away);
+            if frame.weather.z > 0.0 && away < 12.0 {
+                slope = rings(position.xz, frame.weather.z) * smoothstep(12.0, 3.0, away);
             }
             out.normal = normalize(mix(normal, normalize(vec3f(-slope.x, 1.0, -slope.y)), puddle));
             out.color *= 1.0 - 0.35 * puddle;
@@ -84,12 +87,15 @@ fn weathered(position: vec3f, normal: vec3f, color: vec3f, roughness: f32, metal
     let snow = frame.weather.y * open;
     if snow > 0.0 {
         let place = position.xz + position.y * 0.37;
-        let uneven = weather_noise(place * 1.7) * 0.6 + weather_noise(place * 11.0) * 0.4 - 0.5;
+        let uneven = select(
+            weather_noise(place * 1.7) * 0.6 + weather_noise(place * 11.0) * 0.4 - 0.5, 0.0, moves);
+        let rough = select(
+            vec2f(weather_noise(place * 23.0), weather_noise(place * 23.0 + 91.0)) - 0.5, vec2f(0.0), moves);
         // First on what is level, then on slopes.
         let least = mix(1.15, 0.3, sqrt(snow));
         out.snow = smoothstep(least, least + 0.22, normal.y + uneven * mix(0.9, 0.35, snow));
         let soft = normalize(normal + vec3f(0.0, 0.7, 0.0)
-            + vec3f(weather_noise(place * 23.0) - 0.5, 0.0, weather_noise(place * 23.0 + 91.0) - 0.5) * 0.35);
+            + vec3f(rough.x, 0.0, rough.y) * 0.35);
         out.normal = normalize(mix(out.normal, soft, out.snow * 0.8));
         out.color = mix(out.color, SNOW_COLOR, out.snow);
         out.roughness = mix(out.roughness, 0.75, out.snow);

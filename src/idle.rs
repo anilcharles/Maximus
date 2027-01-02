@@ -42,7 +42,8 @@ impl Facts {
             has_lamps: !scene.lights.is_empty(),
             has_images: !scene.images.is_empty(),
             has_detailed_leaves: !voxels::leaves(scene).is_empty(),
-            mirrors: changes || scene.materials.iter().any(may_mirror),
+            // Puddles do.
+            mirrors: changes || scene.graphs.weather || scene.materials.iter().any(may_mirror),
             scatters: changes || scene.graphs.scatters,
             sways: scene.objects.iter().any(|object| object.sway > 0.0),
             has_foggy_places: (scene.volumes.iter()).any(|volume| volume.settings.fog > Some(0.0)),

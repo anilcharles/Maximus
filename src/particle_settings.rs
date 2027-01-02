@@ -243,6 +243,18 @@ pub struct Call {
     pub amount: Option<f32>,
 }
 
+/// What is still known of the amounts that were forgotten.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Before {
+    pub time: f64,
+    /// The amount since then.
+    pub amount: f32,
+    /// The number of the particle that came then.
+    pub number: f64,
+    /// How much of what fell was on the ground.
+    pub gathered: f64,
+}
+
 /// What scripts said about the particles of one object.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Said {
@@ -254,9 +266,8 @@ pub struct Said {
     pub amounts: Vec<(f64, f32)>,
     /// The amount that a script wants.
     pub amount: Option<f32>,
-    /// A time before the first of `amounts`, the amount since then, and the number of the particle that came
-    /// then.
-    pub before: Option<(f64, f32, f64)>,
+    /// What was before the first of `amounts`, if older ones were forgotten.
+    pub before: Option<Before>,
     pub calls: Vec<Call>,
     /// How many of them nobody knows any more.
     pub forgotten: usize,

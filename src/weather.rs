@@ -24,10 +24,6 @@ pub struct Cover {
     pub drops: f32,
 }
 
-/// How many seconds it takes until about two thirds are there, and until about two thirds are gone.
-const WET: [f64; 2] = [12.0, 90.0];
-const SNOW: [f64; 2] = [60.0, 180.0];
-
 /// What the scene's settings and its rain and snow have left at a time.
 pub fn cover(scene: &Scene, time: f32) -> Cover {
     let weather = (scene.sky)(time).weather;
@@ -37,11 +33,7 @@ pub fn cover(scene: &Scene, time: f32) -> Cover {
         drops: 0.0,
     };
     for emitter in scene.emitters.iter().filter(|emitter| settles(emitter)) {
-        let times = match emitter.kind {
-            Kind::Snow => SNOW,
-            _ => WET,
-        };
-        let left = emitter.gathered(time, times);
+        let left = emitter.gathered(f64::from(time)) as f32;
         if emitter.kind == Kind::Snow {
             cover.snow = cover.snow.max(left);
         } else {
@@ -278,6 +270,20 @@ mod tests {
         scene.emitters[0].said.write().unwrap().amounts = vec![(100.0, 0.0)];
         assert!(cover(&scene, 110.0).drops == 0.0);
         assert!(wet(110.0) > 0.8 && wet(800.0) < 0.01);
+        // What was forgotten still lies there.
+        let snow = {
+            let mut document = Document::default();
+            document.objects = vec![Object::new(Shape::Snow)];
+            new(&document)
+        };
+        let falls = &snow.emitters[0];
+        let changes = (0..8191).map(|i| (f64::from(i) / 60.0, if i % 2 == 0 { 0.8 } else { 1.0 }));
+        falls.said.write().unwrap().amounts = changes.collect();
+        let before = cover(&snow, 136.6).snow;
+        falls.said.write().unwrap().amounts.push((136.6, 0.9));
+        falls.forget();
+        assert!(falls.said.read().unwrap().before.is_some());
+        assert!((cover(&snow, 136.6).snow - before).abs() < 0.001);
         // In a small box, it leaves the world as it is.
         let settings = document.objects[0].particles.as_mut().unwrap();
         settings.around_camera = false;

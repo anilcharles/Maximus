@@ -72,10 +72,12 @@ fn fs_main(@builtin(position) at: vec4f) -> Drawn {
     let position = world_position(at.xy * frame.size.zw, depth);
     let normal = decode_direction(known.xy);
     let color = textureLoad(colors, pixel, 0);
+    // gbuffer.wgsl says like this that it moves.
+    let moves = known.z < 0.0;
     let open = open_to_sky(position, normal);
-    if open <= 0.0 {
+    if open <= 0.0 && !moves {
         discard;
     }
-    let made = weathered(position, normal, color.rgb, known.z, color.a, open);
+    let made = weathered(position, normal, color.rgb, abs(known.z), color.a, open, moves);
     return Drawn(vec4f(made.color, made.metallic), vec4f(encode_direction(made.normal), made.roughness, 0.0));
 }

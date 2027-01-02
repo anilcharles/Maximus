@@ -179,6 +179,9 @@ fn page_entry(level: u32, page: vec2i) -> u32 {
 // The `batch` of an object that is see-through, which is drawn by glass.wgsl.
 const SEE_THROUGH = 0xffffffffu;
 
+const IS_TILED = 1u;
+const MOVES = 2u;
+
 // Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.
 struct Object {
     model: array<vec4f, 3>,
@@ -187,7 +190,7 @@ struct Object {
     // Where its mesh is, and which objects it is drawn with.
     mesh: u32,
     batch: u32,
-    // 1 if images repeat on it every meter, instead of being stretched over it.
+    // IS_TILED if images repeat on it every meter, instead of being stretched over it, and MOVES if it can move.
     tiled: u32,
     // How much it gives way to the wind.
     sway: f32,
@@ -748,7 +751,7 @@ struct Place {
 // Where a corner of a mesh is on the images of its material. `place` and `normal` are before the
 // object's own transform. displacement.rs has the same in tiled_place.
 fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f {
-    if object.tiled == 0u {
+    if (object.tiled & IS_TILED) == 0u {
         return uv;
     }
     let x = vec3f(object.model[0].x, object.model[1].x, object.model[2].x);

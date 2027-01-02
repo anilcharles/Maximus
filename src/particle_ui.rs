@@ -115,6 +115,11 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
                         (true, _) => "All below the sky gets wet, with puddles where it is level.",
                         (false, _) => "Leaves the ground as it is.",
                     }));
+                    if new.settles && !has_rays {
+                        ui.label(soft(
+                            "This graphics card can't trace rays, so here it gets below roofs too.",
+                        ));
+                    }
                 }
             }
             return;

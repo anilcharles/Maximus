@@ -128,6 +128,6 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     var out: FragmentOutput;
     out.color = vec4f(surface.color, alpha);
     let mixed = normalize(mix(normal, surface.normal, alpha));
-    out.normal = vec4f(encode_direction(mixed), mix(known.z, surface.roughness, alpha), 0.0);
+    out.normal = vec4f(encode_direction(mixed), mix(abs(known.z), surface.roughness, alpha) * select(1.0, -1.0, known.z < 0.0), 0.0);
     return out;
 }

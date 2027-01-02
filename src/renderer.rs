@@ -6267,6 +6267,21 @@ mod tests {
             println!("{name}: changes {change}, path tracer {other}, edited {after}");
             assert!(change > 3.0 && after < 0.5, "{change}, {after}");
         }
+        // Drops fall into the puddles, and what moves over the ground keeps nothing away from it.
+        document.world.weather = Default::default();
+        document.objects.push(Object::new(Shape::Rain));
+        let roof = document.objects.len() - 3;
+        document.objects[roof].turning = 0.01;
+        let mut renderer = fresh(&gpu, &library, &document, size);
+        draw(&mut renderer, reflecting, "rain");
+        let near = Frame {
+            camera: Camera::new(Vec3::new(-0.9, 0.8, -1.3), Vec3::new(-1.1, 0.0, -2.9)),
+            ..look(&renderer, reflecting)
+        };
+        renderer.draw_settled(&canvas.view, &near);
+        save_for_a_look(&canvas.read(&gpu).unwrap(), "weather-rings");
+        document.objects.pop();
+        document.objects[roof].turning = 0.0;
         document.world.weather = Default::default();
         let scene = library.scene(&document, Moves::Game);
         assert!(edited.edit(scene, 0.0).is_ok());
