@@ -1112,7 +1112,7 @@ pickup! {{
 impl Pickup for {name} {{
     /// How this kind is. Each object can be different in the Inspector.
     fn item() -> Item {{
-        Item::new().counts(\"coins\")
+        Item::new().counts(\"coins\").stays_taken(true)
     }}
 
     /// When the player takes it, just before it is gone.

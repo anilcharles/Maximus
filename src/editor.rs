@@ -1737,12 +1737,17 @@ impl Editor {
         }
     }
 
-    /// Ends playing, in the scene that is open now.
-    pub fn end_play(&mut self) {
+    /// Writes down what scripts kept, when the game or the program ends.
+    pub fn write_kept(&mut self) {
         let written = (self.game.as_ref()).map(|game| game.stage().saves.get().write_values(true));
         if let Some(Err(error)) = written {
             self.say(Level::Error, error);
         }
+    }
+
+    /// Ends playing, in the scene that is open now.
+    pub fn end_play(&mut self) {
+        self.write_kept();
         self.walk.halt();
         self.flying = false;
         self.full_window = false;

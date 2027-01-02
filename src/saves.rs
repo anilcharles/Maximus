@@ -177,6 +177,20 @@ impl Saves {
         Ok(names.len())
     }
 
+    /// Gets everything that is saved there, if nothing is here yet.
+    pub fn take_over(&mut self, other: &Self) -> Result<(), String> {
+        if !self.is_empty() {
+            return Ok(());
+        }
+        for game in other.games().into_iter().rev() {
+            self.save(&game.name, &game.scene, &game.values)?;
+        }
+        for (name, value) in &other.values {
+            self.keep(name.clone(), value.clone());
+        }
+        self.write_values(true)
+    }
+
     pub fn values(&self) -> &Memories {
         &self.values
     }
@@ -219,7 +233,19 @@ fn stem_of(name: &str) -> String {
         b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b' ' => char::from(byte).to_string(),
         _ => format!("%{byte:02X}"),
     });
-    format!("game {}", letters.collect::<String>().replace("  ", " %20"))
+    let stem = format!("game {}", letters.collect::<String>());
+    // Systems allow 255 letters. The whole name is in the file.
+    match stem.len() > 150 {
+        true => format!("{}{:016x}", &stem[..130], number_of(name.as_bytes())),
+        false => stem,
+    }
+}
+
+/// The same number for the same bytes, in every version of Maximus.
+fn number_of(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |number, byte| {
+        (number ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// A file, or how it was before if it is damaged.
@@ -274,11 +300,11 @@ fn remove(folder: &Path, stem: &str) -> Result<(), String> {
 /// the exported game have a place of their own, so trying something never changes it.
 pub fn folder_of_project(preferences: &Path, project: &Path) -> PathBuf {
     let name = project.file_stem().unwrap_or_default().to_string_lossy();
-    // Two projects can have the same name. This number has to be the same in every version.
-    let bytes = project.as_os_str().as_encoded_bytes().iter();
-    let number = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |number, byte| {
-        (number ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    // Two projects can have the same name, and one file can be opened by several paths.
+    let whole = project.canonicalize();
+    let whole = whole.or_else(|_| std::path::absolute(project));
+    let whole = whole.unwrap_or_else(|_| project.into());
+    let number = number_of(whole.as_os_str().as_encoded_bytes());
     let folder = preferences.parent().unwrap_or(Path::new(""));
     let name = format!("{} {number:016x}", clean(&name));
     folder.join("Saved Games").join(name)
@@ -303,6 +329,9 @@ mod tests {
         let folder = folder("saves");
         let mut saves = Saves::open(Some(folder.clone()));
         let names = ["Slot 1", "slot 1", "Ä/..\\:%", "con", "a  b"];
+        let long = "王".repeat(LONGEST_NAME);
+        saves.save(&long, "Cellar", &coins(0)).unwrap();
+        assert!(stem_of(&long) != stem_of(&"王".repeat(LONGEST_NAME - 1)));
         for (count, name) in names.into_iter().enumerate() {
             saves.save(name, "Cellar", &coins(count as i32)).unwrap();
         }
@@ -312,14 +341,17 @@ mod tests {
 
         let mut saves = Saves::open(Some(folder.clone()));
         let found: Vec<_> = saves.games().iter().map(|game| &*game.name).collect();
-        assert_eq!(found, ["con", "a  b", "Ä/..\\:%", "slot 1", "Slot 1"]);
+        assert_eq!(
+            found,
+            ["con", "a  b", "Ä/..\\:%", "slot 1", "Slot 1", &*long]
+        );
         let game = saves.game("con").unwrap();
         assert_eq!((&*game.scene, &game.values), ("Roof", &coins(9)));
         assert_eq!(game.when().len(), 16, "{}", game.when());
         assert_eq!(saves.values()["best"], "12");
 
         saves.delete("con").unwrap();
-        assert_eq!(saves.delete_all().unwrap(), 4);
+        assert_eq!(saves.delete_all().unwrap(), 5);
         assert!(saves.is_empty() && Saves::open(Some(folder.clone())).is_empty());
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
         fs::remove_dir_all(folder).unwrap();
@@ -360,6 +392,22 @@ mod tests {
         }
         assert!(saves.save("more", "Cellar", &coins(1)).is_err());
         saves.save("5", "Cellar", &coins(2)).unwrap();
+    }
+
+    #[test]
+    fn a_project_that_gets_a_file_keeps_what_was_saved() {
+        let folder = folder("saves-first");
+        let mut before = Saves::default();
+        before.save("one", "Cellar", &coins(1)).unwrap();
+        before.keep("best".into(), "12".into());
+        let mut saves = Saves::open(Some(folder.clone()));
+        saves.take_over(&before).unwrap();
+        before.save("two", "Cellar", &coins(1)).unwrap();
+        saves.take_over(&before).unwrap();
+        drop(saves);
+        let saves = Saves::open(Some(folder.clone()));
+        assert!(saves.games().len() == 1 && saves.values()["best"] == "12");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -864,6 +864,9 @@ pub struct Document {
     /// What its tab says. Files from before there were several scenes have none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// What it was called before, the first one first. Players have saved games with these names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names_before: Vec<String>,
     /// Only in files: the other scenes of the project, and where this one is among them. While
     /// editing, they are in `SceneTabs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -927,6 +930,7 @@ impl Default for Document {
         lamp.position = vec3(-1.6, 1.6, 1.0);
         lamp.power = 2.0;
         Self {
+            names_before: Vec::new(),
             version: VERSION,
             engine: None,
             name: "Scene".into(),
@@ -3414,6 +3418,8 @@ mod tests {
         let Document {
             version: _,
             engine: _,
+            // Renaming a scene writes it down.
+            names_before: _,
             // For change_scenes.
             name: _,
             others: _,

@@ -22,7 +22,10 @@ impl Trigger for Goal {
                 forget("checkpoint");
                 match self.next.is_empty() {
                     true => progress::start_over(),
-                    false => load_scene(&self.next),
+                    false => {
+                        load_scene(&self.next);
+                        progress::save();
+                    }
                 }
             }
         }

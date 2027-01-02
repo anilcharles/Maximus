@@ -210,6 +210,11 @@ const PIECES: [(&str, &[(&str, &str)]); 10] = [
                 "Keep a record for good",
                 "keep(\"record\", kept::<i32>(\"record\").max(recall(\"coins\")));\n",
             ),
+            (
+                "Remember something about this object",
+                "me.remember(\"open\", true);\n",
+            ),
+            ("Take this object away for good", "me.remove_for_good();\n"),
             ("Delete a saved game", "delete_game(\"Slot 1\");\n"),
         ],
     ),

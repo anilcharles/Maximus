@@ -77,6 +77,15 @@ impl CodeTabs {
 }
 
 impl Document {
+    /// Gives the scene another name. Games that were saved under the old one still find it.
+    pub fn rename(&mut self, name: String) {
+        let old = std::mem::replace(&mut self.name, name);
+        if !old.is_empty() && old != self.name {
+            self.names_before.retain(|known| *known != old);
+            self.names_before.push(old);
+        }
+    }
+
     /// Gives objects a script, with everything as the code says. Those that have it keep theirs.
     pub fn attach(&mut self, objects: &[usize], script: u32) -> Result<(), String> {
         let file = self.script(script);
@@ -521,6 +530,9 @@ impl Editor {
             scenes: scenes.map(String::from).collect(),
             place: self.scenes.place(),
             memories,
+            names_before: (0..self.scenes.count())
+                .map(|place| self.scene_names_before(place).to_vec())
+                .collect(),
             saves: self.saves(),
         }
     }
@@ -536,7 +548,14 @@ impl Editor {
             };
         let mut known = self.saves.borrow_mut();
         if !known.as_ref().is_some_and(|known| known.0 == folder) {
-            *known = Some((folder.clone(), crate::saves::Shared::open(folder)));
+            let saves = crate::saves::Shared::open(folder.clone());
+            // A project that is saved for the first time keeps what was saved before.
+            if let Some((None, before)) = &*known
+                && let Err(error) = saves.get().take_over(&before.get())
+            {
+                log::error!("{error}");
+            }
+            *known = Some((folder, saves));
         }
         known
             .as_ref()

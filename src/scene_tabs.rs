@@ -188,6 +188,17 @@ impl Editor {
         Some(&self.scenes.others[self.scenes.other(place)?].document.name)
     }
 
+    /// What the scenes were called before.
+    pub fn scene_names_before(&self, place: usize) -> &[String] {
+        if place == self.scenes.place {
+            return &self.document.names_before;
+        }
+        let other = self.scenes.other(place);
+        other.map_or(&[], |other| {
+            &self.scenes.others[other].document.names_before
+        })
+    }
+
     /// The name of what is looked at, also if it is an example.
     pub fn shown_scene(&self) -> String {
         match self.example {
@@ -288,6 +299,7 @@ impl Editor {
                 let (camera, distance, view) = (self.camera, self.distance, self.view);
                 let mut document = self.document.clone();
                 document.name = self.free_scene_name(&document.name, None);
+                document.names_before.clear();
                 self.insert_scene(Parked {
                     seen: Some((camera, distance, view)),
                     ..Parked::new(document)
@@ -356,12 +368,12 @@ impl Editor {
         let name = self.free_scene_name(name, Some(place));
         if place == self.scenes.place {
             // The next frame makes it a step that can be undone.
-            self.document.name = name;
+            self.document.rename(name);
         } else if let Some(other) = self.scenes.other(place) {
             let other = &mut self.scenes.others[other];
             other.undo.push(other.document.clone());
             other.redo.clear();
-            other.document.name = name;
+            other.document.rename(name);
             other.is_unsaved = other.document != other.saved;
         }
     }

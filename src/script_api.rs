@@ -827,8 +827,12 @@ pub trait Pickup: HasItem {
         if !counts.is_empty() {
             count(&counts, worth);
         }
+        let stays_taken = self.own_item().stays_taken;
         self.taken(me, other);
-        me.remove();
+        match stays_taken {
+            true => me.remove_for_good(),
+            false => me.remove(),
+        }
     }
 
     #[allow(unused_variables)]
@@ -844,6 +848,8 @@ pub struct Item {
     pub counts: String,
     /// How much it counts.
     pub worth: i32,
+    /// It is still gone when the scene starts again with what is remembered, such as after `load_game`.
+    pub stays_taken: bool,
     /// The name of the one who can take it.
     pub target: String,
     is_taken: bool,
@@ -855,6 +861,7 @@ impl Item {
             spin: 120.0,
             counts: String::new(),
             worth: 1,
+            stays_taken: false,
             target: "Player".into(),
             is_taken: false,
         }
@@ -869,7 +876,7 @@ impl Item {
 }
 
 builders! {
-    Item spin f32 worth i32 target String
+    Item spin f32 worth i32 stays_taken bool target String
 }
 
 settings_of! {
@@ -877,6 +884,7 @@ settings_of! {
     spin "Degrees per second."
     counts "The name under which it is counted, such as coins or keys. It stays counted in the next scene."
     worth "How much it counts."
+    stays_taken "It is still gone in a saved game, and when the player comes back to this scene."
     target "The name of the object that can take it."
 }
 
@@ -1646,7 +1654,7 @@ pub fn forget(name: &str) {
 // ---------------------------------------------------------------- Saved games
 
 /// Saves the game under a name, such as `"Slot 1"`, and returns if that worked. What `remember` and `count`
-/// know is saved, and which scene it is. It is still there when the game is closed and started again.
+/// know is saved, and which scene it is. Right after `load_scene` or `next_scene`, that is the next one. It is still there when the game is closed and started again.
 ///
 /// Where things are is not saved by itself. Remember what matters, and look for it in `start`:
 ///
@@ -1756,7 +1764,7 @@ fn read_from<T: Value + Default>(what: u32, name: &str) -> T {
 
 /// A text that the engine has: 0 is the name of the scene, 1 what was remembered under a name, and 2 what
 /// is kept for good. 3 is the names of all saved games, 4 the scene of one, 5 when it was saved, and 6 what
-/// it remembers, by both names.
+/// it remembers, by both names. 7 is what an object is remembered by.
 fn text_from(what: u32, name: &str) -> String {
     let mut text = vec![0; 200];
     loop {
@@ -2202,6 +2210,37 @@ impl Object {
 
     pub fn show(self) {
         unsafe { host::hide(self.0, 0) }
+    }
+
+    /// Remembers something about this object, such as a door that is open. Each object of a scene has its own,
+    /// and finds it again when the scene starts again with what is remembered: after `load_game`, or when the
+    /// player comes back to it. What was made while the game runs is not there then, so it remembers nothing.
+    ///
+    /// ```
+    /// me.remember("open", true);
+    /// ```
+    pub fn remember(self, name: &str, value: impl Value) {
+        if let Some(name) = self.lasting(name) {
+            remember(&name, value);
+        }
+    }
+
+    /// What this object remembered, or else 0, nothing or `false`. Ask in `start`.
+    pub fn recall<T: Value + Default>(self, name: &str) -> T {
+        self.lasting(name)
+            .map_or_else(T::default, |name| recall(&name))
+    }
+
+    /// Takes it out of the game like `remove`, and it stays gone when the scene starts again with what is
+    /// remembered, also in a saved game.
+    pub fn remove_for_good(self) {
+        self.remember("gone", true);
+        self.remove();
+    }
+
+    fn lasting(self, name: &str) -> Option<String> {
+        let own = text_from(7, &self.0.to_string());
+        (!own.is_empty()).then(|| format!("{own}/{name}"))
     }
 
     /// Takes it out of the game, with its scripts.
