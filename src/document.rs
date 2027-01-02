@@ -1661,7 +1661,7 @@ impl Library {
         let (places, new_images) = shared_images(&self.images, &model.images);
         if self.images.len() + self.pictures.len() + new_images.len() > MOST_IMAGES {
             return Err(format!(
-                "{} has too many images: a scene can have {MOST_IMAGES}",
+                "{} has too many images: a scene can have {MOST_IMAGES} different ones",
                 path.display()
             ));
         }
