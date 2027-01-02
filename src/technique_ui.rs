@@ -230,10 +230,7 @@ const PASSES: [(&str, &[&str]); 15] = [
     ),
     ("rayreflections", &["reflection rays", "blur reflections"]),
     ("subsurface", &["subsurface"]),
-    (
-        "volumetrics",
-        &["find fog", "light fog", "add up fog", "clouds", "fog"],
-    ),
+    ("volumetrics", &["light fog", "add up fog", "clouds", "fog"]),
     ("autoexposure", &["brightness", "exposure"]),
     ("film", &["glow"]),
     ("depthoffield", &["focus", "depth of field", "smooth focus"]),
