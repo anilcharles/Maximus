@@ -79,7 +79,8 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
 
 1. Tried in the real window, not only in tests. Look at a screenshot.
 2. The checks in `CONTRIBUTING.md` pass, and the checklists that fit are followed.
-3. The `match-checker` subagent has run, as `CLAUDE.md` asks.
+3. The `critic` and `match-checker` subagents have run, as `CLAUDE.md` asks, and what `critic` marked
+   **now** is built.
 4. The installed app is updated with the `update-app` skill.
 5. The answer says in plain words what works, what was not checked, and what is still missing.
 
