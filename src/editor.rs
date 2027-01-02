@@ -61,6 +61,7 @@ use crate::{
     screen_ui::{ScreenAct, ScreenTabs},
     scripts::Builds,
     sculpt_ui::Sculpting,
+    setting_costs::{Gains, Measuring},
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     sound_editor::{SoundAct, SoundFacts},
@@ -575,6 +576,10 @@ pub struct Editor {
     pub idle: Vec<Idle>,
     /// How long techniques take on this computer.
     pub costs: Costs,
+    /// Measures what each technique adds, while it goes on.
+    pub measuring: Option<Measuring>,
+    /// What that found in this scene, and with which quality and size of the picture.
+    pub gains: Option<(Gains, &'static str, u32)>,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
     /// The path-traced picture has all of its samples, but is still being denoised.
@@ -786,6 +791,8 @@ impl Editor {
             can_page_shadows: false,
             idle: Vec::new(),
             costs: Costs::default(),
+            measuring: None,
+            gains: None,
             path_samples: None,
             is_cleaning: false,
             camera,
@@ -2088,6 +2095,7 @@ impl Editor {
     ) -> Vec<String> {
         self.editing = None;
         self.measured = None;
+        (self.measuring, self.gains) = (None, None);
         self.closed_folders.clear();
         self.renaming = None;
         self.name_new_folder = None;

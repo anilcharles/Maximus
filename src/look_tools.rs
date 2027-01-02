@@ -589,8 +589,10 @@ pub fn list_techniques(editor: &mut Editor, _: Nothing) -> Result<Outcome, Strin
             if let Some(needed) = needed_by(name) {
                 value["needs"] = needed.into();
             }
-            if let Some((_, _, why)) = cost(name) {
-                value["cost"] = why.into();
+            let (tag, _, why) = cost(name);
+            value["cost"] = format!("{tag}. {why}").into();
+            if let Some(time) = editor.gain(name) {
+                value["more_ms_in_this_scene"] = shown(&(time * 1000.0));
             }
             let traced = traced && !PATH_TRACED.contains(&name);
             let why = traced.then_some(crate::technique_ui::NOT_TRACED);
