@@ -665,6 +665,11 @@ impl App {
     /// would be held forever.
     fn game_button(&mut self, button: Button, pressed: bool) {
         let is_free = self.editor.gives_keys_to_game() && !self.editor.is_typing(&self.interface);
+        if pressed && !self.editor.is_typing(&self.interface) && self.editor.screen_by_key(button) {
+            self.editor
+                .uses_controller(matches!(button, Button::Pad(_)));
+            return;
+        }
         if pressed && is_free && self.editor.is_screen_asking() {
             self.editor
                 .uses_controller(matches!(button, Button::Pad(_)));
@@ -1006,12 +1011,15 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(key) = event.physical_key
                     && !event.repeat
                 {
-                    self.flying_key(key, event.state == ElementState::Pressed);
+                    let pressed = event.state == ElementState::Pressed;
+                    if !(pressed && self.editor.screen_by_key(Button::Key(key))) {
+                        self.flying_key(key, pressed);
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key
-                    && !event.repeat
+                    && (!event.repeat || self.editor.slides_with(key))
                 {
                     let pressed = event.state == ElementState::Pressed;
                     match key {

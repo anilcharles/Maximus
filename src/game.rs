@@ -526,6 +526,16 @@ impl Game {
             .collect();
         host.models = *first..document.objects.len();
         host.memories = stage.memories.clone();
+        // What players can set in screens has a value from the start.
+        let screens = host.document.screens.clone();
+        for part in screens.iter().flat_map(|screen| screen.all_parts()) {
+            if let Some((name, start)) = part.sets()
+                && !host.memories.contains_key(name)
+                && has_room(&host.memories, name, &start)
+            {
+                host.memories.insert(name.into(), start);
+            }
+        }
         host.stage = stage;
         let placed = document.objects[..*first].iter();
         host.placed = placed.map(|object| object.position).collect();
@@ -790,6 +800,24 @@ impl Game {
     /// What the scripts remember now.
     pub fn memories(&self) -> &Memories {
         &self.host().memories
+    }
+
+    /// A value that a player set in a screen. One too many is left out.
+    pub fn set_memory(&mut self, name: &str, value: String) {
+        let host = self.host_mut();
+        if has_room(&host.memories, name, &value) {
+            host.memories.insert(name.into(), value);
+        }
+    }
+
+    /// Where the first object with this name is that can be seen, at a moment.
+    pub fn place_of(&self, physics: &Physics, name: &str, time: f32) -> Option<Vec3> {
+        let host = self.host();
+        let mut objects = host.document.objects.iter().enumerate();
+        let (index, _) = objects.find(|(index, object)| {
+            object.name == name && !object.hidden && !host.removed.contains(index)
+        })?;
+        physics.shown_at(index, time)
     }
 
     pub fn take_screen_orders(&mut self) -> Vec<(bool, String)> {

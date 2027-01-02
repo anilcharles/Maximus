@@ -2,6 +2,7 @@
 //! how they are drawn. The editor of screens draws them with the same code.
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
@@ -19,9 +20,10 @@ use egui::{
 use crate::{
     editor::{Editor, Level, Play},
     game::{Button as Key, Memories},
+    hearing::{At, INTERFACE, Order as SoundOrder},
     screens::{
         Act, Button, Extent, Fit, Kind, Look, Opens, Order, Paint, Part, Place, Plan, ScreenAsset,
-        Side, Values, Words, filled, fullness, inside_button, next_button,
+        Side, Spots, Values, Words, filled, fullness, inside_button, keys_called, next_button,
     },
     widgets::{bold, font},
 };
@@ -35,9 +37,15 @@ const SEEN_PRESSED: f64 = 0.12;
 /// No picture is larger on the graphics card.
 const LARGEST_PICTURE: u32 = 2048;
 
+/// How fast bars and buttons get to where they should be: the part of the way in a second, over and over.
+const QUICKNESS: f32 = 16.0;
+
 /// A screen that is open in the game.
 struct Open {
     screen: Arc<ScreenAsset>,
+    /// When it was opened, or when it was closed if it still fades.
+    since: f64,
+    motion: RefCell<Motion>,
     chosen: Option<u32>,
     /// A button that was pressed with a key, and until when it looks like it.
     pressed: Option<(u32, f64)>,
@@ -47,11 +55,48 @@ struct Open {
     saved: Vec<String>,
 }
 
+/// Lets lengths and colors get to where they should be little by little.
+#[derive(Default)]
+pub struct Motion {
+    values: HashMap<(u32, u8), f32>,
+    /// When it went on last, and how much time there was since then.
+    at: f64,
+    passed: f32,
+    /// If something isn't there yet.
+    pub moves: bool,
+}
+
+impl Motion {
+    /// Call before everything is drawn.
+    fn go_on(&mut self, now: f64) {
+        self.passed = (now - self.at) as f32;
+        (self.at, self.moves) = (now, false);
+    }
+
+    /// Something new is there at once.
+    fn to(&mut self, part: u32, what: u8, aim: f32) -> f32 {
+        let value = self.values.entry((part, what)).or_insert(aim);
+        *value += (aim - *value) * (1.0 - (-self.passed * QUICKNESS).exp());
+        if (*value - aim).abs() < 0.002 {
+            *value = aim;
+        } else {
+            self.moves = true;
+        }
+        *value
+    }
+}
+
 /// All screens over the game.
 #[derive(Default)]
 pub struct Overlay {
     /// The last one is in front.
     open: Vec<Open>,
+    /// Those that were closed and are still seen for a moment.
+    leaving: Vec<Open>,
+    /// What should be heard next.
+    sounds: Vec<u32>,
+    /// What players set in a game without scripts, which has nothing else to remember it.
+    values: Memories,
     pub pictures: Pictures,
     /// The mouse and the keys belong to a screen.
     takes: bool,
@@ -103,9 +148,31 @@ impl Overlay {
         self.takes
     }
 
+    /// Starts the sounds of buttons.
+    pub fn take_sounds(&mut self) -> impl Iterator<Item = SoundOrder> {
+        let sounds = std::mem::take(&mut self.sounds).into_iter();
+        sounds.map(|sound| SoundOrder::Play(INTERFACE, sound, At::Everywhere))
+    }
+
+    fn close(&mut self, id: u32) {
+        let Some(place) = self.open.iter().position(|open| open.screen.id == id) else {
+            return;
+        };
+        let mut open = self.open.remove(place);
+        if open.screen.fades > 0.0 {
+            // One that isn't all there yet goes from where it is.
+            let seen = open.strength(self.clock, false);
+            open.since = self.clock - f64::from((1.0 - seen) * open.screen.fades);
+            self.leaving.push(open);
+        }
+    }
+
     fn show(&mut self, screen: Arc<ScreenAsset>) {
         self.open.retain(|open| open.screen.id != screen.id);
+        self.leaving.retain(|open| open.screen.id != screen.id);
         self.open.push(Open {
+            since: self.clock,
+            motion: RefCell::default(),
             screen,
             chosen: None,
             pressed: None,
@@ -115,9 +182,25 @@ impl Overlay {
     }
 }
 
-/// How the buttons of a screen are, for drawing.
+impl Open {
+    /// How much of it is seen, from 0 to 1.
+    fn strength(&self, now: f64, leaves: bool) -> f32 {
+        if self.screen.fades <= 0.0 {
+            return f32::from(!leaves);
+        }
+        let passed = (now - self.since) as f32 / self.screen.fades;
+        let seen = if leaves { 1.0 - passed } else { passed };
+        seen.clamp(0.0, 1.0)
+    }
+}
+
+/// How a screen is at this moment, for drawing.
 #[derive(Default)]
 pub struct Buttons<'a> {
+    /// Without it, everything is at once where it should be.
+    pub motion: Option<&'a RefCell<Motion>>,
+    /// Where objects are that parts follow.
+    pub spots: Option<Spots<'a>>,
     pub chosen: Option<u32>,
     pub pressed: Option<u32>,
     /// If one can't be pressed now.
@@ -125,6 +208,17 @@ pub struct Buttons<'a> {
 }
 
 impl Buttons<'_> {
+    fn moved(&self, part: u32, what: u8, aim: f32) -> f32 {
+        let motion = self.motion.map(|motion| motion.borrow_mut());
+        motion.map_or(aim, |mut motion| motion.to(part, what, aim))
+    }
+
+    /// The look of a slider or a switch.
+    fn look_of(&self, part: u32, normal: &Look, chosen: &Look) -> Look {
+        let aim = f32::from(self.chosen == Some(part));
+        mixed(normal, chosen, self.moved(part, CHOSEN, aim))
+    }
+
     fn is_off(&self, act: &Act) -> bool {
         self.is_off.is_some_and(|is_off| is_off(act))
     }
@@ -205,6 +299,37 @@ fn written(painter: &Painter, words: &Words, text: &str, scale: f32, wide: f32) 
     painter.layout_job(job)
 }
 
+/// What `Motion` remembers of each part: how chosen and how pressed it is, and how full.
+const CHOSEN: u8 = 0;
+const PRESSED: u8 = 1;
+const FULL: u8 = 2;
+
+fn between(a: Paint, b: Paint, part: f32) -> Paint {
+    Paint(std::array::from_fn(|index| {
+        let (a, b) = (f32::from(a.0[index]), f32::from(b.0[index]));
+        (a + (b - a) * part).round() as u8
+    }))
+}
+
+fn mixed(a: &Look, b: &Look, part: f32) -> Look {
+    let length = |a: f32, b: f32| a + (b - a) * part;
+    Look {
+        color: between(a.color, b.color, part),
+        corners: length(a.corners, b.corners),
+        outline: length(a.outline, b.outline),
+        outline_color: between(a.outline_color, b.outline_color, part),
+    }
+}
+
+/// Fills the left part of a bar.
+fn fill(painter: &Painter, at: Rect, full: f32, corners: f32, color: Paint) {
+    let mut filled = at;
+    filled.set_width(at.width() * full);
+    // What is cut off keeps its round start.
+    let own = painter.with_clip_rect(filled.intersect(painter.clip_rect()));
+    own.rect_filled(at, round(at, corners), color.color());
+}
+
 fn faded(color: Paint, part: f32) -> Color32 {
     color.color().gamma_multiply(part)
 }
@@ -235,6 +360,11 @@ fn write_in(painter: &Painter, rect: Rect, words: &Words, text: &str, color: Col
         Side::End => rect.right(),
     };
     let top = rect.center().y - galley.size().y / 2.0;
+    if words.shadow.0[3] > 0 {
+        let aside = Vec2::splat((words.size * scale * 0.05).max(1.0));
+        let shadow = faded(words.shadow, f32::from(color.a()) / 255.0);
+        painter.galley(pos2(left, top) + aside, galley.clone(), shadow);
+    }
     painter.galley(pos2(left, top), galley, color);
 }
 
@@ -242,7 +372,7 @@ fn write_in(painter: &Painter, rect: Rect, words: &Words, text: &str, color: Col
 pub fn paint_screen(
     painter: &Painter,
     screen: &ScreenAsset,
-    images: &dyn Fn(u32) -> Option<PathBuf>,
+    images: &dyn Fn(Option<u32>, &str) -> Option<PathBuf>,
     pictures: &mut Pictures,
     rect: Rect,
     values: &dyn Values,
@@ -258,6 +388,7 @@ pub fn paint_screen(
     let plan = Plan {
         values,
         measure: &measure,
+        spots: buttons.spots,
     };
     if screen.darkens > 0.0 {
         let black = Color32::from_black_alpha((screen.darkens * 255.0) as u8);
@@ -279,21 +410,37 @@ pub fn paint_screen(
                 look,
             } => {
                 surface(painter, at, look, scale, 1.0);
-                let mut filled = at;
-                filled.set_width(at.width() * fullness(value, full, values));
-                // What is cut off keeps its round start.
-                let corners = round(at, look.corners * scale);
-                let own = painter.with_clip_rect(filled.intersect(painter.clip_rect()));
-                own.rect_filled(at, corners, color.color());
+                let full = buttons.moved(part.id, FULL, fullness(value, full, values));
+                fill(painter, at, full, look.corners * scale, *color);
+            }
+            Kind::Slider(own) => {
+                let look = buttons.look_of(part.id, &own.normal, &own.chosen);
+                surface(painter, at, &look, scale, 1.0);
+                let full = buttons.moved(part.id, FULL, own.fullness(values));
+                let inside = at.shrink(look.outline * scale);
+                let corners = (look.corners - look.outline).max(0.0) * scale;
+                fill(painter, inside, full, corners, own.color);
+            }
+            Kind::Switch(own) => {
+                let look = buttons.look_of(part.id, &own.normal, &own.chosen);
+                surface(painter, at, &look, scale, 1.0);
+                let full = buttons.moved(part.id, FULL, f32::from(own.is_on(values)));
+                let size = at.size() * 0.56 * full;
+                let inside = Rect::from_center_size(at.center(), size);
+                let corners = round(inside, look.corners * scale * 0.5);
+                painter.rect_filled(inside, corners, faded(own.color, full));
             }
             Kind::Picture {
                 image,
+                value,
                 fit,
                 color,
                 corners,
             } => {
+                let name = Some(value.trim()).filter(|name| !name.is_empty());
+                let name = name.and_then(|name| values.value(name)).unwrap_or_default();
                 let texture =
-                    (image.and_then(images)).and_then(|path| pictures.get(painter.ctx(), &path));
+                    images(*image, &name).and_then(|path| pictures.get(painter.ctx(), &path));
                 if let Some(texture) = texture {
                     let (at, uv) = fitted(at, texture.resolution_vec2(), *fit);
                     let shape = egui::epaint::RectShape::filled(
@@ -305,20 +452,22 @@ pub fn paint_screen(
                 }
             }
             Kind::Button(button) => {
-                let own = match Some(part.id) {
-                    id if id == buttons.pressed => &button.pressed,
-                    id if id == buttons.chosen => &button.chosen,
-                    _ => &button.normal,
-                };
+                let is = |id: Option<u32>| f32::from(id == Some(part.id));
+                let chosen = buttons.moved(part.id, CHOSEN, is(buttons.chosen));
+                let pressed = buttons.moved(part.id, PRESSED, is(buttons.pressed));
+                let look = mixed(&button.normal.look, &button.chosen.look, chosen);
+                let look = mixed(&look, &button.pressed.look, pressed);
+                let color = between(button.normal.text_color, button.chosen.text_color, chosen);
+                let color = between(color, button.pressed.text_color, pressed);
                 let strength = if buttons.is_off(&button.act) {
                     0.35
                 } else {
                     1.0
                 };
-                surface(painter, at, &own.look, scale, strength);
+                surface(painter, at, &look, scale, strength);
                 let text = filled(&button.words.text, values);
                 let inside = inside_button(at, scale);
-                let color = faded(own.text_color, strength);
+                let color = faded(color, strength);
                 write_in(painter, inside, &button.words, &text, color, scale);
             }
         }
@@ -399,13 +548,56 @@ fn saved_games_screen(names: &[(String, String)], model: &Button) -> ScreenAsset
 impl Editor {
     /// What the scripts remember, for the texts and bars of screens.
     fn remembered(&self, name: &str) -> Option<String> {
-        self.game.as_ref()?.memories().get(name).cloned()
+        let known = self.game.as_ref().map(|game| game.memories());
+        known.unwrap_or(&self.overlay.values).get(name).cloned()
+    }
+
+    /// Takes over what a player set. Scripts can read it, and are told with the name of the part.
+    fn set_in_screen(&mut self, screen: &ScreenAsset, part: &Part, value: String) {
+        let Some((name, _)) = part.sets() else { return };
+        if self.remembered(name).as_ref() == Some(&value) {
+            return;
+        }
+        match &mut self.game {
+            Some(game) => {
+                game.set_memory(name, value);
+                game.press(&mut self.physics, &screen.name, &part.name);
+            }
+            None => drop(self.overlay.values.insert(name.into(), value)),
+        }
+    }
+
+    /// Everything that players can set in this project, as it is now.
+    fn settings_of_screens(&self) -> Memories {
+        let screens = self.document.screens.iter();
+        let parts = screens.flat_map(|screen| screen.all_parts());
+        let set = parts.filter_map(|part| {
+            let (name, _) = part.sets()?;
+            Some((name.to_string(), self.remembered(name)?))
+        });
+        set.collect()
+    }
+
+    /// Where a point over an object of the game is in the picture, from 0 to 1.
+    fn spot_over(&self, name: &str, above: f32) -> Option<Vec2> {
+        let place = match &self.game {
+            Some(game) => game.place_of(self.physics.as_ref()?, name.trim(), self.time),
+            None => {
+                let mut objects = self.document.objects.iter();
+                let object = objects.find(|known| known.name == name.trim() && !known.hidden);
+                object.map(|object| self.shown(object).position)
+            }
+        }?;
+        let view = &self.viewport;
+        let at = view.project(place + glam::Vec3::Y * above)?;
+        Some((at - view.rect.min) / view.rect.size().max(Vec2::splat(1.0)))
     }
 
     /// Opens what is seen from the start of this scene.
     pub fn begin_screens(&mut self) {
         let skips = std::mem::take(&mut self.overlay.skips_menus);
         self.overlay.open.clear();
+        self.overlay.leaving.clear();
         (self.overlay.takes, self.overlay.said) = (false, false);
         self.overlay.pictures.clear();
         if self.example.is_some() {
@@ -427,6 +619,8 @@ impl Editor {
 
     pub fn end_screens(&mut self) {
         self.overlay.open.clear();
+        self.overlay.leaving.clear();
+        self.overlay.values.clear();
         self.overlay.takes = false;
     }
 
@@ -501,7 +695,7 @@ impl Editor {
     }
 
     fn close_screen_in_game(&mut self, id: u32) {
-        self.overlay.open.retain(|open| open.screen.id != id);
+        self.overlay.close(id);
         self.share_input();
     }
 
@@ -517,6 +711,47 @@ impl Editor {
         };
         self.open_screen_in_game(id);
         true
+    }
+
+    /// A key that opens or closes a screen of the project. Returns if it did, or else it is for the game.
+    pub fn screen_by_key(&mut self, key: Key) -> bool {
+        let is_menu_open = self.player.is_some() && self.is_player_menu_open();
+        if self.play != Play::Playing
+            || self.example.is_some()
+            || is_menu_open
+            || self.is_asking()
+            || key == Key::Mouse(0) && self.overlay.takes
+        {
+            return false;
+        }
+        let opens = |screen: &ScreenAsset| match &screen.opens {
+            Opens::WithKeys(names) => names
+                .iter()
+                .filter_map(|name| keys_called(name))
+                .any(|keys| keys.contains(&key)),
+            _ => false,
+        };
+        let mut screens = self.document.screens.iter();
+        let Some(id) = screens.find(|screen| opens(screen)).map(|screen| screen.id) else {
+            return false;
+        };
+        let is_open = self.overlay.open.iter().any(|open| open.screen.id == id);
+        if is_open {
+            self.close_screen_in_game(id);
+        } else if self.overlay.takes {
+            // Another menu is in front.
+            return false;
+        } else {
+            self.open_screen_in_game(id);
+        }
+        true
+    }
+
+    /// In the editor, Esc closes what is over the game. At menus and the pause menu, it stops the game.
+    pub fn esc_closes_screen(&self) -> bool {
+        let front = self.overlay.front().filter(|_| self.is_screen_asking());
+        let opens = front.map(|front| &self.overlay.open[front].screen.opens);
+        opens.is_some_and(|opens| matches!(opens, Opens::WithKeys(_) | Opens::ByCode))
     }
 
     /// Closes the screen in front. One that was there from the start of the scene stays.
@@ -552,12 +787,39 @@ impl Editor {
         }
     }
 
+    /// If a key that is held goes on changing the slider that is chosen.
+    pub fn slides_with(&self, key: winit::keyboard::KeyCode) -> bool {
+        use winit::keyboard::KeyCode as Code;
+        let is_aside = matches!(
+            key,
+            Code::ArrowLeft | Code::ArrowRight | Code::KeyA | Code::KeyD
+        );
+        let front = self.overlay.front().filter(|_| is_aside);
+        let open = front.map(|front| &self.overlay.open[front]);
+        let part = open.and_then(|open| open.screen.part(open.chosen?));
+        part.is_some_and(|part| matches!(part.kind, Kind::Slider(_))) && self.is_screen_asking()
+    }
+
     pub fn move_in_screen(&mut self, way: Vec2) {
         let Some(front) = self.overlay.front() else {
             return;
         };
+        let open = &self.overlay.open[front];
+        let (screen, chosen) = (open.screen.clone(), open.chosen);
+        // To the sides, a slider changes its value.
+        if way.x != 0.0
+            && let Some(part) = chosen.and_then(|id| screen.part(id))
+            && let Kind::Slider(slider) = &part.kind
+        {
+            let value = slider.stepped(way.x, &|name: &str| self.remembered(name));
+            self.set_in_screen(&screen, part, value);
+            return;
+        }
         let open = &mut self.overlay.open[front];
         open.chosen = next_button(&open.buttons, open.chosen, way).or(open.chosen);
+        if open.chosen != chosen {
+            self.overlay.sounds.extend(screen.choose_sound);
+        }
     }
 
     fn press_in_screen(&mut self) {
@@ -594,16 +856,20 @@ impl Editor {
         let Some(pressed) = screen.part(part) else {
             return;
         };
-        let Kind::Button(button) = &pressed.kind else {
-            return;
+        let button = match &pressed.kind {
+            Kind::Button(button) => button,
+            Kind::Switch(own) => {
+                let is_on = own.is_on(&|name: &str| self.remembered(name));
+                self.overlay.sounds.extend(screen.press_sound);
+                self.set_in_screen(&screen, pressed, u8::from(!is_on).to_string());
+                return;
+            }
+            _ => return,
         };
         if screen.id == SAVED_GAMES && button.act == Act::Nothing {
-            if let Some(name) = open
-                .saved
-                .iter()
-                .find(|name| **name == pressed.name)
-                .cloned()
-            {
+            let mut saved = open.saved.iter();
+            if let Some(name) = saved.find(|name| **name == pressed.name).cloned() {
+                self.overlay.sounds.extend(screen.press_sound);
                 self.go_on_with_saved(Some(&name));
             }
             return;
@@ -612,6 +878,7 @@ impl Editor {
         if self.is_act_off(&button.act, has_saved) {
             return;
         }
+        self.overlay.sounds.extend(screen.press_sound);
         if screen.id != SAVED_GAMES
             && let Some(game) = &mut self.game
         {
@@ -624,7 +891,8 @@ impl Editor {
             Act::NewGame(scene) => {
                 let place = self.scene_after(*scene);
                 self.overlay.skips_menus = place == self.scenes.place();
-                self.go_to_scene(place, Memories::new());
+                // What was set with sliders and switches stays for the next game.
+                self.go_to_scene(place, self.settings_of_screens());
             }
             Act::GoToScene(scene) => {
                 let memories = self.game.as_ref().map(|game| game.memories().clone());
@@ -637,8 +905,10 @@ impl Editor {
                 let games = saves.games().into_iter().take(MOST_SAVED);
                 let games: Vec<_> = games.map(|game| (game.name.clone(), game.when())).collect();
                 drop(saves);
-                self.overlay
-                    .show(Arc::new(saved_games_screen(&games, button)));
+                let mut list = saved_games_screen(&games, button);
+                list.choose_sound = screen.choose_sound;
+                list.press_sound = screen.press_sound;
+                self.overlay.show(Arc::new(list));
                 if let Some(open) = self.overlay.open.last_mut() {
                     open.saved = games.into_iter().map(|(name, _)| name).collect();
                 }
@@ -685,7 +955,8 @@ impl Editor {
 
     /// Draws all open screens over the game, and lets the mouse use the one in front.
     pub fn show_screens(&mut self, ui: &mut Ui, rect: Rect) {
-        if self.play == Play::Stopped || !self.overlay.has_any() {
+        if self.play == Play::Stopped || !self.overlay.has_any() && self.overlay.leaving.is_empty()
+        {
             return;
         }
         let (front, asks) = (self.overlay.front(), self.is_screen_asking());
@@ -697,22 +968,33 @@ impl Editor {
             (pointer.delta() != Vec2::ZERO, pointer.primary_down())
         });
         let mut clicked = None;
+        let mut slid = None;
+        let spots = |name: &str, above: f32| self.spot_over(name, above);
+        let images = |image: Option<u32>, name: &str| self.document.picture_file(image, name);
+        let values = |name: &str| self.remembered(name);
         // What was opened over it, such as the saved games, is still seen.
         let first = overlay.alone().unwrap_or(0);
         for (index, open) in overlay.open.iter_mut().enumerate().skip(first) {
             let asks = asks && front == Some(index);
             let off = |act: &Act| self.is_act_off(act, has_saved);
-            let values = |name: &str| self.remembered(name);
-            let images = |id: u32| self.document.image(id).map(|image| image.file.clone());
             let pressed = open.pressed.filter(|(_, until)| *until > now);
             let under = |(id, at): &(u32, Rect)| {
                 let id = Id::unique(("game screen", open.screen.id, *id));
-                ui.interact(at.intersect(rect), id, Sense::click())
+                ui.interact(at.intersect(rect), id, Sense::click_and_drag())
             };
             let mut mouse_presses = None;
             if asks {
+                let chosen = open.chosen;
                 for button in &open.buttons {
                     let response = under(button);
+                    if let Some(part) = open.screen.part(button.0)
+                        && let Kind::Slider(slider) = &part.kind
+                        && let Some(at) = response.interact_pointer_pos()
+                        && response.is_pointer_button_down_on()
+                    {
+                        let part = (at.x - button.1.left()) / button.1.width().max(1.0);
+                        slid = Some((open.screen.clone(), button.0, slider.at(part)));
+                    }
                     // A mouse that lies still doesn't take the choice away from the keys.
                     if response.hovered() && (moved || held) {
                         open.chosen = Some(button.0);
@@ -724,21 +1006,30 @@ impl Editor {
                         clicked = Some(button.0);
                     }
                 }
+                if open.chosen != chosen {
+                    overlay.sounds.extend(open.screen.choose_sound);
+                }
             }
+            open.motion.borrow_mut().go_on(now);
             let buttons = Buttons {
+                motion: Some(&open.motion),
+                spots: Some(&spots),
                 chosen: open.chosen.filter(|_| asks),
                 pressed: mouse_presses.or(pressed.map(|(id, _)| id)),
                 is_off: Some(&off),
             };
-            let painter = ui.painter_at(rect);
+            let mut painter = ui.painter_at(rect);
+            let strength = open.strength(now, false);
+            painter.multiply_opacity(strength);
             let pictures = &mut overlay.pictures;
             let screen = &open.screen;
             let placed = paint_screen(&painter, screen, &images, pictures, rect, &values, &buttons);
             let can = |id: u32| {
                 let part = screen.part(id);
-                part.is_some_and(
-                    |part| matches!(&part.kind, Kind::Button(button) if !off(&button.act)),
-                )
+                part.is_some_and(|part| match &part.kind {
+                    Kind::Button(button) => !off(&button.act),
+                    _ => part.is_control(),
+                })
             };
             open.buttons = placed.into_iter().filter(|(id, _)| can(*id)).collect();
             let is_there = |id: &u32| open.buttons.iter().any(|(known, _)| known == id);
@@ -747,11 +1038,39 @@ impl Editor {
                 open.chosen = open.buttons.first().map(|(id, _)| *id);
                 ui.request_repaint();
             }
-            if pressed.is_some() {
+            if pressed.is_some() || strength < 1.0 || open.motion.borrow().moves {
                 ui.request_repaint();
             }
         }
+        // What was closed is over the others until it is gone.
+        overlay
+            .leaving
+            .retain(|open| open.strength(now, true) > 0.0);
+        for open in &overlay.leaving {
+            let mut painter = ui.painter_at(rect);
+            painter.multiply_opacity(open.strength(now, true));
+            let buttons = Buttons {
+                spots: Some(&spots),
+                ..Buttons::default()
+            };
+            let pictures = &mut overlay.pictures;
+            paint_screen(
+                &painter,
+                &open.screen,
+                &images,
+                pictures,
+                rect,
+                &values,
+                &buttons,
+            );
+            ui.request_repaint();
+        }
         self.overlay = overlay;
+        if let Some((screen, id, value)) = slid
+            && let Some(part) = screen.part(id)
+        {
+            self.set_in_screen(&screen, part, value);
+        }
         if let Some(part) = clicked {
             self.act_in_screen(part);
         }
@@ -802,6 +1121,8 @@ mod tests {
         assert_eq!(editor.overlay.names(), ["Health and Points", "Main Menu"]);
         assert!(editor.overlay.pauses() && editor.is_screen_asking());
         draw(&mut editor, &context, Vec::new());
+        // Until it isn't transparent any more.
+        editor.overlay.go_on(1.0);
         let texts = draw(&mut editor, &context, Vec::new());
         // The health bar would be in the way.
         assert!(find(&texts, "New Game").is_some() && find(&texts, "Points").is_none());
@@ -843,6 +1164,58 @@ mod tests {
     }
 
     #[test]
+    fn a_key_opens_options_that_players_change() {
+        let mut editor = Editor::new(None, None);
+        let mut screen = ScreenAsset::ready_made(3, "", 0);
+        screen.opens = Opens::WithKeys(vec!["I".into(), "PadY".into()]);
+        (screen.fades, screen.choose_sound, screen.press_sound) = (0.2, Some(3), Some(4));
+        for (kind, top) in [(5, 300.0), (6, 500.0)] {
+            let mut part = Part::new(kind);
+            part.place.offset = [300.0, top];
+            screen.put(part, None, kind);
+        }
+        editor.run_now(Command::Screen(ScreenAct::Add(screen.into())));
+        let context = egui::Context::default();
+        crate::widgets::apply_style(&context);
+        editor.run_now(Command::Play);
+        draw(&mut editor, &context, Vec::new());
+        assert!(!editor.screen_by_key(Key::Key(KeyCode::KeyO)));
+        assert!(editor.screen_by_key(Key::Pad(Pad::Y)) && editor.is_screen_asking());
+        draw(&mut editor, &context, Vec::new());
+        draw(&mut editor, &context, Vec::new());
+        let value = |editor: &Editor, name: &str| editor.remembered(name);
+
+        assert!(editor.slides_with(KeyCode::ArrowRight) && !editor.slides_with(KeyCode::ArrowUp));
+        key(&mut editor, KeyCode::ArrowRight);
+        assert_eq!(value(&editor, "volume").unwrap(), "55");
+        key(&mut editor, KeyCode::ArrowDown);
+        key(&mut editor, KeyCode::Enter);
+        assert_eq!(value(&editor, "subtitles").unwrap(), "1");
+        key(&mut editor, KeyCode::Enter);
+        assert_eq!(value(&editor, "subtitles").unwrap(), "0");
+        let sounds: Vec<_> = editor.overlay.take_sounds().collect();
+        let heard = [3, 4, 4].map(|sound| SoundOrder::Play(INTERFACE, sound, At::Everywhere));
+        assert_eq!(sounds, heard);
+
+        // A click near the right end.
+        let bar = editor.overlay.open[0].buttons[0].1;
+        let at = pos2(bar.left() + bar.width() * 0.9, bar.center().y);
+        click(&mut editor, &context, at, PointerButton::Primary);
+        assert_eq!(value(&editor, "volume").unwrap(), "90");
+
+        // It is seen for a moment after it was closed, but the game goes on at once.
+        editor.overlay.go_on(1.0);
+        assert!(editor.screen_by_key(Key::Key(KeyCode::KeyI)));
+        assert!(!editor.overlay.has_any() && !editor.is_screen_asking());
+        assert_eq!(editor.overlay.leaving.len(), 1);
+        editor.overlay.go_on(0.3);
+        draw(&mut editor, &context, Vec::new());
+        assert!(editor.overlay.leaving.is_empty());
+        // A new game keeps what was set.
+        assert_eq!(editor.settings_of_screens()["volume"], "90");
+    }
+
+    #[test]
     fn saved_games_are_listed_over_the_menu() {
         let games = [("Slot {1}".to_string(), "today".to_string())];
         let screen = saved_games_screen(&games, &Button::default());
@@ -850,7 +1223,7 @@ mod tests {
         let buttons = screen
             .all_parts()
             .into_iter()
-            .filter(|part| part.is_button());
+            .filter(|part| part.is_control());
         let texts = buttons.filter_map(|part| Some(part.kind.words()?.text.clone()));
         assert_eq!(texts.collect::<Vec<_>>(), ["Slot 1   today", "Back"]);
     }

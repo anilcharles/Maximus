@@ -942,7 +942,8 @@ impl Editor {
         }
         self.viewport_menu(ui, &response);
         self.paint_pilot(ui);
-        if self.piloted().is_none() {
+        // They would be in the way of a screen of the game.
+        if self.piloted().is_none() && !self.overlay.has_any() {
             self.paint_axes(ui, rect);
         }
         self.show_previews(ui);

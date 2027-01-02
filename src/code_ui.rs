@@ -1129,6 +1129,7 @@ impl Editor {
     pub fn game_note(&self) -> Option<&'static str> {
         let game = self.game.as_ref().filter(|_| self.play == Play::Playing)?;
         match self.grabbed {
+            _ if self.esc_closes_screen() => Some("Esc closes it"),
             _ if self.overlay.takes_input() => Some("Esc stops the game"),
             true => Some("Esc gives the mouse back"),
             false if game.wants_mouse() => Some("Click to look around with the mouse"),

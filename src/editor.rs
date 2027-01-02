@@ -2764,6 +2764,8 @@ impl Editor {
                     self.end_key_drag(false);
                 } else if self.timeline.has_selected_keys() {
                     self.timeline.select_nothing();
+                } else if self.esc_closes_screen() && self.leave_screen() {
+                    // Only what is over the game is gone.
                 } else if self.open_pause_screen() {
                     // The next one stops.
                 } else if self.play != Play::Stopped {

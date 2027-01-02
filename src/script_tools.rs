@@ -96,7 +96,8 @@ pub struct TryGame {
     /// How the sticks of a game controller are held, and when.
     #[serde(default)]
     sticks: Vec<HeldStick>,
-    /// Buttons of screens that are pressed, and when. Scripts are told with game.pressed. What a button does by itself,
+    /// Buttons of screens that are pressed, and sliders and switches that are set, and when. Scripts are told
+    /// with game.pressed. What a button does by itself,
     /// such as opening another screen, doesn't happen here.
     #[serde(default)]
     presses: Vec<Press>,
@@ -125,6 +126,8 @@ pub struct Press {
     screen: String,
     /// The name of the part, not its text.
     button: String,
+    /// What a slider or a switch is set to. A switch is 1 or 0.
+    value: Option<String>,
     /// In seconds since the start of the game.
     at: f32,
 }
@@ -203,11 +206,20 @@ pub fn play_ahead(
         let screens = editor.document.screens.iter();
         let screen = screens.clone().find(|screen| screen.name == press.screen);
         let parts = screen.map(|screen| screen.all_parts()).unwrap_or_default();
-        let is_it = |part: &&crate::screens::Part| part.is_button() && part.name == press.button;
+        let is_it = |part: &&crate::screens::Part| part.is_control() && part.name == press.button;
         if !parts.iter().any(is_it) {
             let Press { screen, button, .. } = press;
             return Err(format!(
                 "There is no button {button:?} in a screen called {screen:?}."
+            ));
+        }
+        let sets = parts
+            .iter()
+            .any(|part| is_it(part) && part.sets().is_some());
+        if sets != press.value.is_some() {
+            return Err(format!(
+                "{:?} needs a value if it is a slider or a switch, and only then.",
+                press.button
             ));
         }
     }
@@ -292,6 +304,15 @@ pub fn play_ahead(
         if let Some(game) = &mut ahead.game {
             for press in presses {
                 if (now..now + STEP).contains(&press.at) {
+                    let screens = editor.document.screens.iter();
+                    let screen = screens.clone().find(|screen| screen.name == press.screen);
+                    let parts = screen.map(|screen| screen.all_parts()).unwrap_or_default();
+                    let part = parts.iter().find(|part| part.name == press.button);
+                    if let Some((name, _)) = part.and_then(|part| part.sets())
+                        && let Some(value) = &press.value
+                    {
+                        game.set_memory(name, value.clone());
+                    }
                     game.press(&mut ahead.physics, &press.screen, &press.button);
                 }
             }
@@ -472,6 +493,10 @@ fn list_items(lines: &[&str], indent: &str, guide: &mut String) {
         rest.is_some_and(|rest| !rest.starts_with([' ', ')', '}', ']']) && !rest.is_empty())
     };
     let add = |guide: &mut String, line: &str| {
+        // These only keep the compiler quiet.
+        if line.trim_start().starts_with("#[allow(") {
+            return;
+        }
         guide.push_str(line);
         guide.push('\n');
     };

@@ -1,8 +1,6 @@
 //! The picture of a screen in the editor: its parts are selected, moved and made larger in it, and its
 //! buttons can be tried.
 
-use std::path::PathBuf;
-
 use egui::{
     Align2, Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     Vec2, pos2, vec2,
@@ -224,7 +222,7 @@ impl Editor {
                 true => tabs.tried.filter(|_| response.is_pointer_button_down_on()),
                 false => selected.filter(|_| tabs.look == 2),
             },
-            is_off: None,
+            ..Buttons::default()
         };
         let values = tabs.values.clone();
         let values = |name: &str| {
@@ -235,7 +233,7 @@ impl Editor {
                     .unwrap_or_else(|| sample(screen, name)),
             )
         };
-        let images = |id: u32| -> Option<PathBuf> { Some(self.document.image(id)?.file.clone()) };
+        let images = |image: Option<u32>, name: &str| self.document.picture_file(image, name);
         let mut pictures = std::mem::take(&mut self.screens.pictures);
         let inside = ui.painter_at(frame.intersect(panel));
         let placed = paint_screen(
@@ -562,7 +560,7 @@ impl Editor {
             return Vec::new();
         };
         let placed = self.screens.placed.iter();
-        let is_button = |id: u32| screen.part(id).is_some_and(Part::is_button);
+        let is_button = |id: u32| screen.part(id).is_some_and(Part::is_control);
         placed.filter(|(id, _)| is_button(*id)).copied().collect()
     }
 
@@ -591,9 +589,36 @@ impl Editor {
                 self.try_button(screen, *id);
             }
         }
+        let held = response.is_pointer_button_down_on();
+        let tried = self.screens.tried;
+        let tried = buttons.iter().find(|(id, _)| Some(*id) == tried);
+        if let Some((id, rect)) = tried.filter(|_| held)
+            && let Some(part) = screen.part(*id)
+            && let Kind::Slider(slider) = &part.kind
+        {
+            let value = slider.at((at.x - rect.left()) / rect.width().max(1.0));
+            self.screens.values.insert(slider.value.clone(), value);
+        }
+    }
+
+    /// A remembered value as it is tried with.
+    fn tried_value(&self, screen: &ScreenAsset, name: &str) -> Option<String> {
+        let known = self.screens.values.get(name).cloned();
+        Some(known.unwrap_or_else(|| sample(screen, name)))
     }
 
     pub fn move_tried(&mut self, way: Vec2) {
+        let shown = self.screens.shown.and_then(|id| self.document.screen(id));
+        let part = shown.and_then(|screen| Some((screen, screen.part(self.screens.tried?)?)));
+        if way.x != 0.0
+            && let Some((screen, part)) = part
+            && let Kind::Slider(slider) = &part.kind
+        {
+            let value = slider.stepped(way.x, &|name: &str| self.tried_value(screen, name));
+            let name = slider.value.clone();
+            self.screens.values.insert(name, value);
+            return;
+        }
         let buttons = self.tried_buttons();
         let tried = self.screens.tried;
         self.screens.tried = next_button(&buttons, tried, way).or(tried);
@@ -613,8 +638,15 @@ impl Editor {
     /// Says what the button would do, and does what can be done without the game.
     fn try_button(&mut self, screen: &ScreenAsset, id: u32) {
         let Some(part) = screen.part(id) else { return };
-        let Kind::Button(button) = &part.kind else {
-            return;
+        let button = match &part.kind {
+            Kind::Button(button) => button,
+            Kind::Switch(own) => {
+                let is_on = own.is_on(&|name: &str| self.tried_value(screen, name));
+                let value = u8::from(!is_on).to_string();
+                self.screens.values.insert(own.value.clone(), value);
+                return;
+            }
+            _ => return,
         };
         let name = &part.name;
         let scene = |scene: &Option<u64>| {

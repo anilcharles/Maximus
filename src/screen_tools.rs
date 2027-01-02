@@ -49,7 +49,8 @@ struct ScreenChange {
     name: String,
     new_name: Option<String>,
     /// When it is seen: "esc" (or Start on a controller, for a pause menu), "code" (a script says screen::open with its
-    /// name, or a button opens it), "every_scene", or a list of names of scenes that it opens with.
+    /// name, or a button opens it), "every_scene", a list of names of scenes that it opens with, or {"keys": ["I", "PadY"]}
+    /// for keys that open and close it, called as in scripts.
     opens: Option<Value>,
     /// The game waits while it is open.
     pauses: Option<bool>,
@@ -57,6 +58,14 @@ struct ScreenChange {
     hides_others: Option<bool>,
     /// How much darker the game behind it is, from 0 to 1.
     darkens: Option<f32>,
+    /// How long it takes to appear and to go, in seconds from 0 to 5.
+    fades: Option<f32>,
+    /// The name of the sound when another button is chosen, or null for none.
+    #[serde(default, deserialize_with = "given")]
+    choose_sound: Option<Option<String>>,
+    /// The name of the sound when a button is pressed, or null for none.
+    #[serde(default, deserialize_with = "given")]
+    press_sound: Option<Option<String>>,
     /// Parts to add, change, move or delete, in this order.
     #[serde(default)]
     parts: Vec<PartChange>,
@@ -67,7 +76,7 @@ struct ScreenChange {
 struct PartChange {
     /// Its name. One that isn't there is added, and needs a kind.
     part: String,
-    /// Of a new one: panel, text, picture, bar or button.
+    /// Of a new one: panel, text, picture, bar, button, slider or switch.
     kind: Option<String>,
     /// The panel it goes into. null is the picture itself. Left out, it stays where it is.
     #[serde(default, deserialize_with = "given")]
@@ -75,16 +84,19 @@ struct PartChange {
     /// Its place among the others there, from 0. What is later is in front, or further down in a column.
     index: Option<usize>,
     /// What changes, in the form of the answer. All lengths are for a picture whose shorter side is 1080 (so
-    /// 1920 x 1080). Every part has name, hidden, only_if (a remembered value without which it isn't there),
+    /// 1920 x 1080). Every part has name, hidden, only_if (a remembered value without which it isn't there, or a
+    /// comparison such as weapon = bow or health < 30), follows (the name of an object that it stays over in the game) and above (meters),
     /// and place: anchor (start, middle or end for both directions), offset (from there towards the middle), size,
     /// and extent (fixed, room for as much as is free, or content for as much as it needs). A panel has order
     /// (free, column or row), gap, padding (sides, and top and bottom) and look (color as #RRGGBBAA, corners, outline, outline_color). A text has
-    /// text, size, bold, color and align. {points} in a text is what scripts remember as points, and {time:1} has
-    /// one digit after the point. A picture has image (a name), fit (inside, fill or stretch), color and corners.
+    /// text, size, bold, color, align and shadow (a color). {points} in a text is what scripts remember as points, and {time:1} has
+    /// one digit after the point. A picture has image (a name), value (a remembered value that names another image), fit (inside, fill or stretch), color and corners.
     /// A bar has value (the name of a remembered value), full (a number or a name), color and look. A button has words
     /// (as a text), act, and normal, chosen and pressed, each with look and text_color. act is nothing, back,
     /// continue, saved_games, settings, quit, {"open_screen": a name}, {"new_game": a scene or null for the next
     /// one} or {"go_to_scene": the same}. Scripts are told about every button with game.pressed.
+    /// A slider has value (the remembered value that players set), from, to, step, start, color, normal and chosen (looks).
+    /// A switch has value (1 or 0), start, color, normal and chosen. Scripts are told when they change, too.
     #[serde(default)]
     set: JsonObject,
     /// Takes it away, with what is in it.
@@ -112,7 +124,7 @@ pub fn screen_asset(document: &Document, name: &str) -> Option<Asset> {
 pub fn shown_screens(editor: &Editor) -> Value {
     let screens = editor.document.screens.iter().map(|screen| {
         let parts = screen.all_parts();
-        let buttons = parts.iter().filter(|part| part.is_button());
+        let buttons = parts.iter().filter(|part| part.is_control());
         let buttons: Vec<_> = buttons.map(|part| &part.name).collect();
         json!({
             "name": screen.name,
@@ -143,6 +155,7 @@ fn shown_opens(editor: &Editor, opens: &Opens) -> Value {
     match opens {
         Opens::WithEsc => "esc".into(),
         Opens::ByCode => "code".into(),
+        Opens::WithKeys(keys) => json!({ "keys": keys }),
         Opens::WithScenes(scenes) if scenes.is_empty() => "every_scene".into(),
         Opens::WithScenes(scenes) => {
             let names = scenes
@@ -165,7 +178,15 @@ fn read_opens(editor: &Editor, value: &Value) -> Result<Opens, String> {
             });
             Opens::WithScenes(numbers.collect::<Result<_, String>>()?)
         }
-        _ => return Err("opens is esc, code, every_scene or a list of scenes.".into()),
+        Value::Object(keys) if keys.len() == 1 && keys.contains_key("keys") => {
+            let keys = serde_json::from_value(keys["keys"].clone());
+            Opens::WithKeys(keys.map_err(|_| "keys is a list of names such as I or PadY.")?)
+        }
+        _ => {
+            return Err(
+                "opens is esc, code, every_scene, a list of scenes or {\"keys\": [names]}.".into(),
+            );
+        }
     })
 }
 
@@ -226,12 +247,14 @@ fn changed_part(editor: &Editor, part: &Part, set: JsonObject) -> Result<Part, S
     for (name, usual) in [
         ("hidden", json!(part.hidden)),
         ("only_if", json!(part.only_if)),
+        ("follows", json!(part.follows)),
+        ("above", json!(part.above)),
     ] {
         value[name] = usual;
     }
     for (name, new) in set {
         match name.as_str() {
-            "name" | "hidden" | "only_if" | "place" => {
+            "name" | "hidden" | "only_if" | "follows" | "above" | "place" => {
                 merge(&mut value, json!({ name: new }), "")?;
             }
             // What only this kind has can be named without it.
@@ -352,7 +375,8 @@ fn change_part(editor: &Editor, screen: &mut ScreenAsset, given: PartChange) -> 
             let place = kinds
                 .clone()
                 .position(|name| name.eq_ignore_ascii_case(kind));
-            let place = place.ok_or("The kind is panel, text, picture, bar or button.")?;
+            let place =
+                place.ok_or("The kind is panel, text, picture, bar, button, slider or switch.")?;
             let mut part = Part::new(place);
             part.name.clone_from(&given.part);
             screen.put(part, panel.flatten(), given.index.unwrap_or(usize::MAX))
@@ -378,7 +402,7 @@ fn places(screen: &ScreenAsset) -> Vec<(u32, [f32; 4])> {
             let values = |name: &str| Some(sample(screen, name));
             let (buttons, mut pictures) = (Buttons::default(), Pictures::default());
             let painter = ui.painter();
-            let none = |_| None;
+            let none = |_: Option<u32>, _: &str| None;
             placed.set(paint_screen(
                 painter,
                 screen,
@@ -414,12 +438,19 @@ fn whole_screen(editor: &Editor, screen: &ScreenAsset) -> Value {
         });
         parts.collect()
     }
+    let sound = |id: Option<u32>| {
+        let sound = id.and_then(|id| editor.document.sound(id));
+        sound.map(|sound| sound.name.clone())
+    };
     json!({
         "name": screen.name,
         "opens": shown_opens(editor, &screen.opens),
         "pauses": screen.pauses,
         "hides_others": screen.alone,
         "darkens": shown(&screen.darkens),
+        "fades": shown(&screen.fades),
+        "choose_sound": sound(screen.choose_sound),
+        "press_sound": sound(screen.press_sound),
         "parts": list(editor, &screen.parts, &places),
     })
 }
@@ -462,6 +493,22 @@ pub fn change_screens(editor: &mut Editor, given: ChangeScreens) -> Result<Outco
             screen.pauses = change.pauses.unwrap_or(screen.pauses);
             screen.alone = change.hides_others.unwrap_or(screen.alone);
             screen.darkens = change.darkens.unwrap_or(screen.darkens);
+            screen.fades = change.fades.unwrap_or(screen.fades);
+            let sound = |name: Option<String>| match name {
+                None => Ok(None),
+                Some(name) => {
+                    let mut sounds = editor.document.sounds.iter();
+                    let known = sounds.find(|known| known.name == name);
+                    let missing = || format!("There is no sound called {name:?}.");
+                    known.map(|known| Some(known.id)).ok_or_else(missing)
+                }
+            };
+            if let Some(name) = change.choose_sound {
+                screen.choose_sound = sound(name)?;
+            }
+            if let Some(name) = change.press_sound {
+                screen.press_sound = sound(name)?;
+            }
             for part in change.parts {
                 change_part(editor, &mut screen, part)?;
             }
@@ -587,5 +634,43 @@ mod tests {
         .unwrap();
         call(&mut editor, "change_screens", json!({ "delete": ["Help"] })).unwrap();
         assert!(editor.document.screens.is_empty());
+    }
+
+    #[test]
+    fn options_and_markers_are_made_by_names() {
+        let mut editor = editor();
+        let all = json!({
+            "add": [{ "name": "Options" }],
+            "screens": [{ "name": "Options", "opens": { "keys": ["I", "PadY"] }, "fades": 0.2, "parts": [
+                { "part": "Volume", "kind": "slider", "set": { "value": "volume", "to": 10, "start": 7, "step": 1 } },
+                { "part": "Subtitles", "kind": "switch", "set": { "slider": null } },
+            ]}],
+        });
+        // A switch is no slider.
+        assert!(call(&mut editor, "change_screens", all.clone()).is_err());
+        let mut all = all;
+        all["screens"][0]["parts"][1]["set"] = json!({ "start": true });
+        let parts = all["screens"][0]["parts"].as_array_mut().unwrap();
+        parts.push(json!({ "part": "Marker", "kind": "picture", "set": {
+            "follows": "Cube", "above": 1.5, "value": "icon", "only_if": "volume > 2" } }));
+        let answer = call(&mut editor, "change_screens", all).unwrap();
+        let screen = &answer["changed"][0];
+        assert_eq!(screen["opens"], json!({ "keys": ["I", "PadY"] }));
+        assert_eq!(screen["parts"][0]["kind"]["slider"]["start"], json!(7.0));
+        assert_eq!(screen["parts"][2]["follows"], "Cube");
+        for wrong in [
+            json!({ "opens": { "keys": ["Ö"] } }),
+            json!({ "fades": 60 }),
+            json!({ "press_sound": "Nothing" }),
+            json!({ "parts": [{ "part": "Volume", "set": { "step": 0 } }] }),
+        ] {
+            let mut change = wrong.clone();
+            change["name"] = "Options".into();
+            let change = json!({ "screens": [change] });
+            assert!(
+                call(&mut editor, "change_screens", change).is_err(),
+                "{wrong}"
+            );
+        }
     }
 }

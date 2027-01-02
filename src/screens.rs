@@ -179,6 +179,8 @@ pub struct Words {
     pub bold: bool,
     pub color: Paint,
     pub align: Side,
+    /// A shadow a little to the right and below, which keeps it readable over a bright scene.
+    pub shadow: Paint,
 }
 
 impl Default for Words {
@@ -189,6 +191,7 @@ impl Default for Words {
             bold: false,
             color: Paint::WHITE,
             align: Side::Start,
+            shadow: Paint([0; 4]),
         }
     }
 }
@@ -320,6 +323,9 @@ pub enum Kind {
         /// One of the images in the assets, by its id.
         #[serde(default)]
         image: Option<u32>,
+        /// The name of a remembered value. While that is the name of an image in the assets, that one is seen.
+        #[serde(default)]
+        value: String,
         #[serde(default)]
         fit: Fit,
         /// The picture is multiplied with it.
@@ -342,6 +348,133 @@ pub enum Kind {
         look: Look,
     },
     Button(Box<Button>),
+    Slider(Box<Slider>),
+    Switch(Box<Switch>),
+}
+
+/// A bar that players drag, or change with the keys and a controller. It sets a remembered value.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Slider {
+    /// The name of the remembered value.
+    pub value: String,
+    pub from: f32,
+    pub to: f32,
+    /// From one value to the next.
+    pub step: f32,
+    /// What it is until a player or a script changes it.
+    pub start: f32,
+    pub color: Paint,
+    /// What is behind it, also while it is chosen.
+    pub normal: Look,
+    pub chosen: Look,
+}
+
+/// A box that is filled while it is on. It sets a remembered value to 1 or 0.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Switch {
+    /// The name of the remembered value.
+    pub value: String,
+    /// If it is on until a player or a script changes it.
+    pub start: bool,
+    pub color: Paint,
+    pub normal: Look,
+    pub chosen: Look,
+}
+
+/// How a slider or a switch looks that isn't chosen, and one that is.
+fn control_looks(corners: f32) -> [Look; 2] {
+    let normal = Look {
+        color: Paint([255, 255, 255, 56]),
+        corners,
+        ..Look::default()
+    };
+    let chosen = Look {
+        color: Paint([255, 255, 255, 90]),
+        outline: 3.0,
+        ..normal.clone()
+    };
+    [normal, chosen]
+}
+
+impl Default for Slider {
+    fn default() -> Self {
+        let [normal, chosen] = control_looks(8.0);
+        Self {
+            value: "volume".into(),
+            from: 0.0,
+            to: 100.0,
+            step: 5.0,
+            start: 50.0,
+            color: Paint::WHITE,
+            normal,
+            chosen,
+        }
+    }
+}
+
+impl Default for Switch {
+    fn default() -> Self {
+        let [normal, chosen] = control_looks(8.0);
+        Self {
+            value: "subtitles".into(),
+            start: false,
+            color: Paint::WHITE,
+            normal,
+            chosen,
+        }
+    }
+}
+
+impl Slider {
+    /// The closest of its values, as it is remembered.
+    pub fn nearest(&self, value: f32) -> String {
+        let steps = ((value - self.from) / self.step.max(1e-4)).round();
+        let (low, high) = (self.from.min(self.to), self.from.max(self.to));
+        let value = f64::from((self.from + steps * self.step).clamp(low, high));
+        ((value * 1e4).round() / 1e4).to_string()
+    }
+
+    /// The value at a part of its length.
+    pub fn at(&self, part: f32) -> String {
+        self.nearest(self.from + (self.to - self.from) * part.clamp(0.0, 1.0))
+    }
+
+    fn now(&self, values: &dyn Values) -> f32 {
+        let value = values.value(self.value.trim());
+        value
+            .and_then(|value| value.trim().parse().ok())
+            .filter(|value: &f32| value.is_finite())
+            .unwrap_or(self.start)
+    }
+
+    /// The one before or after.
+    pub fn stepped(&self, steps: f32, values: &dyn Values) -> String {
+        let way = if self.to < self.from { -1.0 } else { 1.0 };
+        self.nearest(self.now(values) + steps * way * self.step)
+    }
+
+    /// How much of it is filled, from 0 to 1.
+    pub fn fullness(&self, values: &dyn Values) -> f32 {
+        let part = (self.now(values) - self.from) / (self.to - self.from);
+        if part.is_finite() {
+            part.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+impl Switch {
+    pub fn is_on(&self, values: &dyn Values) -> bool {
+        let value = values.value(self.value.trim());
+        value.map_or(self.start, |value| counts(&value))
+    }
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 fn white() -> Paint {
@@ -353,7 +486,9 @@ fn hundred() -> String {
 }
 
 impl Kind {
-    pub const NAMES: [&str; 5] = ["Panel", "Text", "Picture", "Bar", "Button"];
+    pub const NAMES: [&str; 7] = [
+        "Panel", "Text", "Picture", "Bar", "Button", "Slider", "Switch",
+    ];
 
     pub fn name(&self) -> &'static str {
         Self::NAMES[match self {
@@ -362,6 +497,8 @@ impl Kind {
             Self::Picture { .. } => 2,
             Self::Bar { .. } => 3,
             Self::Button(_) => 4,
+            Self::Slider(_) => 5,
+            Self::Switch(_) => 6,
         }]
     }
 
@@ -380,9 +517,17 @@ pub struct Part {
     pub name: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
-    /// The name of a remembered value. The part is only there while that is neither empty, 0 nor false.
+    /// The name of a remembered value. The part is only there while that is neither empty, 0 nor false. It can also be
+    /// compared, such as weapon = bow or health < 30.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub only_if: String,
+    /// The name of an object in the game. The middle of the part stays over it, and the part isn't there while the
+    /// object isn't either. Not for parts of a column or a row.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub follows: String,
+    /// How far over the object that is, in meters.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub above: f32,
     #[serde(default)]
     pub place: Place,
     pub kind: Kind,
@@ -420,6 +565,7 @@ impl Part {
                 place.size = [240.0; 2];
                 Kind::Picture {
                     image: None,
+                    value: String::new(),
                     fit: Fit::Inside,
                     color: Paint::WHITE,
                     corners: 0.0,
@@ -439,9 +585,17 @@ impl Part {
                     look,
                 }
             }
-            _ => {
+            4 => {
                 place.size = [420.0, 68.0];
                 Kind::Button(Box::default())
+            }
+            5 => {
+                place.size = [420.0, 28.0];
+                Kind::Slider(Box::default())
+            }
+            _ => {
+                place.size = [40.0; 2];
+                Kind::Switch(Box::default())
             }
         };
         Self {
@@ -449,14 +603,30 @@ impl Part {
             name: kind.name().into(),
             hidden: false,
             only_if: String::new(),
+            follows: String::new(),
+            above: 0.0,
             place,
             kind,
             parts: Vec::new(),
         }
     }
 
-    pub fn is_button(&self) -> bool {
-        matches!(self.kind, Kind::Button(_))
+    /// If a player can choose it and do something with it.
+    pub fn is_control(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Button(_) | Kind::Slider(_) | Kind::Switch(_)
+        )
+    }
+
+    /// The remembered value that it sets, and what that is at first.
+    pub fn sets(&self) -> Option<(&str, String)> {
+        let (name, start) = match &self.kind {
+            Kind::Slider(own) => (own.value.trim(), own.nearest(own.start)),
+            Kind::Switch(own) => (own.value.trim(), u8::from(own.start).to_string()),
+            _ => return None,
+        };
+        (!name.is_empty()).then_some((name, start))
     }
 
     fn order(&self) -> Option<Order> {
@@ -476,6 +646,8 @@ pub enum Opens {
     /// By Esc, or Start on a controller, while the game plays. It takes the place of the menu that
     /// every exported game has.
     WithEsc,
+    /// By one of these keys, which also closes it, such as an inventory. They are called as in scripts: I, Tab, PadY.
+    WithKeys(Vec<String>),
     /// Only by a script or a button.
     ByCode,
 }
@@ -497,6 +669,15 @@ pub struct ScreenAsset {
     /// How much darker what is behind it gets, from 0 to 1.
     #[serde(default)]
     pub darkens: f32,
+    /// How long it takes to appear and to go, in seconds.
+    #[serde(default)]
+    pub fades: f32,
+    /// What is heard when another button is chosen, by the id of the sound. It also plays while the game waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choose_sound: Option<u32>,
+    /// What is heard when a button is pressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press_sound: Option<u32>,
     /// What is further down is in front.
     #[serde(default)]
     pub parts: Vec<Part>,
@@ -574,6 +755,9 @@ impl ScreenAsset {
             pauses: false,
             alone: false,
             darkens: 0.0,
+            fades: 0.0,
+            choose_sound: None,
+            press_sound: None,
             parts: Vec::new(),
         };
         match kind {
@@ -597,6 +781,7 @@ impl ScreenAsset {
                 }
                 screen.opens = Opens::WithScenes(vec![scene]);
                 (screen.pauses, screen.alone) = (true, true);
+                screen.fades = 0.3;
                 screen.parts = vec![side];
             }
             1 => {
@@ -627,6 +812,7 @@ impl ScreenAsset {
                     *padding = [40.0; 2];
                 }
                 (screen.opens, screen.pauses, screen.darkens) = (Opens::WithEsc, true, 0.45);
+                screen.fades = 0.15;
                 screen.parts = vec![middle];
             }
             2 => {
@@ -771,7 +957,18 @@ impl ScreenAsset {
 
     /// If it has something to press, which needs the mouse or the keys.
     pub fn has_buttons(&self) -> bool {
-        self.all_parts().iter().any(|part| part.is_button())
+        self.all_parts().iter().any(|part| part.is_control())
+    }
+
+    /// The sounds for choosing and pressing.
+    pub fn sounds(&self) -> impl Iterator<Item = u32> {
+        [self.choose_sound, self.press_sound].into_iter().flatten()
+    }
+
+    /// If a picture shows whatever image a remembered value names.
+    pub fn names_images(&self) -> bool {
+        let named = |part: &&Part| matches!(&part.kind, Kind::Picture { value, .. } if !value.trim().is_empty());
+        self.all_parts().iter().any(named)
     }
 
     pub fn images(&self) -> impl Iterator<Item = u32> {
@@ -803,6 +1000,15 @@ impl ScreenAsset {
     pub fn check(&self) -> Result<(), String> {
         if !(0.0..=1.0).contains(&self.darkens) {
             return Err("darkens should be from 0 to 1".into());
+        }
+        if !(0.0..=5.0).contains(&self.fades) {
+            return Err("fades should be from 0 to 5 seconds".into());
+        }
+        if let Opens::WithKeys(names) = &self.opens {
+            let unknown = names.iter().find(|name| keys_called(name).is_none());
+            if let Some(name) = unknown {
+                return Err(format!("there is no key called {name:?}"));
+            }
         }
         let all = self.all_parts();
         if all.len() > MOST_PARTS {
@@ -843,7 +1049,21 @@ impl ScreenAsset {
                     let looks = [&button.normal, &button.chosen, &button.pressed];
                     looks.iter().all(|own| surface(&own.look))
                 }
+                Kind::Slider(own) => {
+                    let all = [own.from, own.to, own.start];
+                    if !(own.step > 0.0 && own.step.is_finite() && own.from != own.to)
+                        || !all.iter().all(|value| value.is_finite())
+                    {
+                        return Err(format!(
+                            "{:?} needs two different ends and a step above 0",
+                            part.name
+                        ));
+                    }
+                    surface(&own.normal) && surface(&own.chosen)
+                }
+                Kind::Switch(own) => surface(&own.normal) && surface(&own.chosen),
             };
+            let inside = inside && fine(part.above);
             let words = part.kind.words();
             let words = words.is_none_or(|words| (4.0..=600.0).contains(&words.size));
             if !words {
@@ -858,6 +1078,12 @@ impl ScreenAsset {
         }
         Ok(())
     }
+}
+
+/// The keys and buttons with a name that scripts use too.
+pub fn keys_called(name: &str) -> Option<&'static [crate::game::Button]> {
+    let mut all = crate::game::KEYS.iter();
+    all.find(|(known, _)| *known == name).map(|(_, keys)| *keys)
 }
 
 /// What scripts remember, by name.
@@ -933,22 +1159,67 @@ pub fn fullness(value: &str, full: &str, values: &dyn Values) -> f32 {
     }
 }
 
-pub fn is_there(part: &Part, values: &dyn Values) -> bool {
-    let is_on = || {
-        let value = values.value(part.only_if.trim());
-        value.is_some_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "false" && value.parse::<f64>() != Ok(0.0)
-        })
-    };
-    !part.hidden && (part.only_if.trim().is_empty() || is_on())
+/// If a remembered value is something else than empty, 0 or false.
+fn counts(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && value != "false" && value.parse::<f64>() != Ok(0.0)
 }
+
+/// The two sides of a comparison and what is between them. Only a name has nothing to be compared with.
+pub fn compared(text: &str) -> (&str, Option<(&'static str, &str)>) {
+    // The longer ones first, because they begin like the others.
+    const SIGNS: [&str; 6] = ["!=", "<=", ">=", "=", "<", ">"];
+    let found = SIGNS
+        .iter()
+        .filter_map(|sign| Some((text.find(sign)?, *sign)));
+    let first = found.min_by_key(|(place, sign)| (*place, std::cmp::Reverse(sign.len())));
+    match first {
+        Some((place, sign)) => {
+            let other = text[place + sign.len()..].trim_start_matches('=').trim();
+            (text[..place].trim(), Some((sign, other)))
+        }
+        None => (text.trim(), None),
+    }
+}
+
+/// If what a part needs to be seen is so. The right side can be the name of a remembered value too.
+fn holds(text: &str, values: &dyn Values) -> bool {
+    let (name, other) = compared(text);
+    let value = values.value(name);
+    let Some((sign, other)) = other else {
+        return name.is_empty() || value.is_some_and(|value| counts(&value));
+    };
+    let value = value.unwrap_or_else(|| "0".into());
+    let other = values.value(other).unwrap_or_else(|| other.into());
+    let order = match (value.trim().parse::<f64>(), other.trim().parse::<f64>()) {
+        (Ok(a), Ok(b)) => a.partial_cmp(&b),
+        _ => Some(value.trim().cmp(other.trim())),
+    };
+    match sign {
+        "=" => order.is_some_and(|order| order.is_eq()),
+        "!=" => order.is_none_or(|order| order.is_ne()),
+        "<" => order.is_some_and(|order| order.is_lt()),
+        "<=" => order.is_some_and(|order| order.is_le()),
+        ">" => order.is_some_and(|order| order.is_gt()),
+        _ => order.is_some_and(|order| order.is_ge()),
+    }
+}
+
+pub fn is_there(part: &Part, values: &dyn Values) -> bool {
+    !part.hidden && holds(&part.only_if, values)
+}
+
+/// Where a point over an object is, by its name and how far above it: from 0 to 1 over the picture. Nothing while
+/// it can't be seen.
+pub type Spots<'a> = &'a dyn Fn(&str, f32) -> Option<Vec2>;
 
 /// Where the parts of a screen are.
 pub struct Plan<'a> {
     pub values: &'a dyn Values,
     /// How large a text is if it can be this wide.
     pub measure: &'a dyn Fn(&Words, &str, f32) -> Vec2,
+    /// For parts that follow an object. Without it, as in the editor, they are where their place says.
+    pub spots: Option<Spots<'a>>,
 }
 
 impl Plan<'_> {
@@ -961,7 +1232,7 @@ impl Plan<'_> {
     pub fn lay_out<'s>(&self, screen: &'s ScreenAsset, room: Vec2) -> Vec<(&'s Part, Rect)> {
         let mut all = Vec::new();
         let inside = Rect::from_min_size(pos2(0.0, 0.0), room);
-        self.put_free(&screen.parts, inside, &mut all);
+        self.put_free(&screen.parts, inside, room, &mut all);
         all
     }
 
@@ -970,7 +1241,13 @@ impl Plan<'_> {
         parts.filter(|part| is_there(part, self.values)).collect()
     }
 
-    fn put_free<'s>(&self, parts: &'s [Part], inside: Rect, all: &mut Vec<(&'s Part, Rect)>) {
+    fn put_free<'s>(
+        &self,
+        parts: &'s [Part],
+        inside: Rect,
+        picture: Vec2,
+        all: &mut Vec<(&'s Part, Rect)>,
+    ) {
         for part in self.seen(parts) {
             let Place {
                 anchor,
@@ -985,8 +1262,20 @@ impl Plan<'_> {
                 Extent::Room => offset[axis],
                 _ => anchor[axis].begin(inside.size()[axis], long, offset[axis]),
             };
-            let start = inside.min + vec2(side(0, wide), side(1, high));
-            self.put(part, Rect::from_min_size(start, vec2(wide, high)), all);
+            let mut start = inside.min + vec2(side(0, wide), side(1, high));
+            if let Some(spots) = self.spots.filter(|_| !part.follows.trim().is_empty()) {
+                let Some(spot) = spots(&filled(&part.follows, self.values), part.above) else {
+                    continue;
+                };
+                let size = vec2(wide, high);
+                start = (spot * picture - size / 2.0 + Vec2::from(offset)).to_pos2();
+            }
+            self.put(
+                part,
+                Rect::from_min_size(start, vec2(wide, high)),
+                picture,
+                all,
+            );
         }
     }
 
@@ -999,7 +1288,7 @@ impl Plan<'_> {
         vec2(side(0), side(1))
     }
 
-    fn put<'s>(&self, part: &'s Part, rect: Rect, all: &mut Vec<(&'s Part, Rect)>) {
+    fn put<'s>(&self, part: &'s Part, rect: Rect, picture: Vec2, all: &mut Vec<(&'s Part, Rect)>) {
         all.push((part, rect));
         let Kind::Panel {
             order,
@@ -1013,7 +1302,7 @@ impl Plan<'_> {
         let inside = rect.shrink2(Vec2::from(padding).min(rect.size() / 2.0));
         let parts = self.seen(&part.parts);
         match order {
-            Order::Free => self.put_free(&part.parts, inside, all),
+            Order::Free => self.put_free(&part.parts, inside, picture, all),
             Order::Column => {
                 let widths: Vec<f32> = parts
                     .iter()
@@ -1024,7 +1313,12 @@ impl Plan<'_> {
                 for ((part, wide), high) in parts.iter().zip(widths).zip(heights) {
                     let left = part.place.anchor[0].begin(inside.width(), wide, 0.0);
                     let start = pos2(inside.left() + left, top);
-                    self.put(part, Rect::from_min_size(start, vec2(wide, high)), all);
+                    self.put(
+                        part,
+                        Rect::from_min_size(start, vec2(wide, high)),
+                        picture,
+                        all,
+                    );
                     top += high + gap;
                 }
             }
@@ -1034,7 +1328,12 @@ impl Plan<'_> {
                     let high = self.height(part, wide, inside.height());
                     let top = part.place.anchor[1].begin(inside.height(), high, 0.0);
                     let start = pos2(left, inside.top() + top);
-                    self.put(part, Rect::from_min_size(start, vec2(wide, high)), all);
+                    self.put(
+                        part,
+                        Rect::from_min_size(start, vec2(wide, high)),
+                        picture,
+                        all,
+                    );
                     left += wide + gap;
                 }
             }
@@ -1101,7 +1400,9 @@ impl Plan<'_> {
                 };
                 wide + 2.0 * padding[0]
             }
-            Kind::Picture { .. } | Kind::Bar { .. } => part.place.size[0],
+            Kind::Picture { .. } | Kind::Bar { .. } | Kind::Slider(_) | Kind::Switch(_) => {
+                part.place.size[0]
+            }
         }
     }
 
@@ -1145,7 +1446,9 @@ impl Plan<'_> {
                 };
                 high + 2.0 * padding[1]
             }
-            Kind::Picture { .. } | Kind::Bar { .. } => part.place.size[1],
+            Kind::Picture { .. } | Kind::Bar { .. } | Kind::Slider(_) | Kind::Switch(_) => {
+                part.place.size[1]
+            }
         }
     }
 
@@ -1209,6 +1512,21 @@ impl Document {
         screens.map(|screen| screen.name.as_str())
     }
 
+    /// The names of the screens with this sound.
+    pub fn screens_with_sound(&self, sound: u32) -> impl Iterator<Item = &str> {
+        let screens = self.screens.iter();
+        let screens = screens.filter(move |screen| screen.sounds().any(|id| id == sound));
+        screens.map(|screen| screen.name.as_str())
+    }
+
+    /// The file that a picture of a screen shows: the image that a value names, or its own.
+    pub fn picture_file(&self, image: Option<u32>, name: &str) -> Option<std::path::PathBuf> {
+        let mut images = self.images.iter();
+        let named = images.find(|known| !name.is_empty() && known.name == name);
+        let image = named.or_else(|| self.image(image?));
+        image.map(|image| image.file.clone())
+    }
+
     pub fn check_screens(&self) -> Result<(), String> {
         let mut ids = HashSet::from([0]);
         for screen in &self.screens {
@@ -1243,6 +1561,7 @@ mod tests {
         let plan = Plan {
             values: &values,
             measure: &measure,
+            spots: None,
         };
         let all = plan.lay_out(screen, room).into_iter();
         all.map(|(part, rect)| (part.name.clone(), rect)).collect()
@@ -1272,6 +1591,99 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn parts_are_there_when_what_they_ask_for_is_so() {
+        let values = |name: &str| match name {
+            "health" => Some("30".to_string()),
+            "most" => Some("100".into()),
+            "weapon" => Some("bow".into()),
+            "off" => Some("false".into()),
+            _ => None,
+        };
+        for yes in [
+            "",
+            "health",
+            "health = 30.0",
+            "health<31",
+            "health <= 30",
+            "health < most",
+            "health >= 30",
+            "weapon = bow",
+            "weapon == bow",
+            "weapon != sword",
+            "key = 0",
+            "key != 1",
+        ] {
+            assert!(holds(yes, &values), "{yes}");
+        }
+        for no in [
+            "key",
+            "off",
+            "health > 30",
+            "health != 30",
+            "weapon = sword",
+            "key = 1",
+        ] {
+            assert!(!holds(no, &values), "{no}");
+        }
+    }
+
+    #[test]
+    fn sliders_go_in_steps() {
+        let slider = Slider {
+            from: 0.5,
+            to: 2.0,
+            step: 0.1,
+            start: 1.0,
+            ..Slider::default()
+        };
+        let none = |_: &str| None;
+        assert_eq!(slider.at(0.34), "1");
+        assert_eq!(
+            (slider.at(-1.0), slider.at(7.0)),
+            ("0.5".into(), "2".into())
+        );
+        assert_eq!(slider.stepped(1.0, &none), "1.1");
+        let most = |_: &str| Some("2".to_string());
+        assert_eq!(slider.stepped(1.0, &most), "2");
+        assert_eq!(slider.fullness(&most), 1.0);
+        // The left end can be the larger one.
+        let turned = Slider {
+            from: 10.0,
+            to: 0.0,
+            step: 1.0,
+            ..Slider::default()
+        };
+        assert_eq!(turned.at(0.2), "8");
+        assert_eq!(turned.stepped(1.0, &most), "1");
+    }
+
+    #[test]
+    fn a_part_follows_an_object() {
+        let mut screen = ScreenAsset::ready_made(3, "", 0);
+        let mut marker = Part::new(2);
+        marker.follows = "{target}".into();
+        marker.place.offset = [0.0, -50.0];
+        screen.put(marker, None, 0);
+        let values = |name: &str| (name == "target").then(|| "Chest".to_string());
+        let spots = |name: &str, _: f32| (name == "Chest").then_some(vec2(0.25, 0.5));
+        let gone = |_: &str, _: f32| None;
+        let room = vec2(1920.0, 1080.0);
+        let mut plan = Plan {
+            values: &values,
+            measure: &measure,
+            spots: Some(&spots),
+        };
+        assert_eq!(
+            plan.lay_out(&screen, room)[0].1.center(),
+            pos2(480.0, 490.0)
+        );
+        plan.spots = Some(&gone);
+        assert!(plan.lay_out(&screen, room).is_empty());
+        plan.spots = None;
+        assert_eq!(plan.lay_out(&screen, room).len(), 1);
     }
 
     #[test]

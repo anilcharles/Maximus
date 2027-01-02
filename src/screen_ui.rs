@@ -19,13 +19,15 @@ use crate::{
     screen_play::{Buttons, Pictures, paint_screen},
     screens::{
         Act, ButtonLook, Extent, Fit, Kind, Look as Surface, Opens, Order, Paint, Part, Place,
-        Plan, READY_MADE, ScreenAsset, Side, Words, names_in,
+        Plan, READY_MADE, ScreenAsset, Side, Slider, Switch, Words, compared, names_in,
     },
     widgets::*,
 };
 
 /// The room for the names of values in the details.
 const NAMES: f32 = 84.0;
+/// The largest number of a slider.
+const LARGEST: f32 = 1e6;
 /// What parts are written as when they are copied.
 const COPIED: &str = "maximus_screen_part";
 
@@ -135,6 +137,8 @@ pub fn part_icon(kind: &Kind) -> icons::Icon {
         Kind::Picture { .. } => icons::IMAGE,
         Kind::Bar { .. } => icons::BAR,
         Kind::Button(_) => icons::BUTTON,
+        Kind::Slider(_) => icons::SLIDER,
+        Kind::Switch(_) => icons::SWITCH,
     }
 }
 
@@ -150,10 +154,18 @@ pub fn values_of(screen: &ScreenAsset) -> Vec<String> {
         }
     };
     for part in screen.all_parts() {
-        add(&part.only_if);
-        if let Kind::Bar { value, full, .. } = &part.kind {
-            add(value);
-            add(full);
+        add(compared(&part.only_if).0);
+        names_in(&part.follows).for_each(&mut add);
+        match &part.kind {
+            Kind::Bar { value, full, .. } => {
+                add(value);
+                add(full);
+            }
+            Kind::Picture { value, .. } => add(value.trim()),
+            _ => {}
+        }
+        if let Some((name, _)) = part.sets() {
+            add(name);
         }
         if let Some(words) = part.kind.words() {
             names_in(&words.text).for_each(&mut add);
@@ -164,8 +176,20 @@ pub fn values_of(screen: &ScreenAsset) -> Vec<String> {
 
 /// What a remembered value is in the editor until somebody says otherwise.
 pub fn sample(screen: &ScreenAsset, name: &str) -> String {
+    let parts = screen.all_parts();
+    let set = parts.iter().filter_map(|part| part.sets());
+    if let Some((_, start)) = set.into_iter().find(|(known, _)| *known == name) {
+        return start;
+    }
+    // What is only there with a certain value is seen here.
+    let mut asked = parts.iter().map(|part| compared(&part.only_if));
+    if let Some((_, Some((_, other)))) =
+        asked.find(|(known, other)| *known == name && matches!(other, Some(("=", _))))
+    {
+        return other.into();
+    }
     let is_full = |part: &&Part| matches!(&part.kind, Kind::Bar { full, .. } if full == name);
-    match screen.all_parts().iter().any(is_full) {
+    match parts.iter().any(is_full) {
         true => "100".into(),
         false => "70".into(),
     }
@@ -594,6 +618,10 @@ impl Editor {
                     false => format!("Opens with {}", names.join(", ")),
                 }
             }
+            Opens::WithKeys(keys) if keys.is_empty() => {
+                "Choose the key that opens it in the details".into()
+            }
+            Opens::WithKeys(keys) => format!("{} opens and closes it", keys.join(" or ")),
             Opens::ByCode => format!(
                 "Opens when a script says screen::open({:?}), or by a button",
                 screen.name
@@ -845,12 +873,19 @@ impl Editor {
                 }
                 Kind::Picture {
                     image,
+                    value,
                     fit,
                     color,
                     corners,
                 } => {
                     section(ui, "Picture", |ui| {
                         self.image_row(ui, image);
+                        name_row(
+                            ui,
+                            "Or named by",
+                            value,
+                            "A remembered value. While it is the name of an image in the assets, that one is seen",
+                        );
                         wide_property(ui, "Fits", NAMES, false, |ui| {
                             let fits = [Fit::Inside, Fit::Fill, Fit::Stretch];
                             let chosen = fits.iter().position(|known| known == fit);
@@ -882,6 +917,47 @@ impl Editor {
                     });
                     section(ui, "Behind It", |ui| look_rows(ui, look));
                 }
+                Kind::Slider(slider) => {
+                    let Slider {
+                        value,
+                        from,
+                        to,
+                        step,
+                        start,
+                        color,
+                        normal,
+                        chosen,
+                    } = &mut **slider;
+                    section(ui, "Slider", |ui| {
+                        name_row(ui, "Sets", value, SETS);
+                        for (name, value) in
+                            [("From", from), ("To", to), ("Step", step), ("At first", start)]
+                        {
+                            plain_number(ui, name, value);
+                        }
+                        // Without a step it would stay where it is.
+                        if *step <= 0.0 {
+                            *step = 1.0;
+                        }
+                        paint_row(ui, "Color", color);
+                    });
+                    self.control_looks(ui, normal, chosen);
+                }
+                Kind::Switch(switch) => {
+                    let Switch {
+                        value,
+                        start,
+                        color,
+                        normal,
+                        chosen,
+                    } = &mut **switch;
+                    section(ui, "Switch", |ui| {
+                        name_row(ui, "Sets", value, SETS);
+                        wide_flag(ui, "On at first", NAMES, start, false);
+                        paint_row(ui, "Color", color);
+                    });
+                    self.control_looks(ui, normal, chosen);
+                }
                 Kind::Button(button) => {
                     section(ui, "Text", |ui| self.words_rows(ui, &mut button.words));
                     section(ui, "When Pressed", |ui| {
@@ -903,12 +979,31 @@ impl Editor {
             section(ui, "Place", |ui| {
                 place_rows(ui, &mut part.place, around.as_ref(), self.drawn_size_of(id));
             });
+            let is_free = around.as_ref().is_none_or(|panel| {
+                matches!(&panel.kind, Kind::Panel { order: Order::Free, .. })
+            });
+            if is_free {
+                section(ui, "Follows an Object", |ui| {
+                    name_row(
+                        ui,
+                        "Object",
+                        &mut part.follows,
+                        "The name of an object in the scene. {target} is the one that a remembered value names",
+                    );
+                    if !part.follows.is_empty() {
+                        plain_number(ui, "Meters above", &mut part.above);
+                        ui.label(soft(
+                            "In the game, its middle is over the object, moved by Away by. Here it is where its place says.",
+                        ));
+                    }
+                });
+            }
             section(ui, "Only Seen If", |ui| {
                 name_row(
                     ui,
                     "Value",
                     &mut part.only_if,
-                    "It is only there while this remembered value is neither empty, 0 nor false",
+                    "The name of a remembered value that is neither empty, 0 nor false. Or compare it: weapon = bow, health < 30, points >= cost",
                 );
             });
             self.sample_section(ui, screen);
@@ -944,14 +1039,16 @@ impl Editor {
             let chosen = match &screen.opens {
                 Opens::WithScenes(_) => 0,
                 Opens::WithEsc => 1,
-                Opens::ByCode => 2,
+                Opens::WithKeys(_) => 2,
+                Opens::ByCode => 3,
             };
-            let names = ["With a scene", "With Esc", "By code"];
+            let names = ["Scene", "Esc", "Key", "Code"];
             if let Some(new) = tight_choices(ui, &names, Some(chosen)).filter(|new| *new != chosen)
             {
                 screen.opens = match new {
                     0 => Opens::WithScenes(vec![here]),
                     1 => Opens::WithEsc,
+                    2 => Opens::WithKeys(vec!["I".into()]),
                     _ => Opens::ByCode,
                 };
                 // Everybody expects a pause menu to do that.
@@ -978,6 +1075,31 @@ impl Editor {
                     });
                 }
             }
+            if let Opens::WithKeys(keys) = &mut screen.opens {
+                wide_property(ui, "Keys", NAMES, false, |ui| {
+                    let text = match keys.is_empty() {
+                        true => "Choose…".into(),
+                        false => keys.join(", "),
+                    };
+                    Popup::menu(&wide_drop(ui, &text)).show(|ui| {
+                        tall_menu(ui, |ui| {
+                            menu_title(ui, "Open it, and close it again");
+                            for (name, _) in crate::game::KEYS {
+                                let is_on = keys.iter().any(|key| key == name);
+                                if menu_item(ui, name, "", is_on, true) {
+                                    match is_on {
+                                        true => keys.retain(|key| key != name),
+                                        false => keys.push(name.into()),
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.label(soft(
+                    "The same key closes it. Those that start with Pad are on a controller.",
+                ));
+            }
             if screen.opens == Opens::ByCode {
                 let text = format!("In a script: screen::open({:?})", screen.name);
                 ui.label(soft(text));
@@ -995,6 +1117,55 @@ impl Editor {
                 0.0..=1.0,
                 false,
             );
+        });
+        section(ui, "Feel", |ui| {
+            wide_number(
+                ui,
+                "Fade, s",
+                NAMES,
+                &mut screen.fades,
+                0.0,
+                0.0..=1.0,
+                false,
+            );
+            if screen.has_buttons() {
+                self.sound_row(ui, "Choosing", &mut screen.choose_sound);
+                self.sound_row(ui, "Pressing", &mut screen.press_sound);
+            }
+        });
+    }
+
+    /// A sound of the assets, or none.
+    fn sound_row(&mut self, ui: &mut Ui, name: &str, sound: &mut Option<u32>) {
+        wide_property(ui, name, NAMES, false, |ui| {
+            let known = sound.and_then(|id| self.document.sound(id));
+            let text = known.map_or("No sound", |sound| &sound.name).to_string();
+            Popup::menu(&wide_drop(ui, &text)).show(|ui| {
+                tall_menu(ui, |ui| {
+                    if menu_item(ui, "No sound", "", sound.is_none(), true) {
+                        *sound = None;
+                    }
+                    for known in &self.document.sounds {
+                        if menu_item(ui, &known.name, "", *sound == Some(known.id), true) {
+                            *sound = Some(known.id);
+                        }
+                    }
+                    menu_line(ui);
+                    let import = Command::Sound(crate::sound_editor::SoundAct::Import(Vec::new()));
+                    self.item(ui, "Import Sound…", "", true, import);
+                });
+            });
+        });
+    }
+
+    fn control_looks(&mut self, ui: &mut Ui, normal: &mut Surface, chosen: &mut Surface) {
+        section(ui, "Behind It", |ui| {
+            let now = self.screens.look.min(1);
+            if let Some(new) = choices(ui, &["Normal", "Chosen"], Some(now)) {
+                self.screens.look = new;
+            }
+            ui.add_space(3.0);
+            look_rows(ui, if now == 0 { normal } else { chosen });
         });
     }
 
@@ -1057,6 +1228,7 @@ impl Editor {
         length(ui, "Size", &mut words.size, 4.0, 300.0);
         wide_flag(ui, "Bold", NAMES, &mut words.bold, false);
         side_row(ui, "Align", &mut words.align, ["Left", "Center", "Right"]);
+        paint_row(ui, "Shadow", &mut words.shadow);
     }
 
     fn image_row(&mut self, ui: &mut Ui, image: &mut Option<u32>) {
@@ -1212,7 +1384,7 @@ impl Editor {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(74, 76, 78));
         let mut pictures = std::mem::take(&mut self.screens.pictures);
-        let images = |id: u32| self.document.image(id).map(|image| image.file.clone());
+        let images = |image: Option<u32>, name: &str| self.document.picture_file(image, name);
         let values = |name: &str| Some(sample(screen, name));
         let buttons = Buttons::default();
         paint_screen(
@@ -1397,6 +1569,21 @@ fn length(ui: &mut Ui, name: &str, value: &mut f32, least: f32, most: f32) {
     });
 }
 
+/// What the field for the value of a slider or a switch says.
+const SETS: &str = "The remembered value that players change with it. Scripts read it with recall";
+
+/// A number without limits, so without a bar.
+fn plain_number(ui: &mut Ui, name: &str, value: &mut f32) {
+    wide_property(ui, name, NAMES, false, |ui| {
+        let width = ui.available_width();
+        let field = egui::DragValue::new(value)
+            .speed(0.1)
+            .range(-LARGEST..=LARGEST)
+            .custom_formatter(|number, _| short_number(number));
+        number_field(ui, None, width, field);
+    });
+}
+
 fn name_row(ui: &mut Ui, name: &str, value: &mut String, hint: &str) {
     wide_property(ui, name, NAMES, false, |ui| {
         let id = ui.scope_id().with(("field", name));
@@ -1429,12 +1616,15 @@ fn paint_row(ui: &mut Ui, name: &str, paint: &mut Paint) {
 }
 
 fn look_rows(ui: &mut Ui, look: &mut Surface) {
-    paint_row(ui, "Color", &mut look.color);
-    length(ui, "Corners", &mut look.corners, 0.0, 100.0);
-    length(ui, "Outline", &mut look.outline, 0.0, 20.0);
-    if look.outline > 0.0 {
-        paint_row(ui, "Line color", &mut look.outline_color);
-    }
+    // What is in front of it can have a color too.
+    ui.push_id("look", |ui| {
+        paint_row(ui, "Color", &mut look.color);
+        length(ui, "Corners", &mut look.corners, 0.0, 100.0);
+        length(ui, "Outline", &mut look.outline, 0.0, 20.0);
+        if look.outline > 0.0 {
+            paint_row(ui, "Line color", &mut look.outline_color);
+        }
+    });
 }
 
 fn side_row(ui: &mut Ui, name: &str, side: &mut Side, names: [&str; 3]) {
@@ -1691,7 +1881,7 @@ mod tests {
         let id = menu
             .all_parts()
             .iter()
-            .find(|part| part.is_button())
+            .find(|part| part.is_control())
             .unwrap()
             .id;
         if let Kind::Button(button) = &mut menu.part_mut(id).unwrap().kind {

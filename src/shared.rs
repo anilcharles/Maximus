@@ -79,6 +79,9 @@ impl Document {
         }
         let screens = self.screens.iter();
         (shared.images).extend(screens.flat_map(|screen| screen.images()));
+        if self.screens.iter().any(|screen| screen.names_images()) {
+            (shared.images).extend(self.images.iter().map(|image| image.id));
+        }
         shared.images.remove(&0);
         shared
     }

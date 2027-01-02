@@ -1536,7 +1536,8 @@ pub trait Game {
     #[allow(unused_variables)]
     fn died(&mut self, who: Object) {}
 
-    /// When a button of a screen is pressed, also while the game waits. Both are names.
+    /// When a button of a screen is pressed, or a slider or a switch is changed, also while the game waits.
+    /// Both are names. What a slider or a switch is set to is a remembered value: `recall`.
     #[allow(unused_variables)]
     fn pressed(&mut self, screen: &str, button: &str) {}
 }
@@ -1663,7 +1664,8 @@ pub fn forget(name: &str) {
 
 // ---------------------------------------------------------------- Screens
 
-/// Menus and health bars, by their names in the assets. They show what `remember` keeps.
+/// Menus and health bars, by their names in the assets. They show what `remember` keeps, and sliders and
+/// switches in them change it.
 pub mod screen {
     use super::host;
 
