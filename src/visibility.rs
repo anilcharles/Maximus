@@ -263,6 +263,30 @@ impl Lists {
     }
 }
 
+/// What a shader needs as `copies` to draw a single object with one version of its parts, and what to
+/// draw: the indices, the first vertex and the instances. `visible` has to be a 0 for every view.
+pub fn draw_parts(
+    repeated: &Repeated,
+    lod: usize,
+) -> (Vec<Vec4>, Vec<(Range<u32>, i32, Range<u32>)>) {
+    let (mut entries, mut places, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+    for (number, part) in repeated.parts.iter().enumerate() {
+        let (start, count) = (repeated.parts.len() + places.len(), part.places.len() as u32);
+        entries.push(Vec4::from_array(
+            [0, start as u32, count, 1].map(f32::from_bits),
+        ));
+        places.extend(part.places.iter().flatten());
+        let first = IS_COPY | (number as u32) << COPY_ENTRY_SHIFT;
+        draws.push((
+            part.lods[lod].clone(),
+            part.first_vertex as i32,
+            first..first + count,
+        ));
+    }
+    entries.extend(places);
+    (entries, draws)
+}
+
 /// Gives every part of every batch a draw after the others, and says where its copies are: the entries
 /// and the places that are in `copies` one after the other.
 fn find_parts(

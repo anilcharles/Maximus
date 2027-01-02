@@ -134,9 +134,9 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
         "hierarchicalinstancing" => (
             "Less memory",
             DIM,
-            text(
-                "detailed trees take much less graphics memory. How fast a frame is with it was not measured yet.",
-            ),
+            "Detailed trees take much less graphics memory. How long a frame takes with it was not \
+             measured yet."
+                .into(),
         ),
         "upscaling" => (
             "Saves time",

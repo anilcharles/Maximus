@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -306,7 +306,7 @@ gains 5% in the forest. Occlusion culling, impostors and streaming change it by 
 Measured on 1 January 2027 on the M1 Max at 2560×1440, in quick runs, so differences of about 0.1 ms mean little. Each number
 is how many more milliseconds the graphics card needs for a frame with the setting than without it,
 in High without demand-driven probes. Below zero, it is faster with it. The last scene is
-[every-setting.json](every-setting.json), which has something to do for every setting.
+[every-setting.json](every-setting.json), which has something to do for every setting but hierarchical instancing.
 
 | Setting | outdoor | night | stress | indoor | every-setting |
 |---|---|---|---|---|---|
@@ -507,7 +507,8 @@ from [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engin
 - Each twig gets simpler versions of its own, made like those of a whole plant. Close trees are drawn as copies of them, by
   the graphics card without more work for the processor. This counts for the picture, the usual sun shadows and lamp shadows.
 - From a version with at most a sixteenth of the triangles on, a tree is one mesh as before, because
-  thousands of tiny copies would only be slower. Light rays and virtual shadow maps use that version close up too.
+  thousands of tiny copies would only be slower. Light rays and virtual shadow maps use that version close up too. What is see-through
+  always stays one mesh.
 
 What it does to the needles of the trees from Poly Haven that `docs/forest.py` uses:
 

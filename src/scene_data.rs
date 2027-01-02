@@ -1,6 +1,6 @@
 //! A scene's data on the graphics card.
 
-use std::{cell::RefCell, collections::HashMap, ops::Range, sync::Arc};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -87,7 +87,8 @@ struct LightData {
 
 /// Where a mesh is in the shared buffers.
 pub struct MeshRange {
-    /// The full mesh first, then its simpler versions, with how far each is from the full one.
+    /// The full mesh first, then its simpler versions, with how far each is from the full one. See
+    /// `Repeated` for those that are drawn from parts.
     pub lods: Vec<(Range<u32>, f32)>,
     pub vertices: Range<u32>,
     pub cutout: bool,
@@ -176,11 +177,24 @@ pub enum Edit {
     ReplacedMeshes,
 }
 
+/// The meshes of what is see-through. Glass is always drawn as a whole mesh.
+fn see_through(scene: &Scene) -> impl Iterator<Item = usize> {
+    (scene.objects.iter())
+        .filter(|object| scene.materials[object.material].see_through)
+        .map(|object| object.mesh)
+}
+
 /// The repeated parts of meshes, so that an edit doesn't look for them again.
 #[derive(Default)]
 struct Repeats(Vec<(Arc<Mesh>, Option<Arc<instancing::Repeats>>)>);
 
 impl Repeats {
+    /// They stay while path tracing has whole meshes, as it ends with the same scene.
+    fn forget_others(&mut self, scene: &Scene) {
+        let shown: HashSet<_> = scene.meshes.iter().map(Arc::as_ptr).collect();
+        (self.0).retain(|(mesh, _)| shown.contains(&Arc::as_ptr(mesh)));
+    }
+
     /// Those of each mesh of the scene. Forgets meshes that aren't in it.
     fn find(&mut self, scene: &Scene) -> Vec<Option<Arc<instancing::Repeats>>> {
         let old: HashMap<_, _> = (self.0.drain(..))
@@ -196,6 +210,10 @@ impl Repeats {
             })
             .collect();
         self.0 = (scene.meshes.iter().cloned()).zip(all.clone()).collect();
+        let mut all = all;
+        for mesh in see_through(scene) {
+            all[mesh] = None;
+        }
         all
     }
 }
@@ -660,13 +678,14 @@ impl SceneData {
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        let same_meshes = self.has_meshes_of(scene) && self.keeping[0] == self.keeping[1];
+        let same_meshes = self.has_meshes_of(scene) && self.keeping[0] == self.keeping[1]
+            && see_through(scene).all(|mesh| self.meshes[mesh].repeated.is_none());
         if !same_meshes {
             self.keeping[1] = self.keeping[0];
             let repeats = match self.keeping[0] {
                 Keeping::Once => self.repeats.find(scene),
                 _ => {
-                    self.repeats = Repeats::default();
+                    self.repeats.forget_others(scene);
                     Vec::new()
                 }
             };

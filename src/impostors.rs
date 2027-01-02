@@ -202,10 +202,8 @@ struct Studio {
     depth: TextureView,
     /// The camera of each picture.
     cameras: Vec<wgpu::Buffer>,
-    /// Which object to draw: always the first.
+    /// Which object to draw, for every view: always the first.
     first: wgpu::Buffer,
-    /// Nothing is a copy of a part here.
-    copies: wgpu::Buffer,
     rows: Vec<wgpu::Buffer>,
 }
 
@@ -304,8 +302,7 @@ impl Studio {
             cameras: (0..SIDES * SIDES)
                 .map(|number| uniform("impostor camera", bytemuck::bytes_of(&camera(number))))
                 .collect(),
-            first: gfx::buffer(device, "first object", &[0u32], BufferUsages::STORAGE),
-            copies: gfx::buffer(device, "no copies", &[0u32; 4], BufferUsages::STORAGE),
+            first: gfx::buffer(device, "first object", &[0u32; visibility::VIEWS], BufferUsages::STORAGE),
             rows: (0..SIDES)
                 .map(|row| uniform("impostor row", bytemuck::bytes_of(&[row, 0, 0, 0])))
                 .collect(),
@@ -543,8 +540,18 @@ impl Impostors {
         let pipeline = &studio.pipelines[kind];
         // As exact as the pictures can show.
         let allowed = mesh.radius / (2 * TILE) as f32;
-        let lod = (mesh.lods.iter().rev()).find(|(_, error)| *error <= allowed);
-        let (indices, _) = lod.unwrap_or(&mesh.lods[0]);
+        let lod = (mesh.lods.iter()).rposition(|(_, error)| *error <= allowed);
+        let lod = lod.unwrap_or(0);
+        let repeated = mesh.repeated.as_ref().filter(|parts| lod < parts.lods);
+        let (copies, draws) = match repeated {
+            Some(repeated) => visibility::draw_parts(repeated, lod),
+            None => {
+                let first_vertex = mesh.vertices.start as i32;
+                let whole = (mesh.lods[lod].0.clone(), first_vertex, 0..1);
+                (vec![Vec4::ZERO], vec![whole])
+            }
+        };
+        let copies = gfx::buffer(device, "impostor copies", &copies, BufferUsages::STORAGE);
 
         let mut encoder = device.create_command_encoder(&Default::default());
         let attachments: Vec<_> = (studio.targets.iter())
@@ -587,7 +594,7 @@ impl Impostors {
                     (1, object.as_entire_binding()),
                     (2, material.as_entire_binding()),
                     (3, studio.first.as_entire_binding()),
-                    (13, studio.copies.as_entire_binding()),
+                    (13, copies.as_entire_binding()),
                     (4, data.uvs.as_entire_binding()),
                     (5, view(&data.colors)),
                     (6, view(&data.values)),
@@ -598,7 +605,9 @@ impl Impostors {
             );
             pass.set_bind_group(0, &bindings, &[]);
             pass.set_viewport(column as f32 * size, 0.0, size, size, 0.0, 1.0);
-            pass.draw_indexed(indices.clone(), mesh.vertices.start as i32, 0..1);
+            for (indices, first_vertex, instances) in &draws {
+                pass.draw_indexed(indices.clone(), *first_vertex, instances.clone());
+            }
         }
         drop(pass);
 

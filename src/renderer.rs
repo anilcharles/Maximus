@@ -6173,7 +6173,11 @@ mod tests {
         let ground = scene.objects.swap_remove(plane.unwrap());
         scene.objects = vec![ground];
         let leaves = scene.material(crate::scene::Material::plain([0.1, 0.5, 0.1], 0.6));
-        let crowns = [repeating_crown(3, 120), repeating_crown(4, 200)];
+        let glass = scene.material(crate::scene::Material {
+            see_through: true,
+            ..crate::scene::Material::plain([0.9; 3], 0.1)
+        });
+        let crowns = [(3, 120), (4, 200), (3, 130)].map(|(twigs, copies)| repeating_crown(twigs, copies));
         let crowns = crowns.map(|crown| scene.mesh(crown.with_lods()));
         for number in 0..24 {
             let place = Vec3::new(
@@ -6185,6 +6189,9 @@ mod tests {
             let place = Mat4::from_rotation_translation(turn, place);
             scene.add(crowns[number % 2], leaves, place).sway = 0.3;
         }
+        // What is see-through stays one mesh.
+        scene.add(crowns[2], glass, Mat4::from_xyz(-4.5, 0.5, 0.0));
+        let far = scene.clone();
         let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
         let mut look = |settings: &str| {
             renderer.previous = None;
@@ -6228,6 +6235,27 @@ mod tests {
             assert_eq!(whole_counts[0], counts[0]);
             assert!(difference < 1.0, "{more}: {difference}");
         }
+        let repeated = |mesh: &scene_data::MeshRange| mesh.repeated.is_some();
+        assert_eq!(renderer.data().meshes.iter().filter(|mesh| repeated(mesh)).count(), 2);
+
+        // Flat pictures are taken once, so each needs a renderer that has none.
+        let [whole, copies] = ["", "+hierarchicalinstancing"].map(|more| {
+            let mut renderer = Renderer::new(&gpu, far.clone(), picture::FORMAT, size);
+            let settings = format!("none+sun+sky+lod+culling+impostors+scale100{more}");
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 30.0, 130.0), Vec3::ZERO),
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.keep(Keeping::of(&frame.settings));
+            renderer.draw(&canvas.view, &frame, None);
+            let count = renderer.shared.impostors.as_ref().map(|flat| flat.count(&gpu));
+            assert_eq!(count, Some(24));
+            canvas.read(&gpu).unwrap()
+        });
+        let difference = whole.difference(&copies);
+        println!("path tracer flat: {difference}");
+        assert!(difference < 0.2, "{difference}");
     }
 
     fn gpu_traces(gpu: &Gpu) -> bool {
