@@ -141,9 +141,10 @@ impl Mesh {
         self.grid(first, 1, sides);
     }
 
-    /// Puts its vertices where the bones that it follows are.
-    pub fn follow(&mut self, joints: &[Mat4]) {
-        bend(&mut self.vertices, &self.skin, joints);
+    /// Puts its vertices where the bones that it follows are. `skin` is its own, or how its shapes change
+    /// that.
+    pub fn follow(&mut self, skin: &[SkinVertex], joints: &[Mat4]) {
+        bend(&mut self.vertices, skin, joints);
         let first = self.skin.first().map(|skin| skin.joints[0] as usize);
         if first.is_some_and(|joint| joints[joint].determinant() < 0.0) {
             // A mirrored mesh would be inside out.

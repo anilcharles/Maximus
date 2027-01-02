@@ -21,7 +21,7 @@ use crate::{
     cues::{CueKind, Value as CueValue, word},
     document::{Body, CONE_ANGLES, Document, Library, Object, Shape, angles_of, turn_of},
     editor::Level,
-    faces::{SharedVoice, Voice},
+    faces::{Said as SaidAloud, SharedVoice, Voice},
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
     music_player::{Place, is_in},
@@ -340,6 +340,8 @@ struct Host {
     complained: HashSet<String>,
     /// What mouths do for the sounds that somebody said, by their ids.
     voices: HashMap<u32, SharedVoice>,
+    /// Whose mouth follows a sound, by the number that the script knows that by.
+    talking: HashMap<u32, usize>,
     /// What scripts said about sounds, until the editor takes it.
     orders: Vec<SoundOrder>,
     /// The sounds that play, and how many scripts started.
@@ -425,6 +427,7 @@ impl Module {
             has_warned: false,
             complained: HashSet::new(),
             voices: HashMap::new(),
+            talking: HashMap::new(),
             orders: Vec::new(),
             sounding: HashSet::new(),
             played: HashMap::new(),
@@ -700,6 +703,8 @@ impl Game {
                 true => host.sounding.insert(sound),
                 false => {
                     host.played.remove(&sound);
+                    host.change_speech(sound, SaidAloud::Stops(0.0));
+                    host.talking.remove(&sound);
                     host.sounding.remove(&sound)
                 }
             };
@@ -1284,11 +1289,15 @@ impl Host {
                 shape: clip,
                 strength: value,
             },
-            _ => match self.voice(&clip) {
-                Some(voice) => Order::Speak(voice),
-                // The sound itself says that it is missing.
-                None => return false,
-            },
+            _ => {
+                let sound = parts.next().and_then(|sound| sound.parse().ok());
+                let (Some(order), Some(sound)) = (self.voice(&clip), sound) else {
+                    return false;
+                };
+                self.talking.retain(|_, other| *other != index);
+                self.talking.insert(sound, index);
+                order
+            }
         };
         let done = self.characters.order(index, self.time, fade, &order);
         self.changed |= done == Ok(true);
@@ -1299,18 +1308,35 @@ impl Host {
         done.is_ok()
     }
 
-    /// What a mouth does for a sound of the assets. Nothing if that has no file of its own.
-    fn voice(&mut self, name: &str) -> Option<SharedVoice> {
+    /// Lets a mouth follow a sound of the assets. Nothing if that has no file of its own.
+    fn voice(&mut self, name: &str) -> Option<Order> {
+        // If it is missing, playing it says so.
         let sound = self
             .document
             .sounds
             .iter()
             .find(|sound| sound.name == name)?;
         if sound.file.as_os_str().is_empty() {
+            self.complain(format!(
+                "{name} has no file of its own, so nobody moves their mouth to it. Only sounds from files do that."
+            ));
             return None;
         }
         let new = || Voice::start(sound.file.clone());
-        Some(self.voices.entry(sound.id).or_insert_with(new).clone())
+        let voice = self.voices.entry(sound.id).or_insert_with(new).clone();
+        Some(Order::Speak {
+            voice,
+            speed: sound.pitch,
+            repeats: sound.repeats,
+        })
+    }
+
+    /// The mouth that follows a sound does what that does.
+    fn change_speech(&mut self, sound: u32, said: SaidAloud) {
+        if let Some(&object) = self.talking.get(&sound) {
+            // Who is gone says nothing any more.
+            let _ = (self.characters).order(object, self.time, 0.0, &Order::Speech(said));
+        }
     }
 
     /// Warns about something that a script can ask for in every step.
@@ -1367,6 +1393,15 @@ impl Host {
         });
         if what == 0 && can_start {
             self.sounding.insert(sound);
+        }
+        // The speed of the script comes on top of that of the asset.
+        let usual = (self.asset_of(sound)).and_then(|id| self.document.sound(id));
+        let usual = usual.map_or(1.0, |asset| asset.pitch);
+        match what {
+            2 => self.change_speech(sound, SaidAloud::Faster(usual * value.clamp(0.01, 16.0))),
+            3 => self.change_speech(sound, SaidAloud::Repeats(value != 0.0)),
+            4.. => self.change_speech(sound, SaidAloud::Stops(seconds.max(0.0))),
+            _ => {}
         }
         self.order(order);
     }
@@ -2014,7 +2049,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             Ok(u32::from(host.animate(object, what, &text, fade, value)))
         },
     )?;
-    // The names of all animations, or of the one that plays. Returns how long that is, even if there
+    // The names of all animations, of the one that plays, or of the shapes of its face. Returns how long that is, even if there
     // is no room for it.
     linker.func_wrap(
         M,

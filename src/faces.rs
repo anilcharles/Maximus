@@ -18,6 +18,8 @@ pub struct Shape {
     pub name: String,
     /// Only those that move, in their order.
     pub moves: Vec<Move>,
+    /// How strong it is if nothing says otherwise.
+    pub usual: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +67,7 @@ impl Shape {
         Self {
             name: name.to_owned(),
             moves: moves.collect(),
+            usual: 0.0,
         }
     }
 }
@@ -139,6 +142,8 @@ pub fn farthest(mesh: &Mesh) -> impl Iterator<Item = SkinVertex> {
 pub struct Face {
     /// Each name is there once.
     pub shapes: Vec<String>,
+    /// How strong each is if nothing says otherwise, as the file has it.
+    pub usual: Vec<f32>,
     /// What closes the eyes.
     lids: Vec<usize>,
     open: Option<usize>,
@@ -155,9 +160,11 @@ fn plain(name: &str) -> String {
 impl Face {
     pub fn new(meshes: &[&Mesh]) -> Self {
         let mut shapes: Vec<String> = Vec::new();
+        let mut usual = Vec::new();
         for shape in meshes.iter().flat_map(|mesh| &mesh.shapes) {
             if !shapes.contains(&shape.name) {
                 shapes.push(shape.name.clone());
+                usual.push(shape.usual);
             }
         }
         let names: Vec<String> = shapes.iter().map(|name| plain(name)).collect();
@@ -209,6 +216,7 @@ impl Face {
             wide: wide.unwrap_or_default(),
             round: round.unwrap_or_default(),
             shapes,
+            usual,
         }
     }
 
@@ -390,7 +398,7 @@ pub const STRENGTHS: std::ops::RangeInclusive<f32> = -1.0..=2.0;
 
 /// A strength that goes to another one.
 #[derive(Clone, Copy, Debug)]
-struct Said {
+struct Strength {
     shape: usize,
     from: f32,
     to: f32,
@@ -398,7 +406,7 @@ struct Said {
     fade: f32,
 }
 
-impl Said {
+impl Strength {
     fn at(&self, time: f32) -> f32 {
         let part = if self.fade > 0.0 {
             ((time - self.since) / self.fade).clamp(0.0, 1.0)
@@ -411,13 +419,72 @@ impl Said {
     }
 }
 
+/// A voice that a mouth follows, as the sound of it plays.
+#[derive(Clone, Debug)]
+struct Speech {
+    voice: SharedVoice,
+    /// How far into the voice it was at the time `since`, in seconds.
+    start: f32,
+    since: f32,
+    speed: f32,
+    repeats: bool,
+    /// When it stops, and how long it gets quieter before that.
+    ends: Option<(f32, f32)>,
+}
+
+impl Speech {
+    fn place(&self, time: f32) -> f32 {
+        self.start + (time - self.since) * self.speed
+    }
+
+    fn at(&self, time: f32) -> Mouth {
+        let Some(voice) = self.voice.get() else {
+            return Mouth::default();
+        };
+        let mut place = self.place(time);
+        if self.repeats && place > 0.0 && voice.length() > 0.0 {
+            place %= voice.length();
+        }
+        let left = self.ends.map_or(1.0, |(from, fade)| {
+            1.0 - ((time - from) / fade.max(CLOSES_MOUTH)).clamp(0.0, 1.0)
+        });
+        let Mouth { open, wide, round } = voice.at(place);
+        Mouth {
+            open: open * left,
+            wide: wide * left,
+            round: round * left,
+        }
+    }
+
+    fn goes_on_after(&self, time: f32) -> bool {
+        if let Some((from, fade)) = self.ends {
+            return from + fade.max(CLOSES_MOUTH) > time;
+        }
+        // While it is read, nobody knows how long it is.
+        let length = self.voice.get().map(Voice::length);
+        self.repeats || length.is_none_or(|length| self.place(time) < length)
+    }
+}
+
+/// How long a mouth takes to close when its voice stops at once, in seconds.
+const CLOSES_MOUTH: f32 = 0.1;
+
+/// What scripts can do with a voice while it plays.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Said {
+    Faster(f32),
+    Repeats(bool),
+    /// In this many seconds.
+    Stops(f32),
+}
+
 /// What a face does on top of its animations.
 #[derive(Clone, Default, Debug)]
 pub struct Mimic {
-    said: Vec<Said>,
+    said: Vec<Strength>,
     /// Who it is, if it blinks.
     blinks: Option<u64>,
-    speaks: Option<(f32, SharedVoice)>,
+    speaks: Option<Speech>,
 }
 
 impl Mimic {
@@ -425,7 +492,7 @@ impl Mimic {
     pub fn set(&mut self, time: f32, shape: usize, strength: f32, fade: f32) {
         let known = self.said.iter().position(|one| one.shape == shape);
         let from = known.map_or(0.0, |at| self.said[at].at(time));
-        let new = Said {
+        let new = Strength {
             shape,
             from,
             to: strength,
@@ -444,8 +511,32 @@ impl Mimic {
         self.blinks = Some(seed);
     }
 
-    pub fn speak(&mut self, time: f32, voice: SharedVoice) {
-        self.speaks = Some((time, voice));
+    pub fn speak(&mut self, time: f32, voice: SharedVoice, speed: f32, repeats: bool) {
+        self.speaks = Some(Speech {
+            voice,
+            start: 0.0,
+            since: time,
+            speed,
+            repeats,
+            ends: None,
+        });
+    }
+
+    /// The voice that it follows plays in another way from now on.
+    pub fn change_speech(&mut self, time: f32, said: Said) {
+        let Some(speech) = &mut self.speaks else {
+            return;
+        };
+        match said {
+            Said::Faster(speed) => {
+                (speech.start, speech.since) = (speech.place(time), time);
+                speech.speed = speed;
+            }
+            Said::Repeats(repeats) => speech.repeats = repeats,
+            Said::Stops(seconds) => {
+                speech.ends.get_or_insert((time, seconds));
+            }
+        }
     }
 
     /// Adds to what the animations do.
@@ -453,10 +544,8 @@ impl Mimic {
         for said in &self.said {
             strengths[said.shape] += said.at(time);
         }
-        if let Some((since, voice)) = &self.speaks
-            && let Some(voice) = voice.get()
-        {
-            face.speak(voice.at(time - since), strengths);
+        if let Some(speech) = &self.speaks {
+            face.speak(speech.at(time), strengths);
         }
         if let Some(seed) = self.blinks.filter(|_| is_awake) {
             face.close_eyes(blink(seed, time), strengths);
@@ -465,12 +554,7 @@ impl Mimic {
 
     pub fn changed_after(&self, time: f32) -> bool {
         self.said.iter().any(|one| one.since + one.fade > time)
-            || self.speaks.as_ref().is_some_and(|(since, voice)| {
-                // While it is read, nobody knows how long it is.
-                voice
-                    .get()
-                    .is_none_or(|voice| since + voice.length() > time)
-            })
+            || (self.speaks.as_ref()).is_some_and(|speech| speech.goes_on_after(time))
     }
 
     pub fn moves(&self) -> bool {
@@ -515,6 +599,7 @@ mod tests {
         let shape = |name: &&str| Shape {
             name: name.to_string(),
             moves: Vec::new(),
+            usual: 0.0,
         };
         let mut mesh = Mesh::new([], Vec::new(), None);
         mesh.shapes = names.iter().map(shape).collect();
@@ -597,6 +682,30 @@ mod tests {
         // A hiss.
         assert!(voice.at(1.8).open < 0.1);
         assert_eq!(Voice::new(&[0.0; 1000], rate).at(0.01), Mouth::default());
+    }
+
+    #[test]
+    fn a_mouth_does_what_its_voice_does() {
+        let samples: Vec<f32> = (0..32_000).map(|at| (at as f32 * 0.1).sin()).collect();
+        let voice = SharedVoice::default();
+        voice.set(Voice::new(&samples, 16_000)).unwrap();
+        let face = face(&["jawOpen"]);
+        let open = |mimic: &Mimic, time| {
+            let mut strengths = [0.0];
+            mimic.apply(time, &face, true, &mut strengths);
+            strengths[0]
+        };
+        let mut mimic = Mimic::default();
+        mimic.speak(1.0, voice, 1.0, false);
+        assert!(open(&mimic, 0.9) == 0.0 && open(&mimic, 2.0) > 0.5 && open(&mimic, 3.2) == 0.0);
+        assert!(mimic.changed_after(2.9) && !mimic.changed_after(3.1));
+        // Twice as fast, what is left of it takes half as long.
+        mimic.change_speech(2.0, Said::Faster(2.0));
+        assert!(open(&mimic, 2.4) > 0.5 && open(&mimic, 2.6) == 0.0);
+        mimic.change_speech(2.0, Said::Repeats(true));
+        assert!(open(&mimic, 9.0) > 0.3 && mimic.changed_after(100.0));
+        mimic.change_speech(9.0, Said::Stops(0.0));
+        assert!(open(&mimic, 9.2) == 0.0 && !mimic.changed_after(9.2));
     }
 
     #[test]

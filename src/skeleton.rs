@@ -12,7 +12,7 @@ use std::{
 use glam::{Mat4, Quat, Vec3};
 
 use crate::{
-    faces::{Face, Mimic, SharedVoice},
+    faces::{Face, Mimic, Said, SharedVoice},
     limbs::{Footing, Legs},
 };
 
@@ -700,15 +700,24 @@ impl Layer {
 
 impl Layer {
     /// The same for the face. On top of others, what it doesn't have stays as they have it.
-    fn apply_face(&self, time: f32, strength: f32, is_on_top: bool, face: &mut [f32]) {
-        if strength <= 0.0 {
+    fn apply_face(&self, time: f32, rig: &Rig, strength: f32, is_on_top: bool, face: &mut [f32]) {
+        // An arm that waves doesn't change the face, but a head that nods can.
+        let has_head = self.bones.as_ref().is_none_or(|bones| {
+            let moved = rig.bones.iter().zip(bones.iter()).filter(|(_, on)| **on);
+            moved.map(|(bone, _)| &bone.name).any(|name| {
+                let name = name.as_bytes().windows(4);
+                name.into_iter()
+                    .any(|part| part.eq_ignore_ascii_case(b"head"))
+            })
+        });
+        if strength <= 0.0 || !has_head {
             return;
         }
         let part = self.part_at(time);
         let (a, b, mix) = self.source.pair();
         let start = || match is_on_top {
             true => face.to_vec(),
-            false => vec![0.0; face.len()],
+            false => rig.face.usual.clone(),
         };
         let (mut own, mut other) = (start(), start());
         a.apply_face(part * a.length(), &mut own);
@@ -1019,8 +1028,14 @@ impl Playing {
 
     /// How strong each shape of its face is at a time.
     pub fn face(&self, time: f32, rig: &Rig) -> Vec<f32> {
-        let mut face = vec![0.0; rig.face.shapes.len()];
+        let mut face = rig.face.usual.clone();
         if face.is_empty() {
+            return face;
+        }
+        // Its body lies as it fell, and the face rests too.
+        let is_awake = self.lying.as_ref().is_none_or(|lying| lying.up.is_some());
+        if !is_awake {
+            self.mimic.apply(time, &rig.face, false, &mut face);
             return face;
         }
         for (index, layer) in self.base.iter().enumerate() {
@@ -1028,13 +1043,12 @@ impl Playing {
                 0 => 1.0,
                 _ => layer.strength(time, false),
             };
-            layer.apply_face(time, strength, false, &mut face);
+            layer.apply_face(time, rig, strength, false, &mut face);
         }
         for layer in &self.on_top {
-            layer.apply_face(time, layer.strength(time, true), true, &mut face);
+            layer.apply_face(time, rig, layer.strength(time, true), true, &mut face);
         }
-        let is_awake = self.lying.as_ref().is_none_or(|lying| lying.up.is_some());
-        self.mimic.apply(time, &rig.face, is_awake, &mut face);
+        self.mimic.apply(time, &rig.face, true, &mut face);
         face
     }
 
@@ -1049,8 +1063,13 @@ impl Playing {
     }
 
     /// Lets its mouth follow a voice.
-    pub fn speak(&mut self, time: f32, voice: SharedVoice) {
-        self.mimic.speak(time, voice);
+    pub fn speak(&mut self, time: f32, voice: SharedVoice, speed: f32, repeats: bool) {
+        self.mimic.speak(time, voice, speed, repeats);
+    }
+
+    /// The voice that its mouth follows plays in another way from now on.
+    pub fn change_speech(&mut self, time: f32, said: Said) {
+        self.mimic.change_speech(time, said);
     }
 
     /// How it looks as its animations alone have it.

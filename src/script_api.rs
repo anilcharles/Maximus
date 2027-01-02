@@ -2192,8 +2192,9 @@ impl Object {
 
     /// Plays a voice of the assets where it is, and moves its mouth to it.
     pub fn say(self, sound: &str) -> Sound {
-        self.animate(6, sound, 0.0, 0.0);
-        self.sound(sound)
+        let voice = self.sound(sound);
+        self.animate(6, &format!("{sound}\u{1}{}", voice.0), 0.0, 0.0);
+        voice
     }
 
     /// The name of the animation that it plays, or nothing.

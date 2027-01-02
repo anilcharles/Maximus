@@ -322,8 +322,8 @@ impl Bones<'_> {
     }
 }
 
-/// How far each shape of a mesh moves its points.
-fn shapes_of(mesh: &ufbx::Mesh) -> Vec<(String, HashMap<u32, Vec3>)> {
+/// The shapes of a mesh: how strong each is at rest, and how far it moves its points.
+fn shapes_of(mesh: &ufbx::Mesh) -> Vec<(String, f32, HashMap<u32, Vec3>)> {
     let channels = mesh
         .blend_deformers
         .iter()
@@ -332,7 +332,9 @@ fn shapes_of(mesh: &ufbx::Mesh) -> Vec<(String, HashMap<u32, Vec3>)> {
         let shape = channel.target_shape.as_ref()?;
         let vertices = shape.offset_vertices.iter().copied();
         let ways = shape.position_offsets.iter().map(|way| vector(*way));
-        Some((shape_name(channel), vertices.zip(ways).collect()))
+        let usual = channel.weight as f32;
+        let usual = if usual.is_finite() { usual } else { 0.0 };
+        Some((shape_name(channel), usual, vertices.zip(ways).collect()))
     });
     shapes.collect()
 }
@@ -535,17 +537,22 @@ impl Known<'_> {
             if indices.is_empty() {
                 continue;
             }
-            let shapes = shapes_of(mesh);
+            // A part of a character that is also read without its bones stays as it is.
+            let shapes = match skin.is_empty() {
+                true => Vec::new(),
+                false => shapes_of(mesh),
+            };
             let mut mesh = Mesh::new(points, indices, has_uvs.then_some(uvs));
             mesh.skin = skin;
             let turn = Mat3::from_mat4(place);
-            for (name, ways) in &shapes {
+            for (name, usual, ways) in &shapes {
                 let way = |vertex: usize| {
                     let way = ways.get(&sources[vertex]).copied().unwrap_or_default();
                     turn * way
                 };
                 // The file knows directions only for each point, not for each side of an edge.
-                let shape = Shape::new(name, &mesh, way, None);
+                let mut shape = Shape::new(name, &mesh, way, None);
+                shape.usual = *usual;
                 if !shape.moves.is_empty() {
                     mesh.shapes.push(shape);
                 }

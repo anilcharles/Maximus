@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Frame, Margin, Popup, ScrollArea, Ui};
+use egui::{Frame, Margin, Popup, PopupCloseBehavior, ScrollArea, TextEdit, Ui};
 
 use crate::{
     characters::{Animator, Cast, SPEEDS, STARTS},
@@ -536,11 +536,20 @@ fn face_section(ui: &mut Ui, face: &Face, animator: &mut Animator) {
                     "Shapes that the model has, such as a smile. Blender calls them shape keys, and Unreal \
                      morph targets. Scripts change them with set_face, and let it talk with say",
                 );
-                Popup::menu(&button).show(|ui| {
+                let menu = Popup::menu(&button);
+                let menu = menu.close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+                menu.show(|ui| {
+                    let id = ui.scope_id().with("search");
+                    let mut wanted: String = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+                    let field = TextEdit::singleline(&mut wanted).hint_text("Search");
+                    ui.add(field.desired_width(220.0));
+                    let plain = wanted.trim().to_lowercase();
+                    ui.data_mut(|data| data.insert_temp(id, wanted));
                     ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for name in left {
+                        let fits = |name: &&&String| name.to_lowercase().contains(&plain);
+                        for name in left.iter().filter(fits) {
                             if menu_item(ui, name, "", false, true) {
-                                animator.face.insert(name.clone(), 1.0);
+                                animator.face.insert(name.to_string(), 1.0);
                             }
                         }
                     });

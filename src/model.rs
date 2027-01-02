@@ -13,7 +13,7 @@ use image::{RgbaImage, imageops};
 use intel_tex_2::{RgbaSurface, bc7};
 
 use crate::{
-    faces::{Face, Shape},
+    faces::{self, Face, Shape},
     mesh::Mesh,
     read_files::Stamp,
     scene::{Images, Material},
@@ -689,7 +689,8 @@ impl Piece {
         rig.face = Face::new(&meshes);
         let joints = rig.joints(&rig.rest());
         for (mesh, _) in &mut self.parts {
-            mesh.follow(&joints);
+            let skin = faces::shaped(mesh, &rig.face, &rig.face.usual).into_owned();
+            mesh.follow(&skin, &joints);
         }
         self.rig = Some(Arc::new(rig));
     }
@@ -980,8 +981,14 @@ fn add_shapes(
         let corner = |corners: &Vec<u32>| corners.get(vertex).map(|&point| point as usize);
         corners.as_ref().map_or(Some(vertex), corner)
     };
+    // A part of a character that is also read without its bones stays as it is.
+    if mesh.skin.is_empty() {
+        return;
+    }
     let names = shape_names(source);
-    for ((positions, normals, _), name) in reader.read_morph_targets().zip(&names) {
+    let usual = source.weights().unwrap_or_default();
+    let shapes = reader.read_morph_targets().zip(&names).enumerate();
+    for (index, ((positions, normals, _), name)) in shapes {
         let positions: Vec<Vec3> = positions.into_iter().flatten().map(Vec3::from).collect();
         let normals: Option<Vec<Vec3>> = normals
             .filter(|_| has_normals)
@@ -996,7 +1003,9 @@ fn add_shapes(
         let turned = turned
             .as_ref()
             .map(|turned| turned as &dyn Fn(usize) -> Vec3);
-        let shape = Shape::new(name, mesh, |vertex| get(&positions, vertex), turned);
+        let mut shape = Shape::new(name, mesh, |vertex| get(&positions, vertex), turned);
+        let usual = usual.get(index).copied().filter(|usual| usual.is_finite());
+        shape.usual = usual.unwrap_or(0.0);
         if !shape.moves.is_empty() {
             mesh.shapes.push(shape);
         }
@@ -1576,6 +1585,10 @@ pub mod tests {
     #[test]
     fn a_face_and_its_animations_are_read() {
         let path = write_pillar_with_face("face");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["meshes"][0]["weights"] = serde_json::json!([0.0, 0.25]);
+        fs::write(&path, file.to_string()).unwrap();
         let model = Model::read(&path, None).unwrap();
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         let piece = &model.pieces[0];
@@ -1588,6 +1601,8 @@ pub mod tests {
         assert_eq!(keys[0].1.values, [0.0, 1.0]);
         assert_eq!(keys[1].1.values, [0.0, 0.0]);
         let skin = crate::faces::shaped(mesh, &rig.face, &[0.5, 0.0]);
+        // The file says that it blinks a bit when nothing plays.
+        assert_eq!(rig.face.usual, [0.0, 0.25]);
         for (moved, own) in skin.iter().zip(&mesh.skin) {
             let [moved_to, from, out] =
                 [moved.position, own.position, own.normal].map(glam::Vec3::from);
@@ -1595,6 +1610,24 @@ pub mod tests {
             // Each side stays flat.
             assert!(glam::Vec3::from(moved.normal).distance(out) < 1e-3);
         }
+    }
+
+    #[test]
+    fn parts_of_a_character_with_faces_are_read_without_bones_too() {
+        let path = write_pillar_with_face("face-parts");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["scenes"][0]["nodes"] = serde_json::json!([0, 3, 4]);
+        let hat = serde_json::json!({ "name": "Hat", "mesh": 0, "skin": 0 });
+        file["nodes"].as_array_mut().unwrap().push(hat);
+        fs::write(&path, file.to_string()).unwrap();
+        let model = Model::read(&path, None).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let shapes = model
+            .pieces
+            .iter()
+            .map(|piece| piece.parts[0].0.shapes.len());
+        assert_eq!(shapes.collect::<Vec<_>>(), [0, 0, 2]);
     }
 
     /// The same pillar, whose only material has a name.

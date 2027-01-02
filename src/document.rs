@@ -2245,7 +2245,8 @@ impl Library {
                 let at = clips.iter().position(|known| Arc::ptr_eq(known, clip))?;
                 Some((animator, at, clip.length().max(1e-3)))
             });
-            // It looks the same as if it stood still.
+            // It looks the same as if it stood still, except for what its face does, which copies without
+            // an animation don't show.
             if is_made && played.is_none() {
                 continue;
             }

@@ -14,7 +14,7 @@ use crate::{
     attached::{Hold, Place},
     cloth::{Kind, Loose},
     document::{Document, Library},
-    faces::{self, SharedVoice},
+    faces::{self, Said as SaidAloud, SharedVoice},
     limbs::{Legs, Limbs},
     mesh::Mesh,
     particle_settings::{Said, SharedSaid},
@@ -107,7 +107,8 @@ impl Animator {
         let is_still = self.clip.is_empty()
             && self.files.is_empty()
             && !rig.bends
-            && rig.face.shapes.is_empty()
+            && self.face.is_empty()
+            && !(self.blinks && rig.face.can_blink())
             && self.loose.is_empty();
         (!is_still).then_some(self)
     }
@@ -335,7 +336,13 @@ pub enum Order {
         strength: f32,
     },
     /// Lets its mouth follow a voice.
-    Speak(SharedVoice),
+    Speak {
+        voice: SharedVoice,
+        speed: f32,
+        repeats: bool,
+    },
+    /// The voice that its mouth follows plays in another way.
+    Speech(SaidAloud),
 }
 
 impl Characters {
@@ -567,12 +574,21 @@ impl Characters {
                 let strength = strength.clamp(low, high);
                 actor.change(|playing| playing.set_face(time, found, strength, manner.fade));
             }
-            Order::Speak(voice) => {
+            Order::Speech(said) => {
+                actor.change(|playing| playing.change_speech(time, *said));
+                return Ok(false);
+            }
+            Order::Speak {
+                voice,
+                speed,
+                repeats,
+            } => {
                 // Without a mouth that opens, it is only heard.
                 if !cast.rig.face.can_talk() {
                     return Ok(false);
                 }
-                actor.change(|playing| playing.speak(time, voice.clone()));
+                let (speed, repeats) = (*speed, *repeats);
+                actor.change(|playing| playing.speak(time, voice.clone(), speed, repeats));
             }
         }
         Ok(!matches!(order, Order::Speed(_)) && self.still.remove(&object))
