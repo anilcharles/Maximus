@@ -214,6 +214,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/particles.rs` | Smoke, dust and sparks |
 | `src/water.rs` | Water with waves |
 | `src/glass.rs` | See-through objects, which bend what is behind them |
+| `src/instancing.rs` | Finding the twigs that a tree repeats, to keep them once |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |

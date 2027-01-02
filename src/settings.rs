@@ -59,6 +59,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "only keep detailed meshes in graphics memory near the camera",
     ),
     (
+        "hierarchicalinstancing",
+        "keep a branch that a tree repeats only once in graphics memory",
+    ),
+    (
         "virtualshadows",
         "sharp shadows of the sun at any distance, only drawn where they are seen",
     ),

@@ -204,6 +204,8 @@ struct Studio {
     cameras: Vec<wgpu::Buffer>,
     /// Which object to draw: always the first.
     first: wgpu::Buffer,
+    /// Nothing is a copy of a part here.
+    copies: wgpu::Buffer,
     rows: Vec<wgpu::Buffer>,
 }
 
@@ -303,6 +305,7 @@ impl Studio {
                 .map(|number| uniform("impostor camera", bytemuck::bytes_of(&camera(number))))
                 .collect(),
             first: gfx::buffer(device, "first object", &[0u32], BufferUsages::STORAGE),
+            copies: gfx::buffer(device, "no copies", &[0u32; 4], BufferUsages::STORAGE),
             rows: (0..SIDES)
                 .map(|row| uniform("impostor row", bytemuck::bytes_of(&[row, 0, 0, 0])))
                 .collect(),
@@ -584,6 +587,7 @@ impl Impostors {
                     (1, object.as_entire_binding()),
                     (2, material.as_entire_binding()),
                     (3, studio.first.as_entire_binding()),
+                    (13, studio.copies.as_entire_binding()),
                     (4, data.uvs.as_entire_binding()),
                     (5, view(&data.colors)),
                     (6, view(&data.values)),

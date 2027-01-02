@@ -1,5 +1,6 @@
 // Draws what each pixel shows: its color, direction, material, depth and movement.
 // Lighting comes later, so it is only calculated for what can be seen.
+//#use copies
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
@@ -35,12 +36,15 @@ fn position_before(object: Object, vertex: u32, position: vec3f) -> vec3f {
 
 @vertex
 fn vs_main(
-    @location(0) position: vec3f,
-    @location(1) normal: vec3f,
+    @location(0) own_position: vec3f,
+    @location(1) own_normal: vec3f,
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
-    let object = &objects[visible[instance]];
+    let drawn = drawn(instance, select(0u, LATE_VIEW, (instance & IS_LATE_COPY) != 0u));
+    let position = copied(own_position, drawn.copy);
+    let normal = copied_normal(own_normal, drawn.copy);
+    let object = &objects[drawn.object];
     let still = transform_point((*object).model, position);
     let world = swayed(*object, (*object).model, still, frame.jitter.z);
     let clip = frame.view_projection * vec4f(world, 1.0);
@@ -52,7 +56,7 @@ fn vs_main(
     out.clip_position = clip;
     out.normal = transform_normal((*object).model, normal);
     out.material = (*object).material;
-    out.object = visible[instance];
+    out.object = drawn.object;
     out.now = clip.xyw;
     out.before = previous.xyw;
     out.uv = image_place(*object, uvs[vertex], position, normal);

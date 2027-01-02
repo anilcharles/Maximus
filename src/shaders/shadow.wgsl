@@ -1,4 +1,5 @@
 // Draws how far things are from the sun.
+//#use copies
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> visible: array<u32>;
@@ -16,15 +17,16 @@ fn vs_main(
     @location(0) position: vec3f,
     @builtin(instance_index) instance: u32,
 ) -> @builtin(position) vec4f {
-    return from_sun(position, instance);
+    let drawn = drawn(instance, u32(view.detail.z));
+    return from_sun(copied(position, drawn.copy), drawn.object);
 }
 
 fn place_now(object: Object, position: vec3f) -> vec3f {
     return swayed(object, object.model, transform_point(object.model, position), frame.jitter.z);
 }
 
-fn from_sun(position: vec3f, instance: u32) -> vec4f {
-    let world = place_now(objects[visible[instance]], position);
+fn from_sun(position: vec3f, object: u32) -> vec4f {
+    let world = place_now(objects[object], position);
     return view.view_projection * vec4f(world, 1.0);
 }
 
@@ -39,17 +41,20 @@ struct CutoutVertex {
 
 @vertex
 fn vs_cutout(
-    @location(0) position: vec3f,
-    @location(1) normal: vec3f,
+    @location(0) own_position: vec3f,
+    @location(1) own_normal: vec3f,
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> CutoutVertex {
+    let drawn = drawn(instance, u32(view.detail.z));
+    let position = copied(own_position, drawn.copy);
+    let normal = copied_normal(own_normal, drawn.copy);
     var out: CutoutVertex;
-    out.clip_position = from_sun(position, instance);
-    let object = &objects[visible[instance]];
+    out.clip_position = from_sun(position, drawn.object);
+    let object = &objects[drawn.object];
     out.uv = image_place(*object, uvs[vertex], position, normal);
     out.material = (*object).material;
-    out.object = visible[instance];
+    out.object = drawn.object;
     out.position = place_now(*object, position);
     out.normal = transform_normal((*object).model, normal);
     return out;
