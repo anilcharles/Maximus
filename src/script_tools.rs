@@ -15,7 +15,7 @@ use crate::{
     hearing::{Order, Unheard},
     material_editor::Asset,
     physics::{self, Physics, STEP},
-    scripts::{Outcome as Build, Start, Value as Setting, module_name},
+    scripts::{API, Outcome as Build, Start, Value as Setting, module_name},
     sound_tools::shown_orders,
     tools::{LONGEST_FALL, Outcome, find, find_all, needs_editing, shown},
 };
@@ -27,8 +27,8 @@ pub struct GetCode {
     /// list of files.
     #[serde(default)]
     files: Vec<String>,
-    /// Also gives everything that scripts can use, as the Rust file it is made of. Read it before
-    /// you write your first script.
+    /// Also gives everything that scripts can use, as Rust without what is inside the functions. Read
+    /// it before you write your first script.
     #[serde(default)]
     what_scripts_can_use: bool,
 }
@@ -73,7 +73,7 @@ pub struct ChangeScripts {
 pub struct AddPlayer {
     /// Where its feet are. In front of the camera if left out.
     position: Option<[f32; 3]>,
-    /// What to add instead of the player: an object that is ready to play, such as enemy, character,
+    /// What to add. The player if left out. Otherwise an object that is ready to play, such as enemy, character,
     /// pickup, projectile, door, trigger or spawner. It uses the first code file of that kind, or gets a
     /// new one. A projectile becomes a reusable object, for shoot("Projectile", ...) in scripts.
     kind: Option<Start>,
@@ -327,9 +327,114 @@ pub fn get_code(editor: &mut Editor, given: GetCode) -> Result<Outcome, String> 
     });
     let mut answer = json!({ "files": files.collect::<Vec<_>>(), "state": state });
     if given.what_scripts_can_use {
-        answer["what_scripts_can_use"] = crate::scripts::API.into();
+        answer["what_scripts_can_use"] = guide().into();
     }
     Ok(Outcome::Tell(answer))
+}
+
+/// What scripts can use, from script_api.rs. It leaves out how that works: what is private or hidden,
+/// and the insides of functions. Traits keep them, because they show what happens if nothing is written,
+/// and so does `new()`, which has the usual values.
+/// The whole file is more than AI tools take in one answer.
+///
+/// It goes by the indentation, which rustfmt keeps the same everywhere.
+fn guide() -> String {
+    let mut guide = String::from(
+        "// Functions are listed without what they do inside, except new(), \
+         which has the usual values. The code in traits is what happens if you \
+         don't write it yourself. A setting of a script is a f32, i32, bool, String or Vec3, or a \
+         part such as Body. `builders!` lists what can follow new(), as in Walk::new().speed(2.0). \
+         Vec3 has + - * and /.\n\n",
+    );
+    let (known, _) = API.split_once(ENGINE_ONLY).unwrap_or((API, ""));
+    let lines: Vec<&str> = known.lines().collect();
+    list_items(&lines, "", &mut guide);
+    guide
+}
+
+/// The part of script_api.rs from here on is for the engine.
+const ENGINE_ONLY: &str =
+    "// ---------------------------------------------------------------- What the engine calls";
+
+/// Adds the items that start with this indentation and have `pub`.
+fn list_items(lines: &[&str], indent: &str, guide: &mut String) {
+    let starts_here = |line: &str| {
+        let rest = line.strip_prefix(indent);
+        rest.is_some_and(|rest| !rest.starts_with([' ', ')', '}', ']']) && !rest.is_empty())
+    };
+    let add = |guide: &mut String, line: &str| {
+        guide.push_str(line);
+        guide.push('\n');
+    };
+    // The comments and attributes above an item.
+    let mut above: Vec<&str> = Vec::new();
+    let mut next = 0;
+    while let Some(line) = lines.get(next) {
+        let start = next;
+        next += 1;
+        let text = line.trim_start();
+        if text.is_empty() {
+            // Those at the top of the file, and headings.
+            above.drain(..).for_each(|line| add(guide, line));
+            continue;
+        }
+        if text.starts_with("//") || text.starts_with("#[") {
+            above.push(line);
+            continue;
+        }
+        while lines.get(next).is_some_and(|line| !starts_here(line)) {
+            // An item ends at its bracket, or at the empty line after it.
+            let line = lines[next];
+            if line.is_empty() && lines[next - 1].starts_with(&format!("{indent}}}")) {
+                break;
+            }
+            next += 1;
+        }
+        let item = &lines[start..next];
+        let mut above = std::mem::take(&mut above);
+        let has = |what: &str| above.iter().any(|line| line.contains(what));
+        let (is_hidden, is_macro) = (has("doc(hidden)"), has("macro_export"));
+        above.retain(|line| !line.contains("#[allow") && !line.contains("#[macro_export"));
+        above.retain(|line| !line.contains("#[rustfmt"));
+        let is_open = text.starts_with("pub ");
+        let is_impl = text.starts_with("impl") && !text.contains(" for ");
+        let is_list = text.starts_with("builders!");
+        if is_hidden || !(is_open || is_impl || is_list || is_macro) {
+            continue;
+        }
+        above.iter().for_each(|line| add(guide, line));
+        let inner = format!("{indent}    ");
+        if is_macro {
+            add(guide, text.trim_end_matches(" {"));
+        } else if is_impl || text.starts_with("pub mod") || text.starts_with("pub struct") {
+            add(guide, line);
+            let end = item.iter().rposition(|line| !line.is_empty()).unwrap_or(0);
+            if end > 0 {
+                list_items(&item[1..end], &inner, guide);
+                add(guide, item[end]);
+            }
+        } else if text.contains("fn ") && !text.contains("fn new()") {
+            // The head of a function can have several lines.
+            for line in item {
+                let head = line.strip_suffix(" {").or_else(|| {
+                    let (head, _) = line.split_once(" { ")?;
+                    Some(head)
+                });
+                match head {
+                    Some("") | None => add(guide, line),
+                    Some(head) => {
+                        add(guide, &format!("{head};"));
+                        break;
+                    }
+                }
+                if *line == format!("{indent}{{") {
+                    break;
+                }
+            }
+        } else {
+            item.iter().for_each(|line| add(guide, line));
+        }
+    }
 }
 
 pub fn change_code(editor: &mut Editor, given: ChangeCode) -> Result<Outcome, String> {
@@ -561,6 +666,34 @@ pub fn code_asset(document: &Document, name: &str) -> Option<Asset> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_guide_for_scripts_is_short_enough() {
+        let guide = super::guide();
+        // Claude Code puts a longer answer into a file, where it is easily missed.
+        assert!(guide.len() < 45_000, "{}", guide.len());
+        // Every kind, what it can do, and how to start each.
+        for known in [
+            "pub trait Script",
+            "macro_rules! enemy\n",
+            "    pub health: f32,\n",
+            "    pub fn walk(self, velocity: Vec3) -> bool;\n",
+            "    pub fn follow(object: Object, distance: f32, height: f32);\n",
+            "pub fn time() -> f32;\n",
+            "            sight: 20.0,\n",
+            "    MouseLeft, MouseRight, MouseMiddle,\n",
+        ] {
+            assert!(guide.contains(known), "{known}");
+        }
+        for inside in [
+            "host::",
+            "fn is_free",
+            "__fields",
+            "    found: Option<Object>",
+        ] {
+            assert!(!guide.contains(inside), "{inside}");
+        }
+    }
+
     use super::*;
     use crate::tools::tests::{call, editor};
 
