@@ -33,7 +33,7 @@ const LARGEST: u32 = 2048;
 
 impl Heights {
     pub fn open(path: &Path) -> Option<Self> {
-        let reader = image::ImageReader::open(path).ok()?;
+        let reader = crate::packed::image(path).ok()?;
         let image = reader.with_guessed_format().ok()?.decode().ok()?;
         let size = image.width().max(image.height()).next_power_of_two();
         let size = size.min(LARGEST);

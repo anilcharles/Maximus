@@ -88,6 +88,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/screen_tools.rs` | What AI tools can do with them |
 | `src/controllers.rs` | Game controllers: what is held on those that are connected |
 | `src/saves.rs` | Games that scripts save, and values that they keep for good |
+| `src/packed.rs` | The encrypted file of an exported game, with its scenes, code and assets. Whatever a scene reads from a file has to be read through it |
 | `src/player.rs` | Playing such a game: it is the same program, with a folder `GameFiles` next to it |
 | `src/project_file.rs` | The files of projects, and letting the system open them with Maximus on a double click |
 | `src/templates.rs` | What a new project can start from, and writing its files |

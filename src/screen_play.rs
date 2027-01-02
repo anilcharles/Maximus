@@ -293,7 +293,7 @@ impl Pictures {
 }
 
 fn read_picture(path: &Path) -> Option<egui::ColorImage> {
-    let read = image::ImageReader::open(path).and_then(|file| file.with_guessed_format());
+    let read = crate::packed::image(path).and_then(|file| file.with_guessed_format());
     let read = read.map_err(|error| error.to_string());
     let read = read.and_then(|file| file.decode().map_err(|error| error.to_string()));
     let read = read.inspect_err(|error| log::warn!("could not read {}: {error}", path.display()));
