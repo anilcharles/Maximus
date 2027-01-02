@@ -340,6 +340,7 @@ impl Mesh {
 
     /// Also which triangle that is.
     pub fn hit_triangle(&self, from: Vec3, along: Vec3) -> Option<(usize, f32)> {
+        const EDGE: f32 = 1e-4;
         let mut nearest: Option<(usize, f32)> = None;
         for (index, triangle) in self.indices.as_chunks::<3>().0.iter().enumerate() {
             let corner = |i: usize| Vec3::from(self.vertices[triangle[i] as usize].position);
@@ -350,7 +351,8 @@ impl Mesh {
             let turned = (from - a).cross(ab);
             let v = along.dot(turned) * scale;
             let distance = ac.dot(turned) * scale;
-            let is_hit = u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0;
+            // A bit more than the triangle, or a ray could slip through between two of them.
+            let is_hit = u.min(v) >= -EDGE && u + v <= 1.0 + EDGE && distance > 0.0;
             if is_hit && nearest.is_none_or(|(_, nearest)| distance < nearest) {
                 nearest = Some((index, distance));
             }
@@ -627,9 +629,35 @@ pub fn side_of(normal: Vec3) -> u32 {
     axis * 2 + 1 + u32::from(normal[axis as usize] < 0.0)
 }
 
+/// How far a ray goes until it is in a box, in lengths of `along`.
+pub fn hit_box(from: Vec3, along: Vec3, [low, high]: [Vec3; 2]) -> Option<f32> {
+    let (a, b) = ((low - from) / along, (high - from) / along);
+    // Straight along a side, 0 / 0 would be no number, and the ray would miss a box that it touches.
+    let stays = along.cmpeq(Vec3::ZERO) & from.cmpge(low) & from.cmple(high);
+    let enter = Vec3::select(stays, Vec3::NEG_INFINITY, a.min(b)).max_element();
+    let leave = Vec3::select(stays, Vec3::INFINITY, a.max(b)).min_element();
+    (enter <= leave && leave > 0.0).then_some(enter.max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rays_along_a_side_hit_the_box() {
+        let sides = [Vec3::NEG_ONE, Vec3::ONE];
+        for x in [-1.0, 0.0, 1.0] {
+            for z in [-1.0, 1.0] {
+                let from = Vec3::new(x, 5.0, z);
+                assert_eq!(hit_box(from, Vec3::NEG_Y, sides), Some(4.0));
+                assert_eq!(hit_box(from, Vec3::Y, sides), None);
+                assert_eq!(
+                    hit_box(from * Vec3::new(1.1, 1.0, 1.1), Vec3::NEG_Y, sides),
+                    None
+                );
+            }
+        }
+    }
 
     #[test]
     fn simpler_versions_get_smaller_and_less_exact() {

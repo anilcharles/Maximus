@@ -15,6 +15,7 @@ use crate::{
     gfx::{self, view},
     gpu::Gpu,
     materials::Graphs,
+    particles::{Moment, Traced},
     path_methods::{self, Memory, Recalled},
     path_settings::{Guides, Method, PathSettings, PathUniform},
     profiler::Reading,
@@ -77,6 +78,8 @@ pub struct Reference {
     /// The images in `bindings`. They are loaded when a picture is drawn.
     images: wgpu::TextureView,
     world: World,
+    /// Only if the scene has any.
+    particles: Option<Traced>,
     paths: PathSettings,
     memory: Memory,
 }
@@ -92,7 +95,9 @@ impl Reference {
         let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data(), false);
         let paths = PathSettings::default();
         let memory = Memory::new(device, paths.method, renderer.size());
-        let pipeline = create_pipeline(device, &renderer.scene.graphs, paths.method);
+        let particles = traced_particles(gpu, renderer);
+        let has_particles = particles.is_some();
+        let pipeline = create_pipeline(device, &renderer.scene.graphs, paths.method, has_particles);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         // The pictures to compare with always use these. Others change them.
         let usual = Part::everything(paths);
@@ -106,6 +111,7 @@ impl Reference {
                 renderer,
                 &pipeline,
                 &world,
+                particles.as_ref(),
                 &part,
                 &total,
                 &spread,
@@ -122,18 +128,24 @@ impl Reference {
             graphs: renderer.scene.graphs.path_code(),
             part,
             world,
+            particles,
             paths,
             memory,
         })
     }
 
     /// Call when the renderer has new textures or buffers.
-    fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+    fn bind(&mut self, gpu: &Gpu, renderer: &Renderer) {
+        let device = &gpu.device;
         let graphs = &renderer.scene.graphs;
         let code = graphs.path_code();
-        if self.graphs != code {
+        let has_particles = !renderer.scene.emitters.is_empty();
+        if self.graphs != code || self.particles.is_some() != has_particles {
             self.graphs = code;
-            self.pipeline = create_pipeline(device, graphs, self.memory.method());
+            if self.particles.is_some() != has_particles {
+                self.particles = traced_particles(gpu, renderer);
+            }
+            self.pipeline = create_pipeline(device, graphs, self.memory.method(), has_particles);
         }
         self.images = renderer.data().colors.clone();
         self.bindings = bind(
@@ -141,6 +153,7 @@ impl Reference {
             renderer,
             &self.pipeline,
             &self.world,
+            self.particles.as_ref(),
             &self.part,
             &self.total,
             &self.spread,
@@ -154,8 +167,37 @@ impl Reference {
         self.paths = paths;
         if paths.method != self.memory.method() {
             self.memory = Memory::new(&gpu.device, paths.method, renderer.size());
-            self.pipeline = create_pipeline(&gpu.device, &renderer.scene.graphs, paths.method);
-            self.bind(&gpu.device, renderer);
+            self.pipeline = create_pipeline(
+                &gpu.device,
+                &renderer.scene.graphs,
+                paths.method,
+                self.particles.is_some(),
+            );
+            self.bind(gpu, renderer);
+        }
+    }
+
+    /// Finds where all particles are. Call it once `world` is at the same time.
+    fn place_particles(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame,
+    ) {
+        let Some(particles) = &mut self.particles else {
+            return;
+        };
+        let known = (renderer.frame_buffer(), renderer.data());
+        let moment = Moment {
+            time: frame.time,
+            wind: (renderer.scene.sky)(frame.time).weather.wind(),
+            camera: frame.camera.position,
+        };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let scene = &renderer.scene;
+        if particles.follow(device, queue, encoder, known, &self.world, scene, moment) {
+            self.bind(gpu, renderer);
         }
     }
 
@@ -170,13 +212,15 @@ impl Reference {
     ) -> Result<(), Box<dyn Error>> {
         renderer.load_images(frame.settings.path_traced());
         if self.images != renderer.data().colors {
-            self.bind(&gpu.device, renderer);
+            self.bind(gpu, renderer);
         }
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.world.bend(renderer.data());
         self.world
             .place(&mut encoder, &renderer.scene, frame.time, false);
+        renderer.write_frame(&uniform);
+        self.place_particles(gpu, renderer, &mut encoder, frame);
         gpu.queue.submit([encoder.finish()]);
 
         self.memory.forget();
@@ -214,16 +258,22 @@ fn show(gpu: &Gpu, renderer: &Renderer, output: &wgpu::TextureView) {
     gpu.queue.submit([encoder.finish()]);
 }
 
+fn traced_particles(gpu: &Gpu, renderer: &Renderer) -> Option<Traced> {
+    let is_needed = !renderer.scene.emitters.is_empty();
+    is_needed.then(|| Traced::new(&gpu.device, &gpu.queue))
+}
+
 fn create_pipeline(
     device: &wgpu::Device,
     graphs: &Graphs,
     method: Method,
+    has_particles: bool,
 ) -> wgpu::ComputePipeline {
     let source = include_str!("shaders/path_trace.wgsl");
     let module = gfx::shader_with(
         device,
         "path trace",
-        &(graphs.path_code() + path_methods::code(method)),
+        &(graphs.path_code() + path_methods::code(method) + Traced::code(has_particles)),
         source,
     );
     gfx::compute_pipeline(device, "path trace", &module, "main")
@@ -261,10 +311,11 @@ fn bind(
     renderer: &Renderer,
     pipeline: &wgpu::ComputePipeline,
     world: &World,
+    particles: Option<&Traced>,
     part: &wgpu::Buffer,
     total: &wgpu::Buffer,
     spread: &wgpu::TextureView,
-    [matte, glossy]: &denoiser::Samples,
+    [matte, glossy, _]: &denoiser::Samples,
     memory: &Memory,
 ) -> wgpu::BindGroup {
     let data = renderer.data();
@@ -297,6 +348,7 @@ fn bind(
     if let Some(buffer) = &memory.buffer {
         bindings.push((28, buffer.as_entire_binding()));
     }
+    bindings.extend(particles.into_iter().flat_map(Traced::bindings));
     gfx::bind(device, &pipeline.get_bind_group_layout(0), &bindings)
 }
 
@@ -354,6 +406,7 @@ pub struct Live {
     is_denoiser_ready: bool,
     /// Cleans the picture up now and then, if it is a static one and that is turned on.
     still: Option<StillDenoiser>,
+    had_particles: bool,
     /// The samples also have what Open Image Denoise can know about the surfaces.
     has_guides: bool,
     /// What went wrong, for the person to know.
@@ -395,6 +448,7 @@ impl Live {
             denoiser: None,
             is_denoiser_ready: false,
             still: None,
+            had_particles: false,
             has_guides: false,
             problem: None,
             previews: 0,
@@ -412,8 +466,11 @@ impl Live {
     pub fn scene_changed(&mut self, gpu: &Gpu, renderer: &Renderer, edit: Edit) {
         let (scene, data) = (&renderer.scene, renderer.data());
         (self.reference.world).edit(&gpu.device, &gpu.queue, scene, data, edit);
-        if edit != Edit::Kept {
-            self.reference.bind(&gpu.device, renderer);
+        if let Some(particles) = &mut self.reference.particles {
+            particles.crowd.scene_changed();
+        }
+        if edit != Edit::Kept || self.reference.particles.is_some() == scene.emitters.is_empty() {
+            self.reference.bind(gpu, renderer);
         }
         self.shown = None;
         self.reference.memory.forget();
@@ -475,7 +532,7 @@ impl Live {
         }
         renderer.fit(frame.settings);
         if self.reference.images != renderer.data().colors {
-            self.reference.bind(&gpu.device, renderer);
+            self.reference.bind(gpu, renderer);
             self.shown = None;
         }
         let known = &self.reference;
@@ -498,6 +555,9 @@ impl Live {
             known.spread = create_spread(&gpu.device, renderer);
             known.memory = Memory::new(&gpu.device, paths.method, renderer.size());
         }
+        // Nothing of them may be left in what the denoiser adds.
+        let has_particles = self.reference.particles.is_some();
+        resized |= std::mem::replace(&mut self.had_particles, has_particles) && !has_particles;
         if could_remember && !self.reference.memory.fits() {
             let text =
                 "The picture is too large to share light in it. It is made as with Brute Force.";
@@ -536,7 +596,10 @@ impl Live {
         // Or lamps, or the sun.
         let mut objects_move = false;
         let frame = match self.shown {
-            Some((known, _)) if renderer.scene.is_same_at(known.time, frame.time) => {
+            Some((known, _))
+                if renderer.scene.is_same_at(known.time, frame.time)
+                    && (known.time == frame.time || renderer.scene.emitters.is_empty()) =>
+            {
                 longest = history * ONLY_CAMERA;
                 Frame {
                     time: known.time,
@@ -581,8 +644,15 @@ impl Live {
                     frame.time,
                     None,
                 );
+                renderer.write_frame(&uniform);
+                (self.reference).place_particles(gpu, renderer, &mut encoder, &frame);
                 if self.denoiser.is_some() {
                     renderer.draw_surfaces(&mut encoder);
+                    if let Some(particles) = &mut self.reference.particles {
+                        let veil = &self.reference.for_denoiser[2];
+                        let world = &self.reference.world;
+                        particles.draw_veil(gpu, &mut encoder, renderer, world, veil);
+                    }
                     self.is_denoiser_ready = true;
                 }
                 self.shown = Some((frame, uniform));
@@ -771,7 +841,7 @@ impl Live {
             (1, 1)
         };
         known.for_denoiser = denoiser::create_samples(&gpu.device, size);
-        known.bind(&gpu.device, renderer);
+        known.bind(gpu, renderer);
         self.denoiser =
             wanted.then(|| Denoiser::new(&gpu.device, renderer, &known.for_denoiser, &known.total));
     }
@@ -910,6 +980,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        camera::Camera,
         environment::Environment,
         path_settings::Choice,
         picture::{self, Canvas, Picture},
@@ -967,6 +1038,64 @@ mod tests {
                 .unwrap();
         }
         canvas.read(gpu).unwrap()
+    }
+
+    /// It only knows surfaces, so particles are drawn on what it made: see particle_veil.wgsl.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_denoiser_keeps_particles() {
+        use crate::{
+            animation::Moves,
+            document::{Document, Library, Object, Shape},
+        };
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let draw = |shapes: &[Shape], denoise: bool| {
+            let mut document = Document::default();
+            document.objects.remove(1);
+            for (x, &shape) in [0.0, -1.5, 1.5].iter().zip(shapes) {
+                let mut object = Object::new(shape);
+                object.position = Vec3::new(*x, 0.3, 0.0);
+                document.objects.push(object);
+            }
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let paths = PathSettings { denoise, ..usual() };
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 1.2, 4.5), Vec3::new(0.0, 0.8, 0.0)),
+                ..frame(&renderer, 200)
+            };
+            let enough = if denoise { 0 } else { 64 };
+            for picture in 0.. {
+                let (block, budget) = if denoise {
+                    (4, MOVING_BUDGET)
+                } else {
+                    (1, BUDGET)
+                };
+                set_block(&gpu, &mut live, block, budget);
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                if picture > 6 && live.samples().0 >= enough {
+                    break;
+                }
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let shapes = [Shape::Fire, Shape::Smoke, Shape::Sparks];
+        let exact = draw(&shapes, false);
+        let clean = draw(&shapes, true);
+        let without = draw(&[], true);
+        if let Ok(dir) = std::env::var("MAXIMUS_TEST_PICTURES") {
+            let dir = std::path::Path::new(&dir);
+            exact.save(&dir.join("particles-traced.png")).unwrap();
+            clean.save(&dir.join("particles-denoised.png")).unwrap();
+        }
+        let (wrong, shown) = (clean.difference(&exact), without.difference(&exact));
+        println!("{wrong} from the exact picture, and {shown} without them");
+        assert!(wrong < 0.5 * shown, "{wrong} and {shown}");
     }
 
     /// Shows what the denoiser costs, with `--nocapture` and `--release`.

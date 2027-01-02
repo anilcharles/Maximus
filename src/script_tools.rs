@@ -8,12 +8,14 @@ use serde_json::{Value, json};
 
 use crate::{
     animation::Moves,
+    camera::SENSITIVITY,
     code_editor::{CodeAct, stick_turn},
     controllers::{PULLED, Pad},
     document::{Body, Document, Library, Object, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS, Memories},
     hearing::{Order, Unheard},
+    look_tools::{made_by_scripts, where_now},
     material_editor::Asset,
     physics::{self, Physics, STEP},
     saves::Shared,
@@ -93,12 +95,33 @@ pub struct TryGame {
     /// What is pressed, and when. The scene itself stays as it is.
     #[serde(default)]
     keys: Vec<Held>,
+    /// How the mouse moves, and when, which turns the camera and aims.
+    #[serde(default)]
+    mouse: Vec<MouseMove>,
     /// How the sticks of a game controller are held, and when.
     #[serde(default)]
     sticks: Vec<HeldStick>,
     /// The names of objects whose places at the end are wanted.
     #[serde(default)]
     objects: Vec<String>,
+    /// Says every so many seconds, 0.5 for example, where these objects are, where those are that scripts made,
+    /// and what the game shows on the screen.
+    every: Option<f32>,
+}
+
+/// The most moments that one call gives.
+const MOMENTS: f32 = 120.0;
+
+/// How many of the objects that scripts made are written down for each moment.
+const MOST_MADE: usize = 20;
+
+/// What is written down while the game goes on.
+#[derive(Default)]
+pub struct Watch {
+    /// The names of objects.
+    objects: Vec<String>,
+    /// In seconds.
+    every: Option<f32>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -130,6 +153,38 @@ pub struct HeldStick {
     until: Option<f32>,
 }
 
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MouseMove {
+    /// How many degrees to the right a camera that follows an object turns, or to the left if it is negative. For
+    /// scripts, mouse() gives 8.7 for each degree.
+    #[serde(default)]
+    right: f32,
+    /// The same down, or up if it is negative.
+    #[serde(default)]
+    down: f32,
+    /// In seconds since the start of the game. 0 if left out. A script can only follow the mouse once it has started, so
+    /// 0.1 is better for that.
+    #[serde(default)]
+    from: f32,
+    /// Until then it moves evenly. All at once if left out.
+    until: Option<f32>,
+}
+
+impl MouseMove {
+    /// How far the mouse moves between two moments.
+    fn between(&self, now: f32, next: f32) -> [f32; 2] {
+        let part = match self.until.filter(|until| *until > self.from) {
+            Some(until) => {
+                let done = |time: f32| ((time - self.from) / (until - self.from)).clamp(0.0, 1.0);
+                done(next) - done(now)
+            }
+            None => f32::from((now..next).contains(&self.from)),
+        };
+        [self.right, self.down].map(|degrees| degrees.to_radians() / SENSITIVITY * part)
+    }
+}
+
 /// The game as it is after some time, without anyone seeing it.
 pub struct Ahead {
     pub physics: Option<Physics>,
@@ -145,9 +200,40 @@ pub struct Ahead {
     /// What scripts saved in this time.
     saves: Shared,
     said: Vec<String>,
+    /// Where the watched objects were.
+    path: Vec<Value>,
 }
 
 impl Ahead {
+    /// Writes down where the watched objects are, `time` seconds after the start of this scene.
+    fn note(&mut self, editor: &Editor, watch: &Watch, since_start: f32, time: f32) {
+        let document = self.document(editor);
+        let objects = document.objects.iter().enumerate();
+        let objects = objects.filter(|(_, object)| watch.objects.contains(&object.name));
+        let objects = objects
+            .map(|(place, _)| where_now(document, self.physics.as_ref(), place, Moves::Game, time));
+        let mut moment = json!({
+            "time": (f64::from(since_start) * 1000.0).round() / 1000.0,
+            "objects": objects.collect::<Vec<_>>(),
+        });
+        let own = match &self.elsewhere {
+            Some((document, _)) => document.objects.len(),
+            None => editor.document.objects.len(),
+        };
+        let made = made_by_scripts(document, own);
+        if !made.is_empty() {
+            let places = made.iter().take(MOST_MADE);
+            let places = places
+                .map(|place| where_now(document, self.physics.as_ref(), *place, Moves::Game, time));
+            moment["made"] = places.collect();
+            moment["made_count"] = made.len().into();
+        }
+        if let Some(game) = self.game.as_ref().filter(|game| !game.shown().is_empty()) {
+            moment["shown"] = game.shown().into();
+        }
+        self.path.push(moment);
+    }
+
     /// The objects, which scripts may have changed.
     pub fn document<'a>(&'a self, editor: &'a Editor) -> &'a Document {
         let scene = self.elsewhere.as_ref().map(|(document, _)| document);
@@ -163,13 +249,32 @@ impl Ahead {
 
 const TRIGGERS: [Button; 2] = [Button::Pad(Pad::L2), Button::Pad(Pad::R2)];
 
+/// What a test play presses, moves and holds.
+#[derive(Clone, Copy)]
+pub struct Hands<'a> {
+    pub keys: &'a [Held],
+    pub mouse: &'a [MouseMove],
+    pub sticks: &'a [HeldStick],
+}
+
+impl Hands<'_> {
+    pub fn do_something(&self) -> bool {
+        !(self.keys.is_empty() && self.mouse.is_empty() && self.sticks.is_empty())
+    }
+}
+
 /// Plays the scene from its start.
 pub fn play_ahead(
     editor: &mut Editor,
     time: f32,
-    keys: &[Held],
-    sticks: &[HeldStick],
+    hands: Hands,
+    watch: &Watch,
 ) -> Result<Ahead, String> {
+    let Hands {
+        keys,
+        mouse,
+        sticks,
+    } = hands;
     let keys = keys.iter().map(|held| {
         let known = KEYS.iter().find(|(name, _)| *name == held.key);
         let (_, buttons) = known.ok_or_else(|| format!("There is no key {:?}.", held.key))?;
@@ -182,6 +287,15 @@ pub fn play_ahead(
         Ok((buttons[0], held.from..until, pulled))
     });
     let keys: Vec<(Button, _, f32)> = keys.collect::<Result<_, _>>()?;
+    if let Some(wrong) = mouse
+        .iter()
+        .find(|moved| !moved.right.is_finite() || !moved.down.is_finite())
+    {
+        return Err(format!(
+            "The mouse can't move by {} and {}.",
+            wrong.right, wrong.down
+        ));
+    }
     let mut build = None;
     if editor.document.has_running_scripts() {
         let found = editor.builds.wait(&editor.document.scripts);
@@ -221,13 +335,26 @@ pub fn play_ahead(
         went_to: Vec::new(),
         saves: saves.clone(),
         said: Vec::new(),
+        path: Vec::new(),
     };
     if (ahead.physics.is_some() || ahead.game.is_some()) && time > LONGEST_FALL {
         return Err(format!(
             "With scripts or objects that fall, the time should be up to {LONGEST_FALL} seconds."
         ));
     }
+    // How many times something was written down.
+    let mut noted = 0;
+    let next = |noted: i32| {
+        watch
+            .every
+            .map_or(f32::INFINITY, |every| every * noted as f32)
+    };
     if ahead.game.is_none() {
+        while next(noted) <= time {
+            physics::advance(&mut ahead.physics, &mut ahead.game, next(noted));
+            ahead.note(editor, watch, next(noted), next(noted));
+            noted += 1;
+        }
         physics::advance(&mut ahead.physics, &mut ahead.game, time);
         return Ok(ahead);
     }
@@ -235,6 +362,10 @@ pub fn play_ahead(
     // Each scene has a time of its own.
     let (mut began, mut now) = (0.0, 0.0);
     while now < time {
+        if next(noted) <= now + STEP * 0.5 {
+            ahead.note(editor, watch, now, now - began);
+            noted += 1;
+        }
         if let Some(game) = &mut ahead.game {
             for (button, when, pulled) in &keys {
                 let is_down = when.contains(&now) && *pulled >= PULLED;
@@ -259,6 +390,11 @@ pub fn play_ahead(
                 game.input.sticks != [[0.0; 2]; 2] || game.input.triggers != [0.0; 2];
         }
         let own = now - began + STEP * 0.5;
+        let moved = mouse.iter().map(|moved| moved.between(now, now + STEP));
+        let [right, down] = moved.fold([0.0; 2], |[x, y], [right, down]| [x + right, y + down]);
+        if let Some(game) = &mut ahead.game {
+            game.input.mouse = [right, down];
+        }
         // Scripts ask where the camera is, to aim for example.
         if let (Some(game), Some(physics)) = (&mut ahead.game, &ahead.physics)
             && game.moves_camera()
@@ -266,7 +402,7 @@ pub fn play_ahead(
             let mut camera = game.camera(physics, own);
             let [x, y] = stick_turn(game.input.sticks[1], STEP);
             let speed = game.look_speed();
-            camera.look(x * speed, y * speed);
+            camera.look((x + right) * speed, (y + down) * speed);
             game.see(camera);
         }
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
@@ -318,6 +454,10 @@ pub fn play_ahead(
         unheard = Unheard::new(ahead.document(editor));
         began = now;
         ahead.time = time - began;
+    }
+    // Not if the game ended before.
+    if next(noted) <= now + STEP * 0.5 && now >= time {
+        ahead.note(editor, watch, now, now - began);
     }
     Ok(ahead)
 }
@@ -462,6 +602,8 @@ fn list_items(lines: &[&str], indent: &str, guide: &mut String) {
         let (is_hidden, is_macro) = (has("doc(hidden)"), has("macro_export"));
         above.retain(|line| !line.contains("#[allow") && !line.contains("#[macro_export"));
         above.retain(|line| !line.contains("#[rustfmt"));
+        // The guide has to stay short, and examples are easy to tell without what is around them.
+        above.retain(|line| !matches!(line.trim_start(), "///" | "/// ```"));
         let is_open = text.starts_with("pub ");
         let is_impl = text.starts_with("impl") && !text.contains(" for ");
         let is_list = text.starts_with("builders!");
@@ -667,33 +809,44 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     if !(0.0..=LONGEST_FALL).contains(&given.seconds) {
         return Err(format!("The time should be up to {LONGEST_FALL} seconds."));
     }
-    let mut ahead = play_ahead(editor, given.seconds, &given.keys, &given.sticks)?;
+    if let Some(every) = given.every
+        && !(every >= STEP && given.seconds / every <= MOMENTS)
+    {
+        return Err(format!(
+            "`every` should be at least {STEP:.3}, and not give more than {MOMENTS} moments."
+        ));
+    }
+    let watch = Watch {
+        objects: given.objects.clone(),
+        every: given.every,
+    };
+    let hands = Hands {
+        keys: &given.keys,
+        mouse: &given.mouse,
+        sticks: &given.sticks,
+    };
+    let mut ahead = play_ahead(editor, given.seconds, hands, &watch)?;
     let mut answer = json!({});
-    let mut things = Vec::new();
+    let (mut things, mut missing) = (Vec::new(), Vec::new());
     for name in &given.objects {
         // The game may be in another scene by now.
         let objects = &ahead.document(editor).objects;
         let place = objects.iter().position(|object| object.name == *name);
-        let place = place.ok_or_else(|| match ahead.went_to.last() {
-            Some(scene) => {
-                format!("No object is called {name:?} in {scene}, where the game is then.")
-            }
-            None => format!("No object is called {name:?}."),
-        })?;
-        let object = &objects[place];
+        let Some(place) = place else {
+            missing.push(name.as_str());
+            continue;
+        };
         let physics = ahead.physics.as_ref();
-        let now = physics.and_then(|physics| physics.place_now(place));
-        let posed = ahead
-            .document(editor)
-            .posed(object, Moves::Game, ahead.time);
-        let position = now.map_or(posed.position, |(position, _)| position);
-        things.push(json!({
-            "name": object.name,
-            "position": shown(&position),
-            "hidden": object.hidden,
-        }));
+        let document = ahead.document(editor);
+        things.push(where_now(document, physics, place, Moves::Game, ahead.time));
+    }
+    if given.every.is_some() {
+        answer["path"] = std::mem::take(&mut ahead.path).into();
     }
     answer["objects"] = things.into();
+    if !missing.is_empty() {
+        answer["not_found"] = missing.into();
+    }
     answer["sounds"] = shown_orders(ahead.document(editor), &ahead.sounds);
     if let Some(game) = &mut ahead.game {
         answer["shown"] = game.shown().into();
@@ -872,6 +1025,42 @@ impl Script for Lift {
         assert!(editor.document.objects.last().unwrap().scripts.is_empty());
         call(&mut editor, "undo", json!({})).unwrap();
         assert!(editor.document == undo);
+    }
+
+    #[test]
+    fn the_mouse_turns_the_view_and_aims() {
+        let mut editor = editor();
+        let code = "use maximus::*;\n\nscript! { pub struct Aim {} }\n\nimpl Script for Aim {\n    \
+                    fn start(&mut self, me: Object) { camera::follow(me, 3.0, 1.0); }\n    \
+                    fn update(&mut self, _me: Object, _dt: f32) {\n        \
+                    let way = camera::forward();\n        \
+                    show(format!(\"{:.0} {:.0}\", way.x * 10.0, mouse().0));\n    }\n}\n";
+        let given = json!({ "file": "aim.rs", "code": code });
+        call(&mut editor, "change_code", given).unwrap();
+        let cube =
+            json!({ "objects": [{ "shape": "cube", "name": "Aim", "position": [0, 20, 0] }] });
+        call(&mut editor, "add_objects", cube).unwrap();
+        let give = json!({ "objects": ["Aim"], "file": "aim.rs" });
+        call(&mut editor, "change_scripts", give).unwrap();
+        let mut ask = |mouse: Value| {
+            let given = json!({ "seconds": 1, "every": 0.25, "mouse": mouse });
+            let end = call(&mut editor, "try_game", given).unwrap();
+            let shown = |value: &Value| -> f32 {
+                let text = value["shown"].as_str().unwrap();
+                text.split(' ').next().unwrap().parse().unwrap()
+            };
+            assert!(end["path"][2]["shown"].is_string(), "{end}");
+            shown(&end)
+        };
+        // It starts looking along -z, so the right is +x.
+        assert!(ask(json!([])).abs() < 1.5);
+        let evenly = json!([{ "right": 90, "from": 0.1, "until": 0.6 }]);
+        let at_once = json!([{ "right": 90, "from": 0.1 }]);
+        let back = json!([{ "right": 90, "from": 0.1 }, { "right": -90, "from": 0.5 }]);
+        for (mouse, wanted) in [(evenly, 10.0), (at_once, 10.0), (back, 0.0)] {
+            let found = ask(mouse);
+            assert!((found - wanted).abs() < 1.5, "{found}");
+        }
     }
 
     #[test]

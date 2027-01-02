@@ -14,7 +14,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, PoisonError, mpsc},
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
@@ -129,10 +129,12 @@ pub fn settings_text(address: &str, key: &str) -> String {
     format!("{settings:#}")
 }
 
-/// What a tool answers: text, and a picture as a PNG file.
+/// What a tool answers: text, and pictures as PNG files.
 pub struct Answer {
     pub text: String,
-    pub picture: Option<Vec<u8>>,
+    pub pictures: Vec<Vec<u8>>,
+    /// The answer isn't known yet. The same call has to be made again after this time.
+    pub again: Option<Duration>,
 }
 
 /// A tool that was called, and waits for an answer.
@@ -365,15 +367,31 @@ impl ServerHandler for Remote {
             let text = format!("unknown tool: {name}");
             return Err(ErrorData::invalid_params(text, None));
         }
-        let answer = self.call(name, request.arguments.unwrap_or_default()).await;
+        let arguments = request.arguments.unwrap_or_default();
+        let start = Instant::now();
+        let answer = loop {
+            let answer = self.call(name.clone(), arguments.clone()).await;
+            // The editor goes on in the meantime.
+            match &answer {
+                Ok(Answer {
+                    again: Some(wait), ..
+                }) if start.elapsed() < PATIENCE => {
+                    tokio::time::sleep(*wait).await;
+                }
+                Ok(Answer { again: Some(_), .. }) => {
+                    break Err("This takes too long, maybe because another call is at it.".into());
+                }
+                _ => break answer,
+            }
+        };
         Ok(match answer {
             Ok(answer) => {
                 use base64::Engine;
                 let encode = |picture| base64::engine::general_purpose::STANDARD.encode(picture);
-                let picture = answer.picture.map(encode);
-                let picture = picture.map(|data| ContentBlock::image(data, "image/png"));
+                let pictures = answer.pictures.into_iter().map(encode);
+                let pictures = pictures.map(|data| ContentBlock::image(data, "image/png"));
                 let text = ContentBlock::text(answer.text);
-                CallToolResult::success(picture.into_iter().chain([text]).collect())
+                CallToolResult::success(pictures.chain([text]).collect())
             }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
         }

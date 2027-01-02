@@ -109,6 +109,7 @@ parts! {
     "animation" "Animation" animator;
     "scripts" "Scripts" scripts;
     "sound" "Sound" sound;
+    "particles" "Particles" particles;
     "daylight" "Place and Time" daylight;
     "sky" "Sky" sky;
     "generation" "Rules" generation;

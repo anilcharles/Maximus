@@ -62,7 +62,7 @@ pub struct ChangeCharacters {
     /// The names of objects that it lets go of. They stay where they are.
     #[serde(default)]
     detach: Vec<String>,
-    /// Lets all characters move in the viewport while nothing plays, or no longer.
+    /// Lets all characters and particles move in the viewport while nothing plays, or no longer.
     preview: Option<bool>,
 }
 

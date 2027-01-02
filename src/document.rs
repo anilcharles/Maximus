@@ -28,6 +28,7 @@ use crate::{
     mesh::{self, Mesh, Vertex},
     mixer::Mixer,
     model::Image,
+    particle_settings::{Kind as ParticleKind, ParticleSettings},
     particles,
     physics::Physics,
     procedural::{self, Generation},
@@ -60,7 +61,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -86,11 +87,14 @@ pub enum Shape {
     /// A level surface with waves, which mirrors, and shows what is below it. `sway` is how high its
     /// waves are, and `reach` how far one can see into it.
     Water,
-    /// These come out of the object's box, or fill it for dust. `power` is how much there is of them,
+    /// These come out of the object's box, or fill it for dust, rain and snow. `power` is how much there is of them,
     /// `reach` how far they get, and `sway` how much the wind takes them along.
     Smoke,
     Dust,
     Sparks,
+    Fire,
+    Rain,
+    Snow,
     /// Takes pictures. It is only seen in the editor.
     Camera,
     /// The light from one direction. Its rotation says which.
@@ -113,7 +117,7 @@ pub enum Shape {
 pub const CONE_ANGLES: RangeInclusive<f32> = 1.0..=170.0;
 
 /// Everything that can be added without a file, by the name shown in menus.
-pub const SHAPES: [(&str, Shape); 21] = [
+pub const SHAPES: [(&str, Shape); 24] = [
     ("Plane", Shape::Plane),
     ("Cube", Shape::Cube),
     ("Sphere", Shape::Sphere),
@@ -129,6 +133,9 @@ pub const SHAPES: [(&str, Shape); 21] = [
     ("Smoke", Shape::Smoke),
     ("Dust", Shape::Dust),
     ("Sparks", Shape::Sparks),
+    ("Fire", Shape::Fire),
+    ("Rain", Shape::Rain),
+    ("Snow", Shape::Snow),
     ("Camera", Shape::Camera),
     ("Sun", Shape::Sun),
     ("Sky", Shape::Sky),
@@ -142,11 +149,14 @@ impl Shape {
         self.particles().is_some()
     }
 
-    pub fn particles(self) -> Option<particles::Kind> {
+    pub fn particles(self) -> Option<ParticleKind> {
         match self {
-            Self::Smoke => Some(particles::Kind::Smoke),
-            Self::Dust => Some(particles::Kind::Dust),
-            Self::Sparks => Some(particles::Kind::Sparks),
+            Self::Smoke => Some(ParticleKind::Smoke),
+            Self::Dust => Some(ParticleKind::Dust),
+            Self::Sparks => Some(ParticleKind::Sparks),
+            Self::Fire => Some(ParticleKind::Fire),
+            Self::Rain => Some(ParticleKind::Rain),
+            Self::Snow => Some(ParticleKind::Snow),
             _ => None,
         }
     }
@@ -191,6 +201,9 @@ impl Shape {
                 | Self::Smoke
                 | Self::Dust
                 | Self::Sparks
+                | Self::Fire
+                | Self::Rain
+                | Self::Snow
                 | Self::Model
                 | Self::Camera
                 | Self::Sun
@@ -208,7 +221,14 @@ impl Shape {
             // Water is drawn without its mesh, which is for picking it in the editor.
             Self::Plane | Self::Water => &[0],
             // Decals and particles are the box that they are in, for picking it in the editor.
-            Self::Cube | Self::Decal | Self::Smoke | Self::Dust | Self::Sparks => &[1],
+            Self::Cube
+            | Self::Decal
+            | Self::Smoke
+            | Self::Dust
+            | Self::Sparks
+            | Self::Fire
+            | Self::Rain
+            | Self::Snow => &[1],
             Self::Sphere | Self::Lamp => &[2],
             Self::Torus => &[3],
             Self::Post => &[4],
@@ -332,8 +352,8 @@ pub struct Object {
     /// For sounds that come back from it.
     #[serde(skip_serializing_if = "SoundsLike::is_automatic")]
     pub sounds_like: SoundsLike,
-    /// How strong a lamp is, and how far its light reaches. Also how much smoke, dust or sparks
-    /// there are and how high they get, and how far one can see into water.
+    /// How strong a lamp is, and how far its light reaches. Also how much smoke, fire, rain and the like
+    /// there is and how high they get, and how far one can see into water.
     pub power: f32,
     pub reach: f32,
     /// The radius of what shines in a lamp, in meters. Shadows get softer with it.
@@ -359,6 +379,9 @@ pub struct Object {
     /// What a `Shape::Volume` changes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeSettings>,
+    /// How the particles of smoke, fire, rain and the like behave.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub particles: Option<ParticleSettings>,
     /// What it plays while the scene plays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<ObjectSound>,
@@ -450,6 +473,7 @@ impl Default for Object {
             generation: None,
             terrain: None,
             volume: None,
+            particles: None,
             sound: None,
             filmback: Filmback::default(),
             focal_length: USUAL_LENS,
@@ -510,6 +534,21 @@ impl Object {
                 object.scale = Vec3::splat(0.1);
                 (object.power, object.reach, object.sway) = (1.0, 1.0, 0.3);
             }
+            Shape::Fire => {
+                object.color = [1.0, 0.28, 0.04];
+                object.scale = Vec3::new(0.5, 0.1, 0.5);
+                (object.power, object.reach, object.sway) = (1.0, 1.2, 0.3);
+            }
+            Shape::Rain => {
+                object.color = [0.75, 0.8, 0.85];
+                object.scale = Vec3::new(30.0, 15.0, 30.0);
+                (object.power, object.sway) = (1.0, 1.0);
+            }
+            Shape::Snow => {
+                object.color = [0.9, 0.92, 0.95];
+                object.scale = Vec3::new(30.0, 15.0, 30.0);
+                (object.power, object.sway) = (1.0, 0.5);
+            }
             Shape::Water => {
                 object.color = [0.03, 0.12, 0.13];
                 object.roughness = 0.05;
@@ -542,6 +581,7 @@ impl Object {
                 object.sound = Some(ObjectSound::default());
             }
         }
+        object.particles = shape.particles().map(ParticleSettings::new);
         object
     }
 
@@ -635,6 +675,9 @@ impl Object {
                 .check()
                 .map_err(|error| format!("{:?} {error}", self.name))?;
         }
+        if let Some(particles) = &self.particles {
+            (particles.check()).map_err(|error| format!("{:?} {error}", self.name))?;
+        }
         if let Some(sound) = &self.sound {
             (sound.check()).map_err(|error| format!("{:?} {error}", self.name))?;
         }
@@ -648,6 +691,12 @@ impl Object {
             return Err(format!("{:?} has a wrong aperture or focus", self.name));
         }
         Ok(())
+    }
+
+    /// How its particles behave. Those from before there were settings have none.
+    pub fn particle_settings(&self) -> Option<ParticleSettings> {
+        let plain = ParticleSettings::plain(self.shape.particles()?);
+        Some(self.particles.unwrap_or(plain))
     }
 
     /// The hills that it is drawn as.
@@ -2636,7 +2685,8 @@ impl Library {
                 continue;
             }
             if let Some(kind) = object.shape.particles().filter(|_| object.mesh.is_none()) {
-                scene.emitters.push(particles::Emitter {
+                let settings = object.particle_settings().unwrap_or_default();
+                let emitter = particles::Emitter {
                     kind,
                     source: crate::scene::Object {
                         mesh: 0,
@@ -2649,7 +2699,16 @@ impl Library {
                     },
                     amount: object.power,
                     reach: object.reach,
-                });
+                    settings,
+                    seed: seed_of(&object.name, place),
+                    said: characters
+                        .and_then(|characters| characters.said(place))
+                        .unwrap_or_default(),
+                };
+                if settings.light > 0.0 && !kind.fills() {
+                    scene.lights.push(glow_of(&emitter, object));
+                }
+                scene.emitters.push(emitter);
                 continue;
             }
             let own: Vec<_> = (own_meshes(object).iter())
@@ -2799,6 +2858,51 @@ impl Library {
         scene.volumes = document.volumes();
         scene.graphs = maker.graphs;
         scene.finish()
+    }
+}
+
+/// Always the same number for the same object, and another for its copies.
+fn seed_of(name: &str, place: usize) -> u32 {
+    // FNV-1a
+    (place as u32).wrapping_mul(0x9e37_79b1)
+        ^ (name.bytes()).fold(0x811c_9dc5, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        })
+}
+
+/// The light that fire and sparks throw on what is around them, as one lamp that flickers.
+fn glow_of(emitter: &particles::Emitter, object: &Object) -> Light {
+    let mut emitter = emitter.clone();
+    // Only the scene itself knows where physics and scripts put things.
+    let (motion, start) = match &emitter.source.motion {
+        Some(Motion::Placed(placed)) => (emitter.source.motion.clone(), Some(placed.start)),
+        Some(Motion::Held(held)) => (emitter.source.motion.clone(), Some(held.start)),
+        _ => (None, None),
+    };
+    if motion.is_some() {
+        emitter.source.motion = None;
+    }
+    let color = Vec3::from(object.color);
+    let power = emitter.settings.light;
+    let radius = (object.scale.x.min(object.scale.z) * 0.5).clamp(0.02, 2.0);
+    let at = move |time: f32| {
+        let place = emitter.source.transform_at(time).w_axis.truncate();
+        let place = start.unwrap_or(place);
+        Light {
+            position: place + Vec3::Y * emitter.glow_height(),
+            color: color * power * emitter.glow_at(time),
+            range: (power.sqrt() * 4.0).clamp(1.0, 100.0),
+            size: radius,
+            beam: Beam::AllAround,
+            turn: Quat::IDENTITY,
+            motion: None,
+            keys: None,
+        }
+    };
+    Light {
+        motion,
+        keys: Some(Arc::new(at.clone())),
+        ..at(0.0)
     }
 }
 

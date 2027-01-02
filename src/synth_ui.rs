@@ -16,15 +16,15 @@ use crate::{
 };
 
 /// The frames that the pictures are made of. A power of two, for the tones.
-const FRAMES: usize = 4096;
+pub const FRAMES: usize = 4096;
 /// How many bars the tones have, and from which to which they go, in hertz.
-const BARS: usize = 46;
-const TONES: [f32; 2] = [30.0, 12_000.0];
+pub const BARS: usize = 46;
+pub const TONES: [f32; 2] = [30.0, 12_000.0];
 /// The bar of a number that comes from another node.
 const WIRED: Color32 = Color32::from_rgb(47, 66, 40);
 
 /// How strong each tone of a sound is, by the place of its frequency. `sound` has a power of two frames.
-fn tones(sound: &[f32]) -> Vec<f32> {
+pub fn tones(sound: &[f32]) -> Vec<f32> {
     let count = sound.len();
     debug_assert!(count.is_power_of_two());
     let bits = count.trailing_zeros();
@@ -63,7 +63,7 @@ fn place_of(tone: f32) -> f32 {
 }
 
 /// How high the bar of each part of the tones is, from 0 to 1.
-fn bars(sound: &[f32], rate: f32) -> [f32; BARS] {
+pub fn bars(sound: &[f32], rate: f32) -> [f32; BARS] {
     let all = tones(sound);
     let step = rate / sound.len() as f32;
     let edge = |bar: usize| TONES[0] * (TONES[1] / TONES[0]).powf(bar as f32 / BARS as f32);

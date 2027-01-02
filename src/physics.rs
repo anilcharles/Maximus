@@ -183,6 +183,9 @@ impl Physics {
                         | Shape::Smoke
                         | Shape::Dust
                         | Shape::Sparks
+                        | Shape::Fire
+                        | Shape::Rain
+                        | Shape::Snow
                         | Shape::Camera
                         | Shape::Sun
                         | Shape::Sky
@@ -449,7 +452,9 @@ impl Physics {
     }
 
     fn handle(&self, index: usize) -> Option<RigidBodyHandle> {
-        *self.bodies.get(index)?
+        // Without scripts, only what falls is known by its place in the list.
+        let falls = || Some(self.falling.get(index)?.as_ref()?.handle);
+        self.bodies.get(index).copied().flatten().or_else(falls)
     }
 
     /// Where an object is after the last step, or where a script just put it.
@@ -1044,7 +1049,8 @@ impl Physics {
     pub fn place(&self, scene: &mut Scene, time: f32) {
         let objects = scene.objects.iter_mut().map(|object| &mut object.motion);
         let lights = scene.lights.iter_mut().map(|light| &mut light.motion);
-        for motion in objects.chain(lights) {
+        let emitters = (scene.emitters.iter_mut()).map(|emitter| &mut emitter.source.motion);
+        for motion in objects.chain(lights).chain(emitters) {
             let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };
@@ -1186,6 +1192,9 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         | Shape::Smoke
         | Shape::Dust
         | Shape::Sparks
+        | Shape::Fire
+        | Shape::Rain
+        | Shape::Snow
         | Shape::Camera
         | Shape::Sun
         | Shape::Sky

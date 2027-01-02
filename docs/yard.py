@@ -1,5 +1,5 @@
-"""Makes target/yard/Old Yard.json and target/yard/Yard by Night.json, which the website shows for models,
-physics, animation, sound, cameras and fire.
+"""Makes target/yard/Old Yard.json, Yard by Night.json and Yard in the Rain.json, which the website shows for models,
+physics, animation, sound, cameras, fire and rain.
 
 A yard in front of an old brick wall, with crates that fall when it plays, a fire and a few sounds. The models,
 the surfaces and the sky are from https://polyhaven.com, which are CC0. The sounds are made here. Needs Pillow.
@@ -254,9 +254,14 @@ def main():
             thing.update(power=0.12, color=[0.55, 0.7, 1], rotation=[-35, 48, 0])
         elif thing["name"] == "Sky":
             thing["sky"]["strength"] = 0.035
-        elif thing["name"] == "Firelight":
-            thing.update(power=20, reach=14, position=[-2, 0.42, 0.4], scale=[0.02] * 3, color=[1, 0.5, 0.2])
-    objects[:] = [thing for thing in objects if thing["name"] not in ("Smoke", "Camera", "Bucket")]
+        elif thing["name"] == "Sparks":
+            thing.update(power=0.6, particles={"weight": 0.35, "drag": 0.8, "swirl": 0.3, "on_hit": "bounce",
+                                               "lifetime": 1.5})
+    objects[:] = [thing for thing in objects if thing["name"] not in ("Smoke", "Camera", "Bucket", "Firelight")]
+    # The fire itself lights the yard, with no lamp in it.
+    objects.append({"name": "Flames", "shape": "fire", "position": [-2.0, 0.32, 0.4], "scale": [0.4, 0.1, 0.4],
+                    "color": [1, 0.25, 0.03], "power": 0.8, "reach": 1, "sway": 0.3,
+                    "particles": {"spread": 0.1, "drag": 1.5, "swirl": 0.15, "light": 12}})
     objects.append({"name": "Street Light", "shape": "lamp", "position": [-3.1, 3.0, -2.85], "scale": [0.02] * 3,
                     "color": [1, 0.7, 0.38], "power": 8, "reach": 12})
     scene["name"] = "Yard by Night"
@@ -264,6 +269,19 @@ def main():
     scene["view"] = {"from": [0.3, 1.15, 3.4], "to": [-2.9, 1.2, -1.6]}
     (OUT / "Yard by Night.json").write_text(json.dumps(scene, indent=1) + "\n")
     print(len(objects), "objects in", OUT / "Yard by Night.json")
+
+    # And in the rain, which has put out the fire.
+    objects[:] = [thing for thing in objects if thing["name"] not in ("Flames", "Sparks", "Firelight")]
+    objects.append({"name": "Rain", "shape": "rain", "position": [0, 5, 0], "scale": [24, 12, 24],
+                    "color": [0.75, 0.8, 0.85], "power": 1.5, "sway": 1,
+                    "particles": {"weight": 1, "drag": 1.2, "on_hit": "vanish", "around_camera": True}})
+    for thing in objects:
+        if thing["name"] == "Street Light":
+            thing.update(power=30)
+    scene["name"] = "Yard in the Rain"
+    scene["world"].update(exposure=1.8, wind=2.5, wind_direction=80)
+    (OUT / "Yard in the Rain.json").write_text(json.dumps(scene, indent=1) + "\n")
+    print(len(objects), "objects in", OUT / "Yard in the Rain.json")
 
 
 if __name__ == "__main__":
