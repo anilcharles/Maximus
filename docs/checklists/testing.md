@@ -211,6 +211,12 @@ Do these by hand:
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
    Select a cube, choose the character and its hand under Attached and press Move to the Bone. Move the cube, then the character:
    both keep together. Preview, play and Path Traced show it in the hand. Undo it all, save and open the scene again.
+   Play with a slope and stairs: each foot stands on what is under it, and the knees bend. Switch off Feet on Ground: they don't.
+   Give a character a walk that goes somewhere, a script that does nothing and Moves Object: it walks as far as
+   its steps go and stops at a wall. Let an enemy with a skeleton die while it holds something: its body falls, holds it still,
+   comes to rest and doesn't tremble. Let it die on stairs and beside a wall. Without Collapses it vanishes, and the player starts again at once. Walk slowly up stairs and a slope with
+   Footsteps: it keeps its speed and each step sounds once. Walk into a loose box that stands against a wall: it stops there. Die as the player:
+   the body falls, and after 3 seconds the game starts again.
 25. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
    it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.
    Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.

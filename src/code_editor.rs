@@ -157,11 +157,11 @@ impl Document {
         Ok(Some(self.objects.len() - 1))
     }
 
-    /// The ready-made player of older scenes can't be hurt. If nobody changed it, it gets today's
-    /// code.
+    /// The ready-made player of older scenes can't be hurt or doesn't collapse. If nobody changed it, it
+    /// gets today's code.
     fn renew_player(&mut self) {
         for script in &mut self.scripts {
-            if script.code == OLD_PLAYER {
+            if OLD_PLAYERS.contains(&script.code.as_str()) {
                 Arc::make_mut(script).code = PLAYER.into();
             }
         }
@@ -195,8 +195,11 @@ impl Document {
     }
 }
 
-/// The ready-made player before it had health.
-const OLD_PLAYER: &str = include_str!("player_script_old.rs");
+/// The ready-made player before it had health, and before it collapsed.
+const OLD_PLAYERS: [&str; 2] = [
+    include_str!("player_script_old.rs"),
+    include_str!("player_script_health.rs"),
+];
 
 impl Editor {
     pub fn code_act(&mut self, act: CodeAct) {
