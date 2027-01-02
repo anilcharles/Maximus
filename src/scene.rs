@@ -453,8 +453,8 @@ pub struct Character {
     pub rig: Arc<Rig>,
     /// What it plays. Scripts change this while the scene is shown.
     pub playing: SharedPlaying,
-    /// The places of its meshes in `Scene::meshes`. No other object has the same ones, because they
-    /// bend with it.
+    /// The places of its meshes in `Scene::meshes`. They bend with it, so only those of a
+    /// crowd that move the same way have the same ones.
     pub meshes: Vec<usize>,
     /// A ball around it, wherever its animations move it, in the space of the object.
     pub reach: (Vec3, f32),

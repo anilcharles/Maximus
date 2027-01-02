@@ -579,7 +579,7 @@ Trees and grass from the Add menu have a sway of 1, also in older scenes. For im
 their parts. The graphics card moves the vertices, so it needs no extra memory, and shadow maps, virtual shadow
 maps and virtualized geometry follow. Motion vectors do too, so that temporal upscaling doesn't smear.
 
-Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still, and impostors do too. With
+Not in it: rays, so bounced light, `manylights` and path tracing show plants standing still. Impostors lean as a whole, and their leaves don't tremble by themselves. With
 virtual shadow maps, pages with plants in them are drawn again in each frame. It costs nothing that can be
 measured in a small scene on the M1 Max, and about 3 ms in a large landscape. It is off in every preset but Cinematic. Switch it on in the Render tab, or with `--with high+wind`.
 
@@ -1142,13 +1142,19 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - The physical sky gives a level surface the right light to within 7%, but its horizon is bluer than a
   real one, and so is fog.
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
-  streaming and displacement by a material leave them out. How many a scene can have was not measured.
+  streaming and displacement by a material leave them out.
   On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
   So in the window and while `--bench` measures, those more than 6 m from the camera take turns: in each frame, at most about 200,000 of
   their triangles are prepared for rays, fewer if they have many meshes, and the nearer ones have a turn more often. In a crowd of 74 with 23,000
   triangles each, one 25 m away waits about 20 frames. Until then, bounced light and the shadows of `manylights` show it in its last
   pose, in the right place. Other shadows, path tracing and saved pictures are exact. How much faster that is on a Mac was not
   measured yet.
+- Each character that moves by itself needs its own copy of its meshes. When those don't all fit, as with about 75 detailed
+  ones on a graphics card with small buffers, the others share up to 16 copies for each look, animation and speed, each at
+  another place in the animation (`src/crowds.rs`). Their cloaks and hair then don't swing, and a script can't change what they play.
+  Those that have scripts, hold something, have swinging parts or play once get their own copy first. What a generator places
+  always shares if it has an animation, and is then drawn as whole meshes too, so thousands of them can be slow.
+  Without room for even one copy of each look, some stand still, and the log says how many.
 - The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same

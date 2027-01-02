@@ -74,7 +74,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
-    let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
+    let still = mesh.radius * scale;
+    let radius = still + sway_reach(object, center, still);
 
     // The bulb that is drawn around a lamp would block all of its light.
     let glows = materials[object.material].emission > 0.0;
@@ -86,7 +87,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if view == 0u && uses(USE_OCCLUSION) && seen[id.x] == 0u {
             continue;
         }
-        if view == 0u && is_impostor(stand_ins[id.x].impostor, center, radius)
+        if view == 0u && is_impostor(stand_ins[id.x].impostor, center, still)
             || is_voxels(stand_ins[id.x], view, views[view].detail, object.model) {
             continue;
         }
@@ -153,8 +154,9 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
-    let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
-    if is_impostor(stand_ins[id.x].impostor, center, radius)
+    let still = mesh.radius * scale;
+    let radius = still + sway_reach(object, center, still);
+    if is_impostor(stand_ins[id.x].impostor, center, still)
         || is_voxels(stand_ins[id.x], 0u, views[0].detail, object.model) || !in_view(0u, center, radius)
         || !could_be_seen(center, radius) {
         seen[id.x] = 0u;

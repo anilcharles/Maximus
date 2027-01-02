@@ -4530,6 +4530,48 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn impostors_lean_with_the_wind() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let mut scene = crate::scenes::by_name("outdoor").unwrap();
+        let sky = scene.sky.clone();
+        scene.sky = Arc::new(move |time| {
+            let mut sky = sky(time);
+            sky.weather.wind = 25.0;
+            sky
+        });
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut look = |settings: &str| {
+            let mut camera = (renderer.scene.path)(0.0);
+            camera.position.y += 6.0;
+            renderer.previous = None;
+            renderer.number = 0;
+            let frame = Frame {
+                camera,
+                settings: Settings::parse(&format!("low-upscaling+scale100{settings}")).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        // Pictures that stood still in the wind were 0.44 off, against 0.33 for both without it and when they lean.
+        let off = |a: &Picture, b: &Picture| {
+            let errors = a.coarse_error(b, 4);
+            errors.iter().map(|error| error.abs()).sum::<f32>() / errors.len() as f32
+        };
+        let calm = off(&look(""), &look("+impostors"));
+        let meshes = look("+wind");
+        let flat = look("+wind+impostors");
+        save_for_a_look(&meshes, "impostors-wind-without");
+        save_for_a_look(&flat, "impostors-wind-with");
+        let windy = off(&meshes, &flat);
+        println!("difference from the meshes: {calm} without wind, {windy} with it");
+        assert!(windy < calm * 1.1, "{calm}, {windy}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn voxels_look_like_the_leaves() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
         let size = SIZE * 3;

@@ -153,6 +153,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/animation.rs` | Clips, keys, and the values between them |
 | `src/skeleton.rs` | Bones, their animations, and fading, mixing and layering those |
 | `src/characters.rs` | What objects with a skeleton play, in the editor and in a game |
+| `src/crowds.rs` | Which characters of a large crowd share copies of their meshes |
 | `src/character_ui.rs` | How they look in the inspector |
 | `src/limbs.rs` | Legs that stand on slopes and steps, and which limbs a body falls with, found by the names and sizes of bones |
 | `src/ragdoll.rs` | How a body falls and comes to rest, with the joints between its limbs |
