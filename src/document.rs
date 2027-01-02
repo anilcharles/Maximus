@@ -1007,6 +1007,33 @@ pub struct World {
     pub weather: Weather,
     #[serde(flatten)]
     pub look: sky::Look,
+    #[serde(flatten)]
+    pub rubble: Rubble,
+}
+
+/// What happens to what broke off. A part of `World`.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rubble {
+    /// How long it lies around, in seconds. 0 if it stays. What is as large as a room always does.
+    #[serde(rename = "rubble_stays")]
+    pub stays: f32,
+    /// How many pieces of it there are at most, before the oldest go.
+    #[serde(rename = "rubble_most")]
+    pub most: f32,
+    /// Breaking and explosions are heard without giving any object a sound.
+    #[serde(rename = "rubble_sounds")]
+    pub sounds: bool,
+}
+
+impl Default for Rubble {
+    fn default() -> Self {
+        Self {
+            stays: 0.0,
+            most: 4000.0,
+            sounds: true,
+        }
+    }
 }
 
 impl Default for World {
@@ -1016,6 +1043,7 @@ impl Default for World {
             exposure: 1.0,
             weather: Weather::default(),
             look: sky::Look::default(),
+            rubble: Rubble::default(),
         }
     }
 }

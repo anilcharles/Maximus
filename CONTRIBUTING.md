@@ -176,6 +176,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/destruction.rs` | Buildings and things that break while a scene plays: pieces, what falls, explosions and dust |
 | `src/fracture.rs` | Cutting an object into the pieces it can break into, and what concrete, brick or glass can take |
 | `src/loads.rs` | How much weight every joint between pieces carries, which decides if a damaged building stands |
+| `src/breaking_sounds.rs` | What breaking, falling and explosions sound like, computed without files |
 | `src/breaking_ui.rs`, `src/breaking_tools.rs` | How breaking looks in the inspector, and what AI tools can do with it |
 | `src/routes.rs` | Ways around walls for enemies and everyone else who walks |
 | `src/animation.rs` | Clips, keys, and the values between them |

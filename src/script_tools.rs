@@ -973,8 +973,8 @@ mod tests {
     #[test]
     fn the_guide_for_scripts_is_short_enough() {
         let guide = super::guide();
-        // Claude Code puts a longer answer into a file, where it is easily missed.
-        assert!(guide.len() < 45_000, "{}", guide.len());
+        // Claude Code puts an answer of more than 50,000 characters into a file, where it is easily missed.
+        assert!(guide.len() < 47_000, "{}", guide.len());
         // Every kind, what it can do, and how to start each.
         for known in [
             "pub trait Script",

@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    document::{Document, Object, Shape, World},
+    document::{Document, Object, Rubble, Shape, World},
     scene::{Sky, SkyMap},
 };
 
@@ -303,6 +303,8 @@ pub struct Lighting {
     pub weather: Weather,
     #[serde(flatten)]
     pub look: Look,
+    #[serde(flatten)]
+    pub rubble: Rubble,
 }
 
 impl Default for Lighting {
@@ -327,6 +329,7 @@ impl Default for Lighting {
             exposure: world.exposure,
             weather: world.weather,
             look: world.look,
+            rubble: world.rubble,
         }
     }
 }
@@ -358,6 +361,7 @@ impl Lighting {
             exposure: self.exposure,
             weather: self.weather,
             look: self.look,
+            rubble: self.rubble,
         }
     }
 
@@ -397,6 +401,7 @@ impl Document {
             exposure: self.world.exposure,
             weather: self.world.weather,
             look: self.world.look,
+            rubble: self.world.rubble,
             ..Lighting::default()
         };
         if let Some(sun) = self.objects.iter().find(|o| o.shape == Shape::Sun) {

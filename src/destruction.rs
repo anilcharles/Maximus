@@ -26,7 +26,8 @@ use rapier3d::{
 };
 
 use crate::{
-    document::{Body, Document, Library, Object, Shape},
+    breaking_sounds::{Kind as Noises, Noise},
+    document::{Body, Document, Library, Object, Rubble, Shape},
     fracture::{At, Breaks, Cut, Patch, REACH, Substance},
     loads::{Bond, Loads, Question},
     particle_settings::{Kind, ParticleSettings, SharedSaid, Timing},
@@ -38,6 +39,8 @@ use crate::{
 /// out takes longer for a large building, and the game doesn't wait for it.
 const LATER: u32 = 2;
 const LATER_FOR: u32 = 400;
+/// The colors of dust: of concrete, stone and glass, of brick, and of wood.
+const DUSTS: [[f32; 3]; 3] = [[0.52, 0.49, 0.45], [0.46, 0.31, 0.25], [0.45, 0.36, 0.25]];
 /// A check on a thread of its own, which gives back the loads and the joints that carry too much.
 type Checking = JoinHandle<(Loads, Vec<u32>)>;
 /// As long as nothing broke, there is no hurry: the first check takes longest.
@@ -61,6 +64,22 @@ const MANY: usize = 1500;
 /// Whatever falls this far is gone.
 const LOWEST: f32 = -1000.0;
 const GONE: u32 = u32::MAX;
+/// What is heavier than this, in kilograms, never counts as rubble that can go.
+const LARGE: f32 = 8000.0;
+/// How many steps rubble takes to shrink away.
+const SHRINKS: u32 = 45;
+/// So many joules take one health from somebody who is hit.
+const HURTS: f32 = 25.0;
+/// Steps between two times that somebody is hurt.
+const SPARED: u32 = 15;
+
+/// What scripts are told.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Breakage {
+    Broke(usize),
+    /// Who was hit, for how much, and by which object.
+    Hit(usize, f32, usize),
+}
 
 /// How far an explosion can reach, in meters.
 pub const RADII: std::ops::RangeInclusive<f32> = 0.0..=50.0;
@@ -111,6 +130,8 @@ struct Part {
     start: Pose,
     /// Nothing of it is missing, and all of it moves together.
     is_whole: bool,
+    /// Scripts know that it broke or fell.
+    is_told: bool,
     /// Others hit the object itself and not its pieces.
     has_own_collider: bool,
     /// A script moves it, or it is gone. Then it is like any other object.
@@ -143,6 +164,9 @@ struct Chunk {
     is_resting: bool,
     /// The body belongs to an object, or to a building. Otherwise it goes with its last piece.
     is_lasting: bool,
+    /// In which step it came to rest, and began to shrink.
+    rests_since: u32,
+    shrinks_since: Option<u32>,
 }
 
 /// Steel bars that still hold two parts together after the concrete broke.
@@ -180,12 +204,21 @@ pub struct Breaking {
     changed: Vec<[Vec3; 2]>,
     /// The last clouds of dust: when, where and how large.
     puffs: VecDeque<(f32, Vec3, f32)>,
+    /// What was heard a moment ago, with the step in which it was.
+    noises: VecDeque<(u32, Noise)>,
+    last_noise: u32,
+    news: Vec<Breakage>,
+    /// Something may have broken or fallen that scripts don't know about yet.
+    has_news: bool,
+    /// When somebody was hit last.
+    hurt: HashMap<usize, u32>,
+    rubble: Rubble,
     /// How fast everything was before the last step.
     speeds: HashMap<RigidBodyHandle, (Vector, Vector)>,
     random: Option<Random>,
     steps: u32,
     /// What the clouds of dust and the flashes know about when to come.
-    pub dust: SharedSaid,
+    pub dust: [SharedSaid; 3],
     pub flash: SharedSaid,
 }
 
@@ -228,6 +261,71 @@ fn rectangle(middle: Vec3, normal: Vec3, size: Vec3) -> Patch {
     }
 }
 
+/// How many objects are one building with this one, without it. Found without playing.
+pub fn building(document: &Document, library: &Library, index: usize) -> usize {
+    let stands = |object: &Object| {
+        object.body == Body::Fixed && !object.hidden && object.breaks.is_some() && can_break(object)
+    };
+    if !document.objects.get(index).is_some_and(stands) {
+        return 0;
+    }
+    let all = document.objects.iter().enumerate();
+    let all = all.filter(|(_, object)| stands(object));
+    let all = all.filter_map(|(number, object)| {
+        let cut = library.cut(object, &object.breaks?)?;
+        let (place, turn) = (object.position, crate::document::turn_of(object.rotation));
+        let boxes = cut.fragments.iter().map(|fragment| {
+            let at = At {
+                fragment,
+                place,
+                turn,
+            };
+            let [low, high] = at.corners();
+            [low - REACH, high + REACH]
+        });
+        let boxes: Vec<[Vec3; 2]> = boxes.collect();
+        let around = boxes.iter().fold([Vec3::MAX, Vec3::MIN], |around, one| {
+            [around[0].min(one[0]), around[1].max(one[1])]
+        });
+        Some((number, place, turn, cut, boxes, around))
+    });
+    let all: Vec<_> = all.collect();
+    let meets = |a: &[Vec3; 2], b: &[Vec3; 2]| a[0].cmple(b[1]).all() && b[0].cmple(a[1]).all();
+    let touches = |a: usize, b: usize| {
+        let (one, other) = (&all[a], &all[b]);
+        let near = |(number, own): &(usize, &[Vec3; 2])| {
+            let others = other.4.iter().enumerate();
+            let mut others = others.filter(|(_, theirs)| meets(own, theirs));
+            others.any(|(theirs, _)| {
+                let a = At {
+                    fragment: &one.3.fragments[*number],
+                    place: one.1,
+                    turn: one.2,
+                };
+                let b = At {
+                    fragment: &other.3.fragments[theirs],
+                    place: other.1,
+                    turn: other.2,
+                };
+                a.touch(&b).is_some()
+            })
+        };
+        meets(&one.5, &other.5) && one.4.iter().enumerate().any(|own| near(&own))
+    };
+    let Some(first) = all.iter().position(|one| one.0 == index) else {
+        return 0;
+    };
+    let mut left: Vec<usize> = (0..all.len()).filter(|one| *one != first).collect();
+    let mut line = vec![first];
+    let mut count = 0;
+    while let Some(own) = line.pop() {
+        let found: Vec<usize> = left.extract_if(.., |other| touches(own, *other)).collect();
+        count += found.len();
+        line.extend(found);
+    }
+    count
+}
+
 impl Breaking {
     /// Nothing if nothing in the scene can break or explode. `bodies` are those of the objects.
     pub fn new(
@@ -238,6 +336,7 @@ impl Breaking {
     ) -> Option<Self> {
         let mut new = Self {
             random: Some(Random::new(11)),
+            rubble: document.world.rubble,
             ..Self::default()
         };
         library.cuts.start();
@@ -300,6 +399,7 @@ impl Breaking {
             pieces: first..self.pieces.len() as u32,
             start,
             is_whole: true,
+            is_told: false,
             has_own_collider: true,
             is_left: false,
         });
@@ -352,6 +452,8 @@ impl Breaking {
             slow_steps: 0,
             is_resting: false,
             is_lasting: true,
+            rests_since: 0,
+            shrinks_since: None,
         });
         self.of_body.insert(handle, chunk);
         for piece in pieces {
@@ -527,6 +629,8 @@ impl Breaking {
                 slow_steps: 0,
                 is_resting: false,
                 is_lasting: true,
+                rests_since: 0,
+                shrinks_since: None,
             });
             self.of_body.insert(handle, chunk);
             let own = pieces.clone().map(|piece| {
@@ -731,7 +835,16 @@ impl Breaking {
         }
         let place = self.chunk_pose(world, own.chunk, between) * part.start;
         let (turn, place) = (turn_of(&place), plain(place.translation));
-        Mat4::from_rotation_translation(turn, place - turn * part.cut.shift)
+        let shown = Mat4::from_rotation_translation(turn, place - turn * part.cut.shift);
+        let Some(since) = self.chunks[own.chunk as usize].shrinks_since else {
+            return shown;
+        };
+        let size = 1.0 - ((self.steps - since) as f32 + between) / SHRINKS as f32;
+        let middle = plain(self.chunk_pose(world, own.chunk, between) * vector(own.middle));
+        Mat4::from_translation(middle)
+            * Mat4::from_scale(Vec3::splat(size.max(TINY)))
+            * Mat4::from_translation(-middle)
+            * shown
     }
 
     /// Where an object is that stood still and broke or fell, for scripts.
@@ -752,27 +865,30 @@ impl Breaking {
         Some((plain(place * point), turn))
     }
 
-    /// The dust of what breaks, and the flashes of explosions, each with when it comes.
-    pub fn clouds(&self) -> [(Object, SharedSaid); 2] {
-        let dust = Object {
-            name: "Dust of what breaks".into(),
-            color: [0.52, 0.49, 0.45],
-            power: 0.5,
-            reach: 3.0,
-            particles: Some(ParticleSettings {
-                timing: Timing::Script,
-                burst: 26.0,
-                lifetime: 1.3,
-                spread: 1.0,
-                size: 1.6,
-                drag: 2.2,
-                swirl: 0.5,
-                weight: 0.02,
-                end_size: 2.2,
-                ..ParticleSettings::new(Kind::Smoke)
-            }),
-            ..Object::new(Shape::Smoke)
-        };
+    /// The dust of what breaks in its colors, and the flashes of explosions, each with when it comes.
+    pub fn clouds(&self) -> Vec<(Object, SharedSaid)> {
+        let dust = DUSTS.iter().zip(&self.dust).map(|(color, said)| {
+            let dust = Object {
+                name: "Dust of what breaks".into(),
+                color: *color,
+                power: 0.35,
+                reach: 3.0,
+                particles: Some(ParticleSettings {
+                    timing: Timing::Script,
+                    burst: 22.0,
+                    lifetime: 1.5,
+                    spread: 1.0,
+                    size: 1.5,
+                    drag: 2.2,
+                    swirl: 0.5,
+                    weight: 0.03,
+                    end_size: 2.4,
+                    ..ParticleSettings::new(Kind::Smoke)
+                }),
+                ..Object::new(Shape::Smoke)
+            };
+            (dust, said.clone())
+        });
         let flash = Object {
             name: "Flash of an explosion".into(),
             power: 1.0,
@@ -789,12 +905,92 @@ impl Breaking {
             }),
             ..Object::new(Shape::Fire)
         };
-        [(dust, self.dust.clone()), (flash, self.flash.clone())]
+        dust.chain([(flash, self.flash.clone())]).collect()
+    }
+
+    /// What was heard in the last moments, the oldest first.
+    pub fn noises(&self) -> impl Iterator<Item = &Noise> {
+        self.noises.iter().map(|(_, noise)| noise)
+    }
+
+    /// What scripts don't know yet.
+    pub fn take_news(&mut self) -> Vec<Breakage> {
+        std::mem::take(&mut self.news)
+    }
+
+    /// How much of the building that it belongs to still stands, from 0 to 1. Something loose is there as a
+    /// whole or not at all.
+    pub fn standing(&self, object: usize) -> f32 {
+        let Some(part) = self.part_of(object) else {
+            return if self.is_gone(object) { 0.0 } else { 1.0 };
+        };
+        let thing = &self.things[part.thing as usize];
+        match thing.standing {
+            Some(chunk) => {
+                self.chunks[chunk as usize].pieces.len() as f32 / thing.pieces.len().max(1) as f32
+            }
+            None => f32::from(u8::from(part.is_whole)),
+        }
+    }
+
+    /// It came off a building, or a part of it did.
+    fn has_fallen(&self, part: &Part) -> bool {
+        let standing = self.things[part.thing as usize].standing;
+        standing.is_some_and(|standing| {
+            !part.is_whole || self.pieces[part.pieces.start as usize].chunk != standing
+        })
+    }
+
+    fn tell(&mut self) {
+        if !std::mem::take(&mut self.has_news) {
+            return;
+        }
+        for number in 0..self.parts.len() {
+            let part = &self.parts[number];
+            if !part.is_told && !part.is_left && (!part.is_whole || self.has_fallen(part)) {
+                self.news.push(Breakage::Broke(part.object));
+                self.parts[number].is_told = true;
+            }
+        }
+    }
+
+    /// Something that is heard. Many at the same place and time sound like one.
+    fn sounds(&mut self, kind: Noises, at: Vec3, loud: f32) {
+        let loud = loud.min(1.0);
+        let (apart, far) = match kind {
+            Noises::Rumbles => (150, 40.0),
+            Noises::Explosion => (2, 2.0),
+            _ => (8, 7.0),
+        };
+        let now = self.steps;
+        self.noises.retain(|(when, _)| now - when < 180);
+        let mut known = self.noises.iter().rev();
+        let is_heard = known.any(|(when, noise)| {
+            noise.kind == kind
+                && now - when < apart
+                && noise.at.distance(at) < far
+                && noise.loud >= loud * 0.5
+        });
+        if loud < 0.04 || is_heard || !self.rubble.sounds {
+            return;
+        }
+        self.last_noise += 1;
+        let (number, pitch) = (self.last_noise, 0.88 + 0.26 * self.chance());
+        // Something large sounds deeper.
+        let pitch = pitch * (1.15 - 0.3 * loud);
+        let noise = Noise {
+            number,
+            kind,
+            at,
+            loud,
+            pitch,
+        };
+        self.noises.push_back((now, noise));
     }
 
     /// If something of an object came off, or if it exploded.
     pub fn is_broken(&self, object: usize) -> bool {
-        self.part_of(object).is_some_and(|part| !part.is_whole)
+        (self.part_of(object)).is_some_and(|part| !part.is_whole || self.has_fallen(part))
             || self.explosives.get(&object).is_some_and(|one| one.is_gone)
     }
 
@@ -951,6 +1147,8 @@ impl Breaking {
         }
         self.check_loads(world, pushes, time);
         self.rest(world);
+        self.shrink(world);
+        self.tell();
     }
 
     /// The piece of an object that is nearest to a place.
@@ -979,6 +1177,7 @@ impl Breaking {
             at: Vec3,
         }
         let mut hits = Vec::new();
+        let mut hurts = Vec::new();
         let mut lying = Vec::new();
         let counts = |mark: Option<(usize, Option<u32>)>| {
             mark.is_some_and(|(object, _)| {
@@ -1026,6 +1225,20 @@ impl Breaking {
                 }
             }
             if speed >= FAST {
+                for (side, other, collider) in
+                    [(sides[0], sides[1], other), (sides[1], sides[0], one)]
+                {
+                    // Who walks is hit by what flies, and not by what they walk against.
+                    let (Some((who, _)), Some((by, _))) = (side, other) else {
+                        continue;
+                    };
+                    let flies = (collider.parent())
+                        .and_then(|body| self.speeds.get(&body))
+                        .is_some_and(|(along, _)| along.length() > 2.5);
+                    if flies && !self.of_object.contains_key(&who) {
+                        hurts.push((who, 0.5 * size * speed / HURTS, by));
+                    }
+                }
                 hits.push(Hit {
                     sides,
                     energy: 0.5 * size * speed,
@@ -1040,8 +1253,19 @@ impl Breaking {
                 *pushes.entry(piece).or_insert(Vec3::ZERO) += push;
             }
         }
+        for (who, damage, by) in hurts {
+            let now = self.steps;
+            let is_spared = self.hurt.get(&who).is_some_and(|when| now - when < SPARED);
+            if damage >= 3.0 && !is_spared {
+                self.hurt.insert(who, now);
+                self.news.push(Breakage::Hit(who, damage.round(), by));
+            }
+        }
         let mut cuts: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for hit in hits {
+            if hit.energy > 1500.0 {
+                self.sounds(Noises::Lands, hit.at, (hit.energy / 250_000.0).sqrt());
+            }
             for (object, piece) in hit.sides.into_iter().flatten() {
                 if hit.speed > FUSE {
                     self.set_off(world, object);
@@ -1059,7 +1283,18 @@ impl Breaking {
                 let Some(first) = piece else {
                     continue;
                 };
-                self.puff(time, hit.at, hit.energy / 40_000.0);
+                let of = part.breaks.substance;
+                self.puff(
+                    time,
+                    hit.at,
+                    (hit.energy / 60_000.0).sqrt().min(hit.energy / 20_000.0),
+                    of,
+                );
+                self.sounds(
+                    Noises::Breaks(of),
+                    hit.at,
+                    (hit.energy / 30_000.0).sqrt().max(0.12),
+                );
                 // From the hit outwards, and not everything: that leaves larger parts whole.
                 let mut seen = HashSet::from([first]);
                 let mut line = VecDeque::from([first]);
@@ -1100,23 +1335,33 @@ impl Breaking {
     }
 
     /// A cloud of dust. 1 is a large one.
-    fn puff(&mut self, time: f32, at: Vec3, size: f32) {
-        if size < 0.05 {
+    fn puff(&mut self, time: f32, at: Vec3, size: f32, of: Substance) {
+        // Glass has no dust worth seeing.
+        if size < 0.05 || of == Substance::Glass {
             return;
         }
-        let size = (0.5 + size).min(3.0);
+        let size = (0.4 + size).min(4.5);
+        self.puffs.retain(|(when, ..)| time - when < 1.5);
+        // Only so many clouds are seen at once, so the small ones of a collapse make room for the large ones.
+        if self.puffs.len() > 24 && size < 0.5 + (self.puffs.len() - 24) as f32 * 0.06 {
+            return;
+        }
         // Clouds on top of each other look like one.
-        self.puffs.retain(|(when, ..)| time - when < 0.15);
-        let mut known = self.puffs.iter();
-        if known.any(|(_, place, large)| *large >= size && place.distance(at) < size) {
+        let mut known = self.puffs.iter().rev();
+        if known.any(|(when, place, large)| {
+            time - when < 0.3 && *large >= size && place.distance(at) < size
+        }) {
             return;
         }
         self.puffs.push_back((time, at, size));
         let place = Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::IDENTITY, at);
-        let mut said = self
-            .dust
-            .write()
-            .unwrap_or_else(|broken| broken.into_inner());
+        let mut said = self.dust[match of {
+            Substance::Brick => 1,
+            Substance::Wood => 2,
+            _ => 0,
+        }]
+        .write()
+        .unwrap_or_else(|broken| broken.into_inner());
         said.burst(f64::from(time), place);
     }
 
@@ -1167,6 +1412,9 @@ impl Breaking {
         if let Some(explosive) = self.explosives.get_mut(&object) {
             explosive.is_gone = true;
         }
+        if self.part_of(object).is_none() {
+            self.news.push(Breakage::Broke(object));
+        }
         self.waiting.push_back((at, radius));
         true
     }
@@ -1207,16 +1455,20 @@ impl Breaking {
             .filter(|(_, explosive)| !explosive.is_gone)
             .map(|(object, _)| *object)
             .collect();
+        // What broke, and where that was first.
+        let mut broke: BTreeMap<Substance, Vec3> = BTreeMap::new();
         for (chunk, pieces) in near {
             let mut cut = Vec::new();
-            for &(piece, far, _) in &pieces {
+            for &(piece, far, middle) in &pieces {
                 let part = &self.parts[self.pieces[piece as usize].part as usize];
-                let strength = part.breaks.strength.sqrt() * part.breaks.substance.withstands();
+                let of = part.breaks.substance;
+                let strength = part.breaks.strength.sqrt() * of.withstands();
                 for place in 0..self.pieces[piece as usize].bonds.len() {
                     let bond = self.pieces[piece as usize].bonds[place];
                     if !self.broken[bond as usize] && self.chance() < 1.6 - far * strength / size {
                         self.broken[bond as usize] = true;
                         cut.push(bond);
+                        broke.entry(of).or_insert(middle);
                     }
                 }
             }
@@ -1275,7 +1527,12 @@ impl Breaking {
                 self.fuses.push((self.steps + later as u32, object));
             }
         }
-        self.puff(time, at, radius / 2.0);
+        self.puff(time, at, radius / 3.0, Substance::Concrete);
+        for (of, place) in broke {
+            self.puff(time, place, radius / 5.0, of);
+            self.sounds(Noises::Breaks(of), place, 0.3 + radius / 12.0);
+        }
+        self.sounds(Noises::Explosion, at, 0.35 + radius / 10.0);
         let size = Vec3::splat(radius * 0.3);
         let place = Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, at);
         let mut flash = self
@@ -1330,6 +1587,8 @@ impl Breaking {
         self.give_colliders(world, part);
         let own = &mut self.parts[part as usize];
         own.is_whole = false;
+        self.has_news = true;
+        let own = &self.parts[part as usize];
         let pieces = own.pieces.clone();
         let middles = pieces.map(|piece| self.pieces[piece as usize].middle);
         let corners = middles.fold([Vec3::MAX, Vec3::MIN], |[low, high], middle| {
@@ -1396,6 +1655,19 @@ impl Breaking {
         let along = before.0 * 0.7 + after.0 * 0.3;
         let turning = before.1 * 0.7 + after.1 * 0.3;
         let mut opened = Vec::new();
+        self.has_news = true;
+        let weight = |group: &Vec<u32>| -> f32 {
+            group
+                .iter()
+                .map(|piece| self.pieces[*piece as usize].mass)
+                .sum()
+        };
+        let falls: f32 = leaving.iter().map(weight).sum();
+        if stands && falls > LARGE {
+            let first = self.pieces[leaving[0][0] as usize].middle;
+            let at = plain(place * vector(first));
+            self.sounds(Noises::Rumbles, at, (falls / 150_000.0).sqrt());
+        }
         for group in leaving {
             let body = RigidBodyBuilder::dynamic()
                 .pose(place)
@@ -1419,6 +1691,8 @@ impl Breaking {
                 slow_steps: 0,
                 is_resting: false,
                 is_lasting: false,
+                rests_since: 0,
+                shrinks_since: None,
             });
             self.of_body.insert(new, number);
             opened.extend(parts);
@@ -1583,8 +1857,16 @@ impl Breaking {
                     for &bond in &cut {
                         self.broken[bond as usize] = true;
                     }
-                    let first = self.bonds[cut[0] as usize].middle;
-                    self.puff(time, first, 0.1 + cut.len() as f32 / 30.0);
+                    // All along the crack.
+                    let size = 0.1 + cut.len() as f32 / 40.0;
+                    for &bond in cut.iter().step_by(cut.len().div_ceil(12)) {
+                        let bond = &self.bonds[bond as usize];
+                        let of = self.pieces[bond.a as usize].part;
+                        let of = self.parts[of as usize].breaks.substance;
+                        let middle = bond.middle;
+                        self.puff(time, middle, size, of);
+                        self.sounds(Noises::Breaks(of), middle, 0.15 + cut.len() as f32 / 60.0);
+                    }
                     self.wake_near_bonds(world, &cut);
                     self.split(world, standing, &cut);
                 }
@@ -1660,13 +1942,59 @@ impl Breaking {
                 || body.linvel().length() < SLOW && body.angvel().length() < 2.0 * SLOW;
             chunk.slow_steps = if is_slow { chunk.slow_steps + hurry } else { 0 };
             if chunk.slow_steps > SLOW_STEPS {
-                chunk.is_resting = true;
+                (chunk.is_resting, chunk.rests_since) = (true, self.steps);
                 body.set_body_type(RigidBodyType::Fixed, false);
                 let at = plain(body.center_of_mass());
                 self.changed.push([at - 1.0, at + 1.0]);
             }
         }
         for piece in lost {
+            self.take_piece(world, piece);
+        }
+    }
+
+    /// Lets the oldest rubble go when there is too much of it, or when its time is over.
+    fn shrink(&mut self, world: &mut PhysicsWorld) {
+        let Rubble { stays, most, .. } = self.rubble;
+        let now = self.steps;
+        // Nobody sees it a moment later.
+        if now.is_multiple_of(10) {
+            let small = |chunk: &Chunk| {
+                let weight = |piece: &u32| self.pieces[*piece as usize].mass;
+                chunk.is_resting
+                    && !chunk.is_lasting
+                    && chunk.shrinks_since.is_none()
+                    && chunk.pieces.iter().map(weight).sum::<f32>() < LARGE
+            };
+            let chunks = self.chunks.iter().enumerate();
+            let mut lie: Vec<_> = chunks
+                .filter(|(_, chunk)| small(chunk))
+                .map(|(number, chunk)| (chunk.rests_since, number, chunk.pieces.len()))
+                .collect();
+            lie.sort_unstable();
+            let mut count: usize = lie.iter().map(|(.., pieces)| pieces).sum();
+            for (since, number, pieces) in lie {
+                let is_over = stays > 0.0 && (now - since) as f32 * STEP > stays;
+                if !is_over && count as f32 <= most {
+                    break;
+                }
+                count -= pieces;
+                let chunk = &mut self.chunks[number];
+                chunk.shrinks_since = Some(now);
+                if let Some(body) = world.bodies.get_mut(chunk.handle) {
+                    body.set_enabled(false);
+                }
+            }
+        }
+        let gone = self.chunks.iter().filter(|chunk| {
+            chunk
+                .shrinks_since
+                .is_some_and(|since| now - since >= SHRINKS)
+        });
+        let gone: Vec<u32> = gone
+            .flat_map(|chunk| chunk.pieces.iter().copied())
+            .collect();
+        for piece in gone {
             self.take_piece(world, piece);
         }
     }
@@ -1690,7 +2018,8 @@ impl Breaking {
 
     /// Lets rubble move again that is as near as `far`.
     pub fn wake(&mut self, world: &mut PhysicsWorld, at: Vec3, far: f32) {
-        for chunk in self.chunks.iter_mut().filter(|chunk| chunk.is_resting) {
+        let lies = |chunk: &&mut Chunk| chunk.is_resting && chunk.shrinks_since.is_none();
+        for chunk in self.chunks.iter_mut().filter(lies) {
             let body = &mut world.bodies[chunk.handle];
             let size = (body.mass() / 2000.0).max(0.0).cbrt();
             if plain(body.center_of_mass()).distance(at) < far + size {
@@ -1913,6 +2242,52 @@ pub mod tests {
     }
 
     #[test]
+    fn a_collapse_is_heard_and_told_and_its_rubble_goes_away() {
+        let mut document = house(1, [1, 1]);
+        document.world.rubble.stays = 1.0;
+        let roof = document
+            .objects
+            .iter()
+            .position(|one| one.name.starts_with("Floor"));
+        let roof = roof.unwrap();
+        let others = building(&document, &Library::new(), roof);
+        assert_eq!(others, document.objects.len() - 2);
+        assert_eq!(building(&document, &Library::new(), 0), 0);
+        let mut physics = start(&document);
+        physics.advance(0.5);
+        assert!(physics.take_news().is_empty() && physics.standing(roof) == 1.0);
+        assert_eq!(physics.breaking().unwrap().noises().count(), 0);
+        for x in [0.0, 4.0] {
+            physics.explode(vec3(x, 1.4, 2.25), 8.0);
+        }
+        physics.advance(1.0);
+        let kinds: Vec<_> = (physics.breaking().unwrap().noises())
+            .map(|noise| noise.kind)
+            .collect();
+        assert!(kinds.contains(&Noises::Explosion) && kinds.contains(&Noises::Rumbles));
+        assert!(
+            kinds.contains(&Noises::Breaks(Substance::Concrete)),
+            "{kinds:?}"
+        );
+        assert!(kinds.len() < 60, "{}", kinds.len());
+        let news = physics.take_news();
+        let told = news.iter().filter(|one| **one == Breakage::Broke(roof));
+        assert_eq!(told.count(), 1);
+        assert!(physics.is_broken(roof) && physics.standing(roof) < 0.3);
+        let left = |physics: &Physics| {
+            let pieces = physics.breaking().unwrap().pieces.iter();
+            pieces.filter(|piece| piece.chunk != GONE).count()
+        };
+        let before = left(&physics);
+        physics.advance(9.0);
+        assert!(
+            left(&physics) < before / 3,
+            "{} of {before}",
+            left(&physics)
+        );
+    }
+
+    #[test]
     fn what_a_script_moves_leaves_the_building() {
         let document = house(1, [1, 1]);
         let mut physics = start(&document);
@@ -1953,6 +2328,6 @@ pub mod tests {
         physics.place(&mut scene, 1.0);
         assert!(seen(&scene, 1.0) > document.objects.len() + 20);
         assert_eq!(scene.meshes.len(), meshes);
-        assert_eq!(scene.emitters.len(), 2);
+        assert_eq!(scene.emitters.len(), 4);
     }
 }

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{mesh::Mesh, random::Random};
 
 /// What a breakable object is made of. It decides how strong it is, and how it breaks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Substance {
     /// With steel bars inside, which hold on for a while after it broke.

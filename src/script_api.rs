@@ -27,6 +27,10 @@ pub trait Script: Settings {
     #[allow(unused_variables)]
     fn hurt(&mut self, me: Object, damage: f32, by: Object) {}
 
+    /// When it broke, exploded, or fell with a part of its building. It comes once.
+    #[allow(unused_variables)]
+    fn broke(&mut self, me: Object) {}
+
     /// For `Game`.
     #[doc(hidden)]
     fn __died(&mut self, _who: Object) {}
@@ -2281,9 +2285,14 @@ impl Object {
         unsafe { host::explode(self.0, 0.0, 0.0, 0.0, 0.0) != 0 }
     }
 
-    /// If pieces of it came off, or it exploded.
+    /// If pieces of it came off, it fell with a part of its building, or it exploded.
     pub fn is_broken(self) -> bool {
         unsafe { host::is_broken(self.0) != 0 }
+    }
+
+    /// How much of the building that it is a part of still stands, from 0 to 1.
+    pub fn standing(self) -> f32 {
+        unsafe { host::standing(self.0) }
     }
 
     /// Lets its particles come out at once, as many as Burst says. False for dust, rain, snow and others
@@ -2485,9 +2494,30 @@ pub struct Hit {
 
 /// Something explodes there. It reaches `radius` meters, pushes what is loose and sets off what is Explosive.
 /// Concrete breaks up to half of that: 0.5 is a bullet, 3 a grenade, 6 breaks a column. It hurts nobody:
-/// do that yourself.
+/// see `explosion_by`. Flying rubble calls `hurt` by itself.
 pub fn explosion(place: Vec3, radius: f32) {
     unsafe { host::explode(NOTHING, place.x, place.y, place.z, radius) };
+}
+
+/// The same, and it calls `hurt` for everything with a script, with this damage in the middle and less further
+/// away. Who is behind a wall is spared.
+pub fn explosion_by(by: Object, place: Vec3, radius: f32, damage: f32) {
+    let mut known = HashSet::new();
+    for script in all() {
+        let who = script.object;
+        if script.is_model || script.gone.get() || !known.insert(who.0) {
+            continue;
+        }
+        let way = who.position() - place;
+        let far = way.length();
+        // From a bit above, where the ground isn't in the way.
+        let from = place + Vec3::Y * 0.3;
+        let hit = ray(from, who.position() - from, far, Some(by));
+        if far < radius && hit.is_none_or(|hit| hit.object == who) {
+            who.hurt(damage * (1.0 - far / radius), by);
+        }
+    }
+    explosion(place, radius);
 }
 
 /// The first thing from a place in one direction, up to `far` meters away. `without` is not hit,
@@ -2977,6 +3007,7 @@ mod host {
         pub fn body(object: u32, what: u32) -> u32;
         pub fn explode(object: u32, x: f32, y: f32, z: f32, radius: f32) -> u32;
         pub fn is_broken(object: u32) -> u32;
+        pub fn standing(object: u32) -> f32;
         pub fn particles(object: u32, what: u32, amount: f32) -> u32;
         pub fn burst_at(
             object: u32,
@@ -3373,6 +3404,24 @@ extern "C" fn maximus_pressed() {
             script.script.borrow_mut().__pressed(screen, button);
         }
     }
+    do_later();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn maximus_broke(object: u32) {
+    for script in own(Object(object)) {
+        if !script.gone.get() && script.started.get() && !LEAVES.get() {
+            runs(script.object);
+            script.script.borrow_mut().broke(Object(object));
+        }
+    }
+    do_later();
+}
+
+/// Something heavy flew against it.
+#[unsafe(no_mangle)]
+extern "C" fn maximus_hit(who: u32, damage: f32, by: u32) {
+    Object(who).hurt(damage, Object(by));
     do_later();
 }
 

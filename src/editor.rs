@@ -547,6 +547,8 @@ pub struct Editor {
     /// The document that the last scene was made from.
     sent: Document,
     sent_moves: Moves,
+    /// How many objects are one building with the selected one: for which object, and after how many steps.
+    building: Option<(usize, usize, Object, usize)>,
     pub undo: Vec<Document>,
     pub redo: Vec<Document>,
     /// The last one is the main one, which the inspector shows.
@@ -774,6 +776,7 @@ impl Editor {
             document,
             path: None,
             example: None,
+            building: None,
             undo: Vec::new(),
             redo: Vec::new(),
             selected: vec![1],
@@ -1066,6 +1069,21 @@ impl Editor {
         self.player.is_none()
             && self.example.is_none()
             && (self.document != self.saved || self.scenes.is_unsaved())
+    }
+
+    /// How many other objects are one building with this one. Looked for again once something changed.
+    pub fn building_around(&mut self, index: usize) -> usize {
+        let (steps, object) = (self.undo.len(), &self.document.objects[index]);
+        if let Some((known, then, own, count)) = &self.building
+            && (*known, *then) == (index, steps)
+            && own == object
+        {
+            return *count;
+        }
+        let object = object.clone();
+        let count = crate::destruction::building(&self.document, &self.library, index);
+        self.building = Some((index, steps, object, count));
+        count
     }
 
     pub fn can_undo(&self) -> bool {

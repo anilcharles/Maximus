@@ -641,7 +641,8 @@ impl Document {
     }
 
     pub fn sound(&self, id: u32) -> Option<&Arc<SoundAsset>> {
-        self.sounds.iter().find(|sound| sound.id == id)
+        let own = self.sounds.iter().find(|sound| sound.id == id);
+        own.or_else(|| crate::breaking_sounds::sound(id))
     }
 
     pub fn sound_mut(&mut self, id: u32) -> Result<&mut SoundAsset, String> {

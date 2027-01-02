@@ -13,8 +13,9 @@ use crate::{
     },
 };
 
-/// What is known about the pieces of an object: how many, and if its surface has holes.
-pub type Pieces = Option<(usize, bool)>;
+/// What is known about the pieces of an object: how many, if its surface has holes, and how many other objects
+/// are one building with it, if it stands.
+pub type Pieces = Option<(usize, bool, Option<usize>)>;
 
 pub fn breaking_settings(ui: &mut Ui, object: &mut Object, pieces: Pieces, materials: &[Choice]) {
     if object.body == Body::None || !object.shape.has_material() || object.shape == Shape::Terrain {
@@ -79,7 +80,7 @@ pub fn breaking_settings(ui: &mut Ui, object: &mut Object, pieces: Pieces, mater
                 "Strength",
                 &mut breaks.strength,
                 usual.strength,
-                0.05..=5.0,
+                Breaks::STRENGTHS,
                 "How many times as strong as usual for what it is made of",
             ),
             (
@@ -92,7 +93,8 @@ pub fn breaking_settings(ui: &mut Ui, object: &mut Object, pieces: Pieces, mater
             ),
         ] {
             let reset = property(ui, name, *value != usual, |ui| {
-                value_bar(ui, value, limits, false, "", Some(usual)).on_hover_text(about);
+                value_bar(ui, value, limits, name == "Strength", "", Some(usual))
+                    .on_hover_text(about);
             });
             if reset {
                 *value = usual;
@@ -121,8 +123,17 @@ pub fn breaking_settings(ui: &mut Ui, object: &mut Object, pieces: Pieces, mater
             _ if object.animator.is_some() || object.attached.is_some() => {
                 ui.label(soft("What is animated or attached doesn't break."));
             }
-            Some((count, has_holes)) => {
-                ui.label(soft(format!("{count} pieces.")));
+            Some((count, has_holes, others)) => {
+                let about = match others {
+                    None => String::new(),
+                    Some(0) => {
+                        " It touches nothing else that is breakable and fixed, so it stands alone."
+                            .into()
+                    }
+                    Some(1) => " One building with 1 other object.".into(),
+                    Some(others) => format!(" One building with {others} other objects."),
+                };
+                ui.label(soft(format!("{count} pieces.{about}")));
                 if has_holes {
                     ui.label(soft("Its surface has holes, so pieces may look hollow."));
                 }

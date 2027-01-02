@@ -32,14 +32,20 @@ script! {
     }
 }
 
+const HELP: &str = "Left mouse button: shell    F: iron ball    R: build everything up again";
+
 impl Script for Launcher {
     fn start(&mut self, _me: Object) {
-        show("Left mouse button: shell    F: iron ball    R: build everything up again");
+        show(HELP);
     }
 
     fn update(&mut self, me: Object, dt: f32) {
         if key_pressed(Key::R) || key_pressed(Key::PadY) {
             restart();
+        }
+        if let Some(office) = Object::find("Office Column") {
+            let stands = (office.standing() * 100.0).round();
+            show(&format!("{HELP}\n{stands}% of the office stands"));
         }
         self.wait -= dt;
         let shoots = key(Key::MouseLeft) || key(Key::E) || key(Key::PadR2);
@@ -75,8 +81,8 @@ impl Projectile for Shell {
         Flight::new().speed(60.0).falls(3.0)
     }
 
-    fn hit(&mut self, _me: Object, hit: Hit) {
-        explosion(hit.position, self.explosion);
+    fn hit(&mut self, me: Object, hit: Hit) {
+        explosion_by(me, hit.position, self.explosion, 80.0);
     }
 }
 ''',

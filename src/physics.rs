@@ -32,7 +32,7 @@ use rapier3d::{
 
 use crate::{
     animation::{Animated, Moves, Property},
-    destruction::{self, Breaking},
+    destruction::{self, Breakage, Breaking},
     document::{Body, Document, Library, Object, Shape},
     game::Game,
     limbs::Limbs,
@@ -508,6 +508,16 @@ impl Physics {
     pub fn set_off(&mut self, index: usize) -> bool {
         let world = &mut self.world;
         (self.breaking.as_mut()).is_some_and(|breaking| breaking.set_off(world, index))
+    }
+
+    /// What broke and who was hit since the last call, for scripts.
+    pub fn take_news(&mut self) -> Vec<Breakage> {
+        (self.breaking.as_mut()).map_or_else(Vec::new, |breaking| breaking.take_news())
+    }
+
+    /// How much of its building still stands, from 0 to 1.
+    pub fn standing(&self, index: usize) -> f32 {
+        (self.breaking.as_ref()).map_or(1.0, |breaking| breaking.standing(index))
     }
 
     pub fn is_broken(&self, index: usize) -> bool {

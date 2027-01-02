@@ -10,6 +10,7 @@ mod animation;
 mod app_icon;
 mod attached;
 mod bench;
+mod breaking_sounds;
 mod breaking_tools;
 mod breaking_ui;
 mod bus;

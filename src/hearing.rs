@@ -13,10 +13,12 @@ use glam::{Quat, Vec3};
 
 use crate::{
     animation::Moves,
+    breaking_sounds,
     bus::Meter,
     camera::Camera,
     cue_player::{self, Memory, Part, Playback, doppler},
     cues::{Value, Values, word},
+    destruction::Breaking,
     document::Document,
     editor::{Editor, Level, Play},
     game::Game,
@@ -48,6 +50,11 @@ pub const MOMENTS: u32 = 1 << 30;
 pub const OWN: u32 = 1 << 31;
 /// The sounds of buttons and menus over the game, which are also heard while it waits.
 pub const INTERFACE: u32 = OWN - 1;
+/// The same for what is heard when something breaks, which no script started.
+const NOISES: u32 = MOMENTS + (1 << 29);
+const NOISES_APART: u32 = 1 << 20;
+/// More of them at once are only noise.
+const MOST_NOISES: usize = 20;
 
 /// Where a script lets a sound play.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -424,6 +431,8 @@ pub struct Hearing {
     own: HashMap<u32, (Option<bool>, Said)>,
     /// The objects that broke, and were heard.
     broken: HashSet<usize>,
+    /// The last thing that was heard breaking.
+    last_noise: u32,
     last: u64,
     time: f32,
     /// The same as in `Around`.
@@ -468,6 +477,7 @@ impl Hearing {
         self.live.clear();
         self.own.clear();
         self.broken.clear();
+        self.last_noise = 0;
         self.news.clear();
         self.groups.clear();
         self.brought.clear();
@@ -709,6 +719,30 @@ impl Hearing {
         else {
             return;
         };
+        for noise in physics.breaking().into_iter().flat_map(Breaking::noises) {
+            if noise.number <= self.last_noise {
+                continue;
+            }
+            self.last_noise = noise.number;
+            let is_noise = |live: &&Live| live.script >= NOISES && live.script < OWN;
+            if self.live.iter().filter(is_noise).count() >= MOST_NOISES {
+                continue;
+            }
+            let (script, sound) = (
+                NOISES + noise.number % NOISES_APART,
+                noise.kind.sound(noise.number),
+            );
+            let said = Said {
+                volume: noise.loud,
+                goal: noise.loud,
+                pitch: noise.pitch,
+                ..Said::NOTHING
+            };
+            let number = self.new_number();
+            let mut live = Live::new(number, script, sound, At::Place(noise.at), said);
+            live.given = breaking_sounds::attenuation(sound).map(|far| (script, None, far.clone()));
+            self.live.push(live);
+        }
         for (index, object) in around.document.objects.iter().enumerate() {
             let waits = object.sound.as_ref().is_some_and(|own| !own.starts);
             if waits && physics.is_broken(index) {
@@ -1844,7 +1878,9 @@ mod tests {
         let physics = test.physics.as_mut().unwrap();
         physics.explode(AHEAD, 3.0);
         physics.advance(0.1);
-        assert_eq!(test.after(0.1).0.len(), 1);
+        // Besides the explosion and the concrete, which are always heard.
+        let sounds: Vec<u32> = test.after(0.1).0.iter().map(|told| told.sound).collect();
+        assert!(sounds.contains(&7) && sounds.len() == 3, "{sounds:?}");
     }
 
     #[test]

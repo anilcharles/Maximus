@@ -31,6 +31,7 @@ use kira::{
 };
 
 use crate::{
+    breaking_sounds,
     bus::{Board, Bus, Ear, Meter, Number},
     cues::Values,
     document::Document,
@@ -187,6 +188,9 @@ pub fn open(path: &Path) -> Result<StreamingSoundData<FromFileError>, String> {
 
 /// Reads a whole file. A minute in stereo takes about 20 MB of memory.
 fn read(path: &Path) -> Result<StaticSoundData, String> {
+    if let Some(sound) = breaking_sounds::computed(path) {
+        return Ok(sound);
+    }
     open(path)?;
     StaticSoundData::from_file(path)
         .map_err(|error| format!("Could not read {}: {error}", path.display()))

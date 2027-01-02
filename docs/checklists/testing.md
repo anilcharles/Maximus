@@ -155,8 +155,10 @@ Do these by hand:
    the floor and comes back. Do it once with Path Traced too.
    Open `docs/demolition.json` and play: nothing moves by itself. Shoot a wall: it gets a hole with rough edges, and the house stands.
    Shoot the columns below: a part comes down, and with enough of them all of it, with dust and without the picture stopping.
+   It should be heard: explosions from afar, glass, brick and concrete differently, and a rumble when a building falls. The share of the
+   office that stands is shown at the top. In the World tab, set Seconds under Rubble to 5: small pieces shrink away.
    Shoot a red barrel: the others explode too. Press Stop: everything is whole. Select a wall, change Made Of, Piece Size
-   and Inside in the Inspector, undo, and turn Breakable off and on.
+   and Inside in the Inspector, where the number of objects in its building is said, undo, and turn Breakable off and on.
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Let it put the sun where it is in a city at an hour, stand a house of several objects on a Terrain,

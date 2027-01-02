@@ -1822,7 +1822,11 @@ impl Editor {
         let can_cut = can_break(object) && !ui.input(|input| input.pointer.any_down());
         let cut = object.breaks.filter(|_| can_cut);
         let cut = cut.and_then(|breaks| self.library.cut(object, &breaks));
-        let pieces = cut.map(|cut| (cut.fragments.len(), !cut.is_closed));
+        let pieces = cut.map(|cut| {
+            let stands = object.body == Body::Fixed && !object.hidden;
+            let others = stands.then(|| self.building_around(index));
+            (cut.fragments.len(), !cut.is_closed, others)
+        });
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Decal {
                 ui.label(soft("Nothing can touch a decal."));
@@ -2033,6 +2037,31 @@ impl Editor {
                 hint_with_link(ui, "Plants only sway with Wind on.", "wind", &mut linked);
             }
         });
+        if self.document.objects.iter().any(|one| one.breaks.is_some()) {
+            let world = &mut self.document.world;
+            section(ui, "Rubble", |ui| {
+                let most = &mut world.rubble.most;
+                wide_number(
+                    ui,
+                    "Most Pieces",
+                    NAME,
+                    most,
+                    usual.rubble.most,
+                    0.0..=20_000.0,
+                    false,
+                );
+                let stays = &mut world.rubble.stays;
+                wide_number(ui, "Seconds", NAME, stays, 0.0, 0.0..=600.0, false);
+                property(ui, "Sounds", false, |ui| {
+                    let text = "Breaking, falling and explosions are heard without giving any object a sound";
+                    check(ui, &mut world.rubble.sounds, "").on_hover_text(text);
+                });
+                ui.label(soft(
+                    "The oldest small pieces go when there are more, or after this many seconds. 0 seconds: they stay.",
+                ));
+            });
+        }
+        let world = &mut self.document.world;
         section(ui, "Camera", |ui| {
             wide_number(
                 ui,

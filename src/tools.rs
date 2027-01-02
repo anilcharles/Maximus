@@ -1517,6 +1517,22 @@ const WORLD: &[Field] = &[
          itself.",
     ),
     field(
+        "rubble_stays",
+        Kind::Number(0.0, 600.0),
+        "How many seconds what broke off lies around before it shrinks away. 0 if it stays. What is as large as a \
+         room stays anyway.",
+    ),
+    field(
+        "rubble_most",
+        Kind::Number(0.0, 20_000.0),
+        "How many pieces of rubble lie around at most. The oldest go first.",
+    ),
+    field(
+        "rubble_sounds",
+        Kind::Flag,
+        "Breaking, falling and explosions are heard without giving any object a sound. true is usual.",
+    ),
+    field(
         "exposure",
         Kind::Number(0.05, 10.0),
         "How bright the whole picture is.",

@@ -19,6 +19,7 @@ use crate::{
     characters::{Characters, Order},
     controllers,
     cues::{CueKind, Value as CueValue, word},
+    destruction::Breakage,
     document::{Body, CONE_ANGLES, Document, Library, Object, Shape, angles_of, turn_of},
     editor::Level,
     faces::{Said as SaidAloud, SharedVoice, Voice},
@@ -799,7 +800,8 @@ impl Game {
     pub fn touch(&mut self, physics: &mut Option<Physics>) {
         let touched = physics.as_ref().map(|physics| physics.touched().to_vec());
         let touched = touched.unwrap_or_default();
-        if touched.is_empty() || self.has_ended() {
+        let news = physics.as_mut().map(Physics::take_news).unwrap_or_default();
+        if touched.is_empty() && news.is_empty() || self.has_ended() {
             return;
         }
         self.with(physics, |running| {
@@ -813,6 +815,23 @@ impl Game {
                 }
                 let pair = (host.number(one), host.number(other));
                 running.call::<(u32, u32), ()>("maximus_touched", pair)?;
+            }
+            for one in news {
+                let host = running.store.data();
+                match one {
+                    Breakage::Broke(object) => {
+                        let object = host.number(object);
+                        running.call::<u32, ()>("maximus_broke", object)?;
+                    }
+                    Breakage::Hit(who, damage, by) => {
+                        // What somebody holds doesn't hurt them.
+                        let owner = host.characters.hold(by).map(|hold| hold.owner);
+                        if owner != Some(who) {
+                            let given = (host.number(who), damage, host.number(by));
+                            running.call::<(u32, f32, u32), ()>("maximus_hit", given)?;
+                        }
+                    }
+                }
             }
             Ok(())
         });
@@ -2147,6 +2166,11 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             1
         },
     )?;
+    linker.func_wrap(M, "standing", |caller: Of, object: u32| {
+        let host = caller.data();
+        let physics = host.physics.as_ref().zip(host.object(object));
+        physics.map_or(0.0, |(physics, index)| physics.standing(index))
+    })?;
     linker.func_wrap(M, "is_broken", |caller: Of, object: u32| {
         let host = caller.data();
         let physics = host.physics.as_ref().zip(host.object(object));
@@ -4457,6 +4481,74 @@ impl Script for Bomb {
         test.play(1.0);
         assert_eq!(test.game().take_error(), None);
         assert_eq!(test.game().shown(), "true false true");
+    }
+
+    #[test]
+    fn explosions_and_rubble_hurt_and_scripts_are_told_what_broke() {
+        let code = r#"use maximus::*;
+script! { pub struct Who { time: f32 = 0.0, health: f32 = 100.0 } }
+impl Script for Who {
+    fn update(&mut self, me: Object, dt: f32) {
+        if me.name() == "Walker" { me.walk(Vec3::ZERO); }
+        let before = self.time;
+        self.time += dt;
+        if me.name() == "Near" && before < 0.3 && self.time >= 0.3 {
+            explosion_by(me, vec3(0.0, 0.5, 0.0), 4.0, 50.0);
+        }
+    }
+    fn hurt(&mut self, me: Object, damage: f32, _by: Object) {
+        self.health -= damage;
+        log(format!("{} {}", me.name(), if damage < 50.0 { "a bit" } else { "much" }));
+    }
+    fn broke(&mut self, me: Object) { log(format!("{} broke {}", me.name(), me.standing())); }
+}"#;
+        let named = |name: &str, position: Vec3| Object {
+            name: name.into(),
+            position,
+            ..Object::new(Shape::Cube)
+        };
+        let breaks = Some(crate::fracture::Breaks::default());
+        let near = Object {
+            scale: vec3(0.5, 1.0, 0.2),
+            breaks,
+            ..named("Near", vec3(0.0, 0.5, -0.8))
+        };
+        let slab = Object {
+            body: Body::Moving,
+            mass: 400.0,
+            scale: vec3(1.5, 0.3, 1.5),
+            breaks,
+            ..named("Slab", vec3(20.0, 9.0, 0.0))
+        };
+        let objects = vec![
+            near,
+            named("Open", vec3(2.0, 0.6, 0.0)),
+            named("Wall", vec3(-1.2, 0.5, 0.0)),
+            named("Hidden", vec3(-2.6, 0.5, 0.0)),
+            slab,
+            named("Walker", vec3(20.0, 1.0, 0.0)),
+        ];
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend(objects);
+        let id = document.add_script("test", Some(code));
+        document.attach(&[1, 2, 4, 6], id).unwrap();
+        let mut test = Test::of(document);
+        test.play(3.0);
+        assert_eq!(test.game().take_error(), None);
+        let said: Vec<_> = (test.game().take_said().into_iter())
+            .map(|(_, text)| text)
+            .collect();
+        let has = |text: &str| said.iter().any(|one| one == text);
+        assert!(has("Open a bit") && has("Walker much"), "{said:?}");
+        assert!(
+            said.iter().any(|one| one.starts_with("Near broke ")),
+            "{said:?}"
+        );
+        assert!(
+            !said.iter().any(|one| one.starts_with("Hidden")),
+            "{said:?}"
+        );
     }
 
     #[test]
