@@ -450,8 +450,9 @@ impl WindowTarget {
         let picture = picture.map_err(|error| error.to_string())?;
         let (sender, receiver) = mpsc::channel();
         let (folder, name) = (still.folder.clone(), still.name.clone());
+        let is_around = still.frame.camera.is_panorama();
         thread::spawn(move || {
-            let path = picture.save_new(&folder, &name);
+            let path = picture.save_new(&folder, &name, is_around);
             let saved = path.map(|path| Saved {
                 path,
                 size,

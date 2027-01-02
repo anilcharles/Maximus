@@ -20,7 +20,7 @@ with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
 checks that simpler meshes cast no shadows on themselves. One checks that virtualized geometry draws
-the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing, one checks that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that techniques without work are left out, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that a cloak swings, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
+the same picture, one that its tiny triangles look the same from a compute shader (it checks nothing on graphics cards without 64-bit atomics, such as an M1), two do that for virtual texturing (`virtual_texturing_draws_the_same_with_fewer_pixels` failed on an M1 Max on 2027-01-01), one checks that the house of the Architecture template has warm colors, one that streamed meshes look like whole ones, one that a lens blurs what is out of focus, one that a shutter blurs what moves, one that contact shadows are like path-traced ones, one that a look only changes the picture when it is on, one that techniques without work are left out, one that automatic exposure gets used to the light, one that far shadows that take turns look the same, one that decals are put on surfaces, one that light gets into skin and through leaves, one that characters bend as the processor works it out, one that a cloak swings, one that smoke, dust and sparks are seen and hidden behind walls, one that water mirrors and shows what is below, one that see-through things under it look like solid ones, one that rough glass shows what is far away, one that glass can be path traced after virtual texturing was on, one that plants and their shadows sway in the wind, one that light shines through fog and clouds, one that a volume does what the World tab does, one that a terrain looks the same path traced, one that path tracing is as sharp kilometers away from the middle of the world, one that low light shows no triangles on round surfaces when path traced, one that objects hidden behind others are skipped and none is missed, one that virtual shadows reach far away and follow edits, one that impostors look like the meshes and one that they follow edits. One checks that the pictures of materials
 keep what they show while a material's new shaders are compiled. They also
 work with a software graphics card, though not all of them with the one of Windows: it is slow, and on 2027-01-01 it
 failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_are_sharp_far_away`,
@@ -28,6 +28,7 @@ failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_ar
 
 Two more check upscaling: that it comes closer to a picture with 16 times as many pixels, and that it keeps a
 detailed sky sharp.
+One checks that upright lines stay upright in a camera that looks up, and one that a 360° picture shows every side.
 
 Do these by hand:
 
@@ -85,6 +86,7 @@ Do these by hand:
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
 7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
+   Choose several at once, and one among them that is broken: the others are there, one message names the broken one, and one Undo takes them all back.
    Both only put it into Models in Assets, with a picture. Drag it into the scene, double click it, and place it from its menu. Rename it,
    and try to delete it while something uses it: that is refused. Open a scene from an older version: its models and its HDRI are in Assets.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
@@ -92,6 +94,9 @@ Do these by hand:
    Set the Sky's Source to Physical and move the Sun from 90 to -10 degrees: the light should change
    smoothly, to orange and then dark. Choose Color: the colors from before should be back. Import a `.hdr` file
    and drag it from Assets into the scene, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
+   Show it again, set Set By to Place and Time, and choose Physical for the sky. Drag Time: the sun rises in the east and sets when
+   the text below says. Choose Sydney, then Other, change the latitude, and turn North. Turn the sun with its handle: the text says so, and
+   the button puts it back. Undo it all.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
    apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
@@ -133,11 +138,13 @@ Do these by hand:
    the floor and comes back. Do it once with Path Traced too.
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
-   save. Undo what it did, then turn it off: the tool should lose its connection.
+   save. Let it put the sun where it is in a city at an hour. Undo what it did, then turn it off: the tool should lose its connection.
 16. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
-   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
-   folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Check Straight Verticals and look up at something tall:
+   its edges stay upright, in the preview, in Realtime, Path Traced and the picture. Choose 360° and render: everything around is in it.
+   Press T and click two corners, drag from one point to another, and press Esc: the lengths are right.
+   Choose another folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
 17. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
@@ -180,6 +187,7 @@ Do these by hand:
    Write `loop {}` into `update`: the game stops with a message, and the editor goes on. Save, open the scene again and play.
    Open `docs/coins.json` and find all coins.
    Choose Game > Add Player and Game > Add Ready-Made Object > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
+   Put a long, low wall between them: it goes around. Close a ring of walls around the player: it gets in only after a script moves one away.
    Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    Add each other ready-made object and play: a character walks around and looks at the player, a pickup is taken, a door opens, and a
@@ -192,7 +200,7 @@ Do these by hand:
 23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an
-   animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
+   animation for the same bones and drag it from Assets onto the character: it is in the list. Add several such files at once with Add File. Save and open the scene again.
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.

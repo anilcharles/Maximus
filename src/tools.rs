@@ -19,6 +19,7 @@ use crate::{
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
     character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
+    daylight::{CITIES, Daylight, city, clock},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View},
@@ -57,77 +58,53 @@ use crate::{
     timeline::{Action, set_key, take_key},
 };
 
+/// What AI tools are told first. Claude Code only passes on the first 4,096 characters, and older
+/// versions 2,048, so the basics come first and the details are in the descriptions of the tools.
 pub const INSTRUCTIONS: &str = "\
-Maximus is a 3D game engine. These tools use its editor, which a person has open and may be using \
-at the same time. Start with get_scene, and look at your work with take_picture.
+Maximus is a 3D game engine. Use these tools to build, change, play or look at a 3D scene or game in its \
+editor, which a person has open and may be using at the same time. Start with get_scene, and look at your \
+work with take_picture. Every call that changes the scene is one step \
+to undo. Nothing is saved until save_scene. Examples \
+can't be changed, only copies of them.
 
-Y is up, and distances are in meters. Rotations are in degrees, around x, y and z. Colors are \
-linear red, green and blue from 0 to 1, so the middle gray of a picture is about 0.2. With \
-a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock about 2, and a torus \
-2.5, with their position in the middle. A post (2 wide and 1 high), a tree (5 high) and grass (0.5 \
-high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
-the real size of any object. Objects are called by their name. A scene only uses files that are in its assets. Models from glTF and FBX files, and HDRIs for the sky, \
-come in with import_model. Then place_model puts a model into the scene, as often as you like. Models \
-keep their own materials unless they get another.
+Y is up, distances are in meters, and rotations in degrees around x, y and z. Colors are linear red, \
+green and blue from 0 to 1, so the middle gray of a picture is about 0.2. Objects are called by their \
+name. With a scale of 1, a plane and a cube are 1 wide, a sphere, a lamp and a rock about 2, a torus 2.5, \
+with their position in the middle. A post (2 wide, 1 high), a tree (5 high) and grass (0.5 high) stand on \
+their position. get_objects gives the real size.
 
-An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
-Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects and everything in the assets: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
-Function is a material with FunctionOutput nodes, which others use as one node, MaterialFunction.
+Files: a scene only uses what is in its assets. import_model for glTF, FBX and HDRIs, then place_model. \
+import_image for textures, change_sounds for sounds. change_folders sorts objects and assets.
 
-For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
-that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
-moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
-whatever its shape says. Setting its shape again throws the mesh away.
+Look: an object has a simple color, or a material made of nodes, as in Unreal: add_material, \
+list_material_nodes, change_material_nodes. change_world sets the sun, the sky, fog and the look.
 
-Things move in six ways. The simple motions of an object, such as turning, are properties of it. \
-Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Keys for sound play a sound at their time. Characters and scripts: see below. Physics: while the scene \
-plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
-for location, rotation and scale say. Attached: what a character holds moves with one of its bones, and \
-nothing else moves it, also not physics. get_scene and get_objects always give the places from before \
-playing, so take a picture to see where things fell.
+Shapes: add_objects for simple ones, add_mesh from points, edit_mesh to model any of them.
 
-Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
-it plays, or add more from other files that were imported, with change_characters. The same tool attaches things to its bones, such as a sword to its hand, and lets cloaks, skirts and hair swing, if they are parts of their own. Scripts can play, blend and mix them.
+Landscapes and places: change_terrain for an object with the shape terrain. For a forest or a meadow use one with the \
+shape generator and change_generator instead of hundreds of objects. \
+The shape volume with change_volume gives a place its own fog and look.
 
-Code: Rust files in the project hold scripts, which make objects react to keys, to the mouse and to \
-touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
+Code: scripts in Rust make a game. Read get_code with what_scripts_can_use first, write a file with \
 change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
-figure that can be walked around, with its code, or something else that is ready to play: an enemy, a \
-character, something to pick up, a door, a trigger, a spawner or a projectile. Each is a kind with its code \
-ready in what_scripts_can_use, so write only what is different. Rules of the game, such as \
-points and waves of enemies, are a file with game! in it. They run by themselves and go on no object.
+player, or an enemy, a character, a pickup, a door, a trigger, a spawner or a projectile that is ready to \
+play. Write only what is different. Rules of the game, such as points and waves, are a file with game! in \
+it, and go on no object.
 
-Large games: make what comes more than once a reusable object with change_reusables, and place that. A \
-change to it then reaches all of them, in every scene. Make a scene for each level with change_scenes, and \
-a trigger that calls next_scene. remember, recall and count keep numbers from scene to scene.
+Movement: simple motions such as turning are properties of an object. Clips have keys (add_clip, set_keys), \
+which replace those values. With the body moving, an object falls and collides while the scene plays, \
+whatever its motions and keys say. change_characters chooses animations of models with a skeleton, \
+puts things in their hands, and lets cloaks, skirts and hair swing. get_scene and get_objects give the places from before playing, so use try_game \
+or a picture with a time to see where things went.
 
-An object with the shape generator is Procedural Generation: a box in which rules place many things on \
-the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
-the size, in meters. Use it instead of adding hundreds of objects. Set its layers with change_generator. \
-It can place objects of the scene, and the pieces of models that were only imported.
+Large games: remember, recall and count in scripts keep numbers from scene to scene. Make what comes more than once a reusable object with change_reusables, and a scene for each \
+level with change_scenes. A trigger can call next_scene.
 
-An object with the shape terrain is a landscape with mountains, a valley and the bed of a river. Set it \
-with change_terrain, put water just below 0 to fill the river, and a generator over it for a forest. An object with the \
-shape volume is a Post Process Volume: a box in which the fog, the exposure, the look or the echo of sounds \
-is different while the camera is inside. Set it with change_volume.
+Sounds: change_sounds and change_mixer. Nobody can hear them through these tools, so ask the person how \
+they sound.
 
-Sounds are in the assets, most of them as files. change_sounds imports them, lets an object play one while the scene \
-plays, and sets how it gets quieter with the distance and behind walls. An object with the shape sound \
-is only a place that a sound comes from, such as a stream. With around, a sound plays again and again around the \
-camera, such as birds. change_characters gives a character footsteps, and set_keys lets sounds play at times of a clip. A Sound Cue is a sound that plays others by rules: one \
-of several by chance, a little different each time, or what fits the ground. A synth is a sound that is computed while it plays, \
-such as an engine that gets higher with its speed, and music has sections and layers that change on the beat. Scripts play sounds by their name, and try_game tells \
-which ones. When a game goes on to another scene, all sounds end. Every sound is in a group of the Mixer, which has a volume, \
-a limit and effects for all in it: see change_mixer. Nobody can hear them through these tools, so ask the person how they sound.
-
-Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
-Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
-a file with render_cameras. The editor's own camera is another one: move_camera moves it.
-
-Every call that changes the scene is one step to undo. Nothing is saved until save_scene. The \
-examples can't be changed, only copies of them.";
+Cameras are objects with the shape camera. Point them with aim_camera, and save their pictures as files with \
+render_cameras. move_camera moves the view of the person instead.";
 
 /// The most objects that one call adds or changes.
 const MOST: usize = 2000;
@@ -303,8 +280,10 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeGenerator,
         change_generator,
-        "Changes the rules of an object with the shape generator: the surface that things stand on, \
-         the seed, and its layers. Answers with the rules and how many things each layer placed. Can \
+        "Changes the rules of an object with the shape generator, a box in which many things are placed on the \
+         surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
+         the size in meters. It can place objects of the scene and pieces of imported models. Sets the surface \
+         that things stand on, the seed, and its layers. Answers with the rules and how many things each layer placed. Can \
          also turn them into objects of their own. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -314,7 +293,7 @@ const TOOLS: &[Tool] = &[
         ChangeTerrain,
         change_terrain,
         "Changes an object with the shape terrain: hills with a valley and a river bed, made from a few \
-         numbers. What isn't named stays as it is. What generators place on it follows. Answers with \
+         numbers. Water just below 0 fills the river. What isn't named stays as it is. What generators place on it follows. Answers with \
          all its numbers. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -334,7 +313,9 @@ const TOOLS: &[Tool] = &[
         ChangeSounds,
         change_sounds,
         "Imports sounds, makes Sound Cues, which play others by rules, synths, which compute a sound, and music that changes on the beat, changes them and how they get quieter with the distance, lets objects play them, \
-         and deletes them, in this order. What isn't named stays as it is. Answers with all sounds and \
+         and deletes them, in this order. An object with the shape sound is only a place that a sound comes \
+         from, such as a stream. With around, a sound plays again and again around the camera, such as birds. \
+         Scripts play sounds by their name. What isn't named stays as it is. Answers with all sounds and \
          attenuations of the project. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -366,7 +347,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, sounds, generators and imported models."
+         each face looks. Places are in the world, so moving the object changes them. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, sounds, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -383,7 +364,8 @@ const TOOLS: &[Tool] = &[
         Changes,
         EditMesh,
         edit_mesh,
-        "Models an object: extrudes, insets, bevels, cuts, moves parts of it and more, in steps. A \
+        "Models an object: extrudes, insets, bevels, cuts, moves parts of it and more, in steps. Giving it \
+         another shape later throws this away. A \
          step can go on with what the step before it made. The numbers of points and faces change, so \
          look at get_mesh again before you use them in another call. If anything is wrong, nothing is \
          changed."
@@ -394,8 +376,8 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeFolders,
         change_folders,
-        "Sorts the hierarchy, or the assets, into folders: adds, renames and deletes \
-         folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
+        "Sorts the hierarchy, or the assets, into folders: adds folders, also with things in them, renames \
+         and deletes them, and moves things into or out of them. Folders only sort. Deleting one keeps what \
          is in it."
     ),
     tool!(
@@ -683,7 +665,7 @@ const TOOLS: &[Tool] = &[
         Replaces,
         NewScene,
         new_scene,
-        "Closes the open project and starts a new one. Without a template, it has one scene with a floor, a cube and a lamp. \
+        "Closes the open project and starts a new one. Without a template, it has one scene with a floor, a cube, a lamp, the sun and the sky. \
          Without a name, it is in no file until save_scene gives it one. \
          change_scenes adds a scene to the project that is open."
     ),
@@ -1001,6 +983,18 @@ const OBJECT: &[Field] = &[
         Kind::Number(*FOCUS.start(), *FOCUS.end()),
         "How far from a camera things are sharp, in meters. 0 is as far as what is in the middle of \
          the picture.",
+    ),
+    field(
+        "straight",
+        Kind::Flag,
+        "Keeps upright lines upright in the picture of a camera that looks up or down, as in \
+         architectural photos. Up to 45 degrees.",
+    ),
+    field(
+        "panorama",
+        Kind::Flag,
+        "Makes a camera take 360° pictures of everything around it, always path traced. Only its \
+         position and the direction it faces count then, not how far it looks up or down. Seen in what render_cameras saves.",
     ),
 ];
 
@@ -1695,10 +1689,12 @@ struct RenderCameras {
     /// The names of the cameras. All of them if left out.
     #[serde(default)]
     cameras: Vec<String>,
-    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the filmback.
+    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the
+    /// filmback, and is half the width for a camera with `panorama`.
     width: Option<u32>,
     /// Follows this many paths of light for each pixel, from 1 to 16384. 1024 looks clean. Drawn
-    /// like in the game if left out, which is much faster.
+    /// like in the game if left out, which is much faster. Cameras with `panorama` are always path
+    /// traced, with 1024 if left out.
     path_traced_samples: Option<u32>,
 }
 
@@ -1754,7 +1750,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials, images, models, HDRIs, reusable objects, sounds, attenuations and scripts such as door.rs.
+    /// For move, and for add to put them in right away: names of objects, or of materials, images, models, HDRIs, reusable objects, sounds, attenuations and scripts such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }
@@ -1813,6 +1809,61 @@ struct ChangeWorld {
     set: Option<JsonObject>,
     /// Turns the sun to the brightest place of the sky's HDRI, after `set`.
     match_sun: Option<bool>,
+    /// Turns the sun to where it really is at a place and a time, after `set`. What is left out stays as it
+    /// was. Use it with the physical sky, so that the light fits. The sun keeps the place and the time
+    /// until sun_height or sun_direction is set.
+    sun_at: Option<SunAt>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SunAt {
+    /// A large city, such as Berlin. Instead of latitude, longitude and utc_offset.
+    city: Option<String>,
+    /// In degrees north of the equator.
+    latitude: Option<f32>,
+    /// In degrees east of Greenwich.
+    longitude: Option<f32>,
+    /// How many hours the clocks are ahead of UTC, with summer time.
+    utc_offset: Option<f32>,
+    /// Year, month and day.
+    date: Option<[i16; 3]>,
+    /// What the clocks show, in hours: 15.5 is half past three in the afternoon.
+    hour: Option<f32>,
+    /// Where north is in the scene, in degrees clockwise from -z as seen from above.
+    north: Option<f32>,
+}
+
+/// Takes over what is given, or says what is wrong with it.
+fn daylight_with(known: Option<&Daylight>, given: SunAt) -> Result<Daylight, String> {
+    let mut daylight = known.cloned().unwrap_or_default();
+    if let Some([year, month, day]) = given.date {
+        let small = |number: i16| i8::try_from(number).unwrap_or(0);
+        (daylight.year, daylight.month, daylight.day) = (year, small(month), small(day));
+    }
+    daylight.hour = given.hour.unwrap_or(daylight.hour);
+    daylight.north = given.north.unwrap_or(daylight.north);
+    let place = [given.latitude, given.longitude, given.utc_offset];
+    if let Some(name) = given.city {
+        if place.iter().any(Option::is_some) {
+            return Err("Give either a city or latitude, longitude and utc_offset.".into());
+        }
+        if city(&name).is_none() {
+            let names = CITIES.map(|(name, ..)| name).join(", ");
+            return Err(format!(
+                "Give its latitude, longitude and utc_offset, or one of {names}."
+            ));
+        }
+        daylight.go_to(&name);
+    } else if place.iter().any(Option::is_some) {
+        daylight.leave_city();
+        let [latitude, longitude, offset] = place;
+        daylight.latitude = latitude.unwrap_or(daylight.latitude);
+        daylight.longitude = longitude.unwrap_or(daylight.longitude);
+        daylight.utc_offset = offset.unwrap_or(daylight.utc_offset);
+    }
+    daylight.check().map_err(|error| format!("This {error}."))?;
+    Ok(daylight)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2012,6 +2063,7 @@ impl Drawing {
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
+    /// A wrong name is answered with all of them, and get_scene has the current choice.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
@@ -2401,12 +2453,18 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
         FolderList::Objects => FolderKind::Objects,
         FolderList::Assets => FolderKind::Assets,
     };
-    let folder = given.folder;
+    if !given.items.is_empty()
+        && matches!(given.action, FolderChange::Rename | FolderChange::Delete)
+    {
+        return Err("Only add and move take items. Nothing was changed.".into());
+    }
+    let mut folder = given.folder;
     let named = || folder.clone().ok_or("This needs a folder.");
     let mut document = editor.document.clone();
     match given.action {
         FolderChange::Add => {
-            document.change_folders(&FolderAct::Add(kind, named()?))?;
+            // It gets another name if this one is taken.
+            folder = document.change_folders(&FolderAct::Add(kind, named()?))?;
         }
         FolderChange::Rename => {
             let new = given.new_name.ok_or("This needs a new_name.")?;
@@ -2415,7 +2473,11 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
         FolderChange::Delete => {
             document.change_folders(&FolderAct::Delete(kind, named()?))?;
         }
-        FolderChange::Move => {
+        FolderChange::Move => {}
+    }
+    match given.action {
+        FolderChange::Rename | FolderChange::Delete => {}
+        FolderChange::Add | FolderChange::Move => {
             for name in &given.items {
                 let act = match kind {
                     FolderKind::Objects => {
@@ -2520,7 +2582,14 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             };
             value.retain(|name, _| name == "shape" || !useless.contains(&name.as_str()));
             if object.shape != Shape::Camera {
-                let lens = ["filmback", "focal_length", "f_stop", "focus"];
+                let lens = [
+                    "filmback",
+                    "focal_length",
+                    "f_stop",
+                    "focus",
+                    "straight",
+                    "panorama",
+                ];
                 value.retain(|name, _| !lens.contains(&name.as_str()));
             }
         }
@@ -2713,12 +2782,18 @@ fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, 
             "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
         );
     }
+    let around = |place: &usize| (editor.camera_at(*place)).is_some_and(|camera| camera.panorama);
+    if !editor.can_path_trace && places.iter().any(around) {
+        return Err(
+            "This computer can't trace paths of light, which cameras with panorama need.".into(),
+        );
+    }
     let folder = folder(editor)?;
     let output = Output {
         folder: folder.to_string_lossy().into_owned(),
         width,
         path_traced: samples.is_some(),
-        samples: samples.unwrap_or(1),
+        samples: samples.unwrap_or(Output::default().samples),
         ..Output::default()
     };
     editor.render_like(&places, &output);
@@ -3127,6 +3202,11 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
         editor.library.load_environment(&file)?;
         set.insert("hdri".into(), json!(file));
     }
+    let sun = editor.far_object(Shape::Sun);
+    let known = sun.and_then(|index| editor.document.objects[index].daylight.as_ref());
+    // Before anything is changed, as it can be wrong.
+    let daylight = given.sun_at.map(|given| daylight_with(known, given));
+    let daylight = daylight.transpose()?;
     let lighting: Lighting = changed(&editor.document.lighting(), WORLD, &set)?;
     editor
         .document
@@ -3134,7 +3214,25 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
     if given.match_sun == Some(true) {
         editor.run_for_tool(Command::MatchSun);
     }
-    Ok(Outcome::Done("Changed the world".into(), Value::Null))
+    let mut answer = Value::Null;
+    if let Some(daylight) = daylight {
+        let index = editor.far_object(Shape::Sun);
+        let day = daylight.rise_and_set();
+        if index.is_none() {
+            add(editor, vec![Object::new(Shape::Sun)]);
+        }
+        let index = editor.far_object(Shape::Sun).ok_or("There is no sun.")?;
+        let sun = &mut editor.document.objects[index];
+        sun.daylight = Some(daylight);
+        sun.follow_daylight();
+        let (height, around) = sun.sun();
+        answer = json!({
+            "sun_height": shown(&height),
+            "sun_direction": shown(&around),
+            "sunrise_and_sunset": day.map(|times| times.map(clock)),
+        });
+    }
+    Ok(Outcome::Done("Changed the world".into(), answer))
 }
 
 fn find_clip(editor: &Editor, name: &str) -> Result<u32, String> {
@@ -3631,7 +3729,10 @@ fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
         }
         may_close(editor, given.discard_changes)?;
         editor.run_for_tool(Command::New);
-        return Ok(Outcome::Done("Made a new project".into(), Value::Null));
+        let objects = editor.document.objects.iter();
+        let names: Vec<_> = objects.map(|object| object.name.as_str()).collect();
+        let answer = json!({ "made": "a new project, which isn't saved yet", "objects": names });
+        return Ok(Outcome::Done("Made a new project".into(), answer));
     };
     let file = file_in(&folder(editor)?, name)?;
     may_close(editor, given.discard_changes)?;
@@ -3981,6 +4082,8 @@ pub mod tests {
         // Only in the file if there is one.
         object["material"] = Value::Null;
         object["sounds_like"] = json!("automatic");
+        object["straight"] = json!(false);
+        object["panorama"] = json!(false);
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
@@ -4024,6 +4127,10 @@ pub mod tests {
             focal_length: _,
             f_stop: _,
             focus: _,
+            straight: _,
+            panorama: _,
+            // For the sun_at of change_world.
+            daylight: _,
             tracks: _,
             sky: _,
             // For change_generator.
@@ -4070,6 +4177,32 @@ pub mod tests {
         let world = Lighting::default();
         let all = shown(&world).as_object().cloned().unwrap();
         assert_eq!(changed(&world, WORLD, &all).unwrap(), world);
+    }
+
+    #[test]
+    fn the_sun_can_stand_where_it_does_in_a_city() {
+        let mut editor = editor();
+        let given = json!({ "sun_at": { "city": "Berlin", "date": [2027, 6, 21], "hour": 15 } });
+        call(&mut editor, "change_world", given).unwrap();
+        let height = |editor: &Editor| editor.document.lighting().sun_height;
+        assert!((height(&editor) - 53.98).abs() < 0.1);
+        // The rest stays.
+        let later = json!({ "sun_at": { "hour": 21 } });
+        call(&mut editor, "change_world", later).unwrap();
+        assert!((0.0..8.0).contains(&height(&editor)));
+        for wrong in [
+            json!({ "city": "Atlantis" }),
+            json!({ "city": "Berlin", "latitude": 3 }),
+            json!({ "date": [2027, 2, 30] }),
+        ] {
+            let before = editor.document.objects.clone();
+            assert!(call(&mut editor, "change_world", json!({ "sun_at": wrong })).is_err());
+            assert!(editor.document.objects == before);
+        }
+        let by_hand = json!({ "set": { "sun_height": 30 } });
+        call(&mut editor, "change_world", by_hand).unwrap();
+        let sun = editor.far_object(Shape::Sun).unwrap();
+        assert_eq!(editor.document.objects[sun].daylight, None);
     }
 
     #[test]
@@ -4143,10 +4276,14 @@ pub mod tests {
 
     #[test]
     fn tools_are_described_for_mcp() {
+        // Claude Code cuts off what is longer.
+        assert!(INSTRUCTIONS.len() < 4096, "{}", INSTRUCTIONS.len());
         let tools = list();
         for tool in &tools {
             let inputs = Value::Object((*tool.input_schema).clone());
             assert_eq!(inputs["type"], "object", "{}", tool.name);
+            let about = tool.description.as_ref().unwrap();
+            assert!(about.len() < 4096, "{}", tool.name);
             assert!(!inputs.to_string().contains("$ref"), "{}", tool.name);
         }
         let mut names: Vec<_> = tools.iter().map(|tool| &tool.name).collect();
@@ -4740,6 +4877,19 @@ pub mod tests {
         assert_eq!(answer["objects"], json!({ "Boxes": ["Cube"] }));
         assert_eq!(answer["assets"], json!({ "Props": ["Paint"] }));
         let given = json!({ "list": "objects", "action": "move", "folder": "Nowhere",
+            "items": ["Cube"] });
+        assert!(folders(given).is_err());
+        let given = json!({ "list": "objects", "action": "add", "folder": "More",
+            "items": ["Cube"] });
+        assert_eq!(
+            folders(given.clone()).unwrap()["objects"]["More"],
+            json!(["Cube"])
+        );
+        // The name is taken, so they go into the one that was made.
+        let answer = folders(given).unwrap();
+        assert_eq!(answer["objects"]["More"], json!([]));
+        assert_eq!(answer["objects"]["More 2"], json!(["Cube"]));
+        let given = json!({ "list": "objects", "action": "delete", "folder": "More",
             "items": ["Cube"] });
         assert!(folders(given).is_err());
         let given = json!({ "list": "assets", "action": "delete", "folder": "Props" });

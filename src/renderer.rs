@@ -1170,7 +1170,8 @@ impl Renderer {
             shadowed_lamps,
             has_history: u32::from(has_history),
             longest,
-            previous_jitter: previous.jitter.extend(0.0).extend(0.0),
+            previous_jitter: (previous.jitter.extend(frame.camera.rise()))
+                .extend(f32::from(u8::from(frame.camera.is_panorama()))),
             air: Vec4::new(
                 match sky.weather.fog_height {
                     height if height > 0.0 => 1.0 / height,
@@ -1577,7 +1578,7 @@ impl Renderer {
         let from = glass::View {
             position: frame.camera.position,
             view: uniform.view,
-            slopes: [uniform.slopes.x, uniform.slopes.y],
+            slopes: frame.camera.reach(uniform.size.x / uniform.size.y).into(),
             time: frame.time,
         };
         if let (Some(glass), Some(_)) = (glass, &self.targets.water) {
@@ -3518,6 +3519,57 @@ mod tests {
         // Another library has meshes of its own.
         let other = Library::new().scene(&documents[0], Moves::Game);
         assert!(edited.edit(other, 0.0).is_err());
+    }
+
+    /// Everything in it is warm: wood, plaster and a red rug. Its surfaces were green on a Mac.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_house_has_warm_colors() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let file = std::path::Path::new("assets/templates/architecture.json");
+        let document = Document::open(file).unwrap();
+        let mut library = Library::new();
+        library.load_with_steps(&document, &[]);
+        let size = UVec2::new(640, 400);
+        let scene = library.scene(&document, Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let canvas = Canvas::new(&gpu, size);
+        let mut wrong = Vec::new();
+        for (name, settings) in [
+            ("plain", "none+sun+sky+lights+culling+shadows"),
+            (
+                "virtual",
+                "none+sun+sky+lights+culling+shadows+virtualtexturing",
+            ),
+            (
+                "bounced",
+                "none+sun+sky+lights+culling+shadows+gi+virtualtexturing",
+            ),
+            (
+                "manylights",
+                "none+sun+sky+lights+culling+shadows+manylights",
+            ),
+        ] {
+            let mut frame = Frame {
+                camera: document.view.as_ref().unwrap().camera(),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            if !World::is_possible(&gpu.device) {
+                frame.settings.switch("gi", false);
+            }
+            renderer.draw_settled(&canvas.view, &frame);
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("house-{name}"));
+            let pixels = picture.pixels();
+            let sum: Vec3 = pixels.iter().map(|at| Vec3::from(at.map(f32::from))).sum();
+            let color = sum / pixels.len() as f32;
+            println!("{name}: {color}");
+            if color.x < color.y || color.y < color.z {
+                wrong.push(name);
+            }
+        }
+        assert_eq!(wrong, Vec::<&str>::new());
     }
 
     /// Nodes that only say what a plain object can say, too.
@@ -5564,6 +5616,111 @@ mod tests {
         let difference = drawn.difference(&traced);
         println!("terrain in path tracer: {difference}");
         assert!(difference < 4.0, "{difference}");
+    }
+
+    /// A tall post of its own color in each direction, a lamp, and a camera between them.
+    fn posts() -> Document {
+        let mut document = Document::default();
+        document
+            .objects
+            .retain(|object| object.shape != Shape::Cube);
+        let colors = [[0.8, 0.05, 0.05], [0.05, 0.6, 0.05], [0.05, 0.05, 0.8]];
+        for (color, place) in colors.into_iter().zip([Vec3::NEG_Z, Vec3::X, Vec3::NEG_X]) {
+            let mut post = Object::new(Shape::Cube);
+            post.scale = Vec3::new(1.0, 9.0, 1.0);
+            post.position = place * 9.0 + Vec3::Y * 4.5;
+            post.color = color;
+            document.objects.push(post);
+        }
+        let mut lamp = Object::new(Shape::Lamp);
+        lamp.position = Vec3::new(1.0, 4.0, -6.0);
+        document.objects.push(lamp);
+        document
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upright_lines_stay_upright_in_realtime_and_path_traced() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let scene = Library::new().scene(&posts(), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let camera = Camera::new(Vec3::Y * 1.6, Vec3::new(2.5, 5.0, -9.0));
+        // How far the left edge of the red post moves between two lines of pixels.
+        let lean = |picture: &picture::Picture| {
+            let width = size.x as usize;
+            let edge = |line: u32| {
+                let line = &picture.pixels()[(size.y * line / 8) as usize * width..][..width];
+                let red = |[red, green, _]: &[u8; 3]| *red > 40 && *red > green.saturating_mul(2);
+                line.iter().position(red).expect("the post is seen") as i32
+            };
+            (edge(2) - edge(5)).abs()
+        };
+        let usual = Frame {
+            camera,
+            settings: Settings::parse("none+sun+lights+sky+shadows+culling+clusters+gtao").unwrap(),
+            ..frame(&renderer, 0.0)
+        };
+        let straight = Frame {
+            camera: camera.with_straight_lines(true),
+            ..usual
+        };
+        renderer.draw(&canvas.view, &usual, None);
+        let leaning = canvas.read(&gpu).unwrap();
+        save_for_a_look(&leaning, "leaning");
+        assert!(lean(&leaning) > 4, "{}", lean(&leaning));
+        renderer.draw(&canvas.view, &straight, None);
+        let drawn = canvas.read(&gpu).unwrap();
+        save_for_a_look(&drawn, "straight");
+        assert!(lean(&drawn) <= 1);
+        // The lamps are found in the same way with and without blocks.
+        let plain = Frame {
+            settings: Settings::parse("none+sun+lights+sky+shadows+gtao").unwrap(),
+            ..straight
+        };
+        renderer.draw(&canvas.view, &plain, None);
+        assert!(canvas.read(&gpu).unwrap().largest_difference(&drawn) <= 1);
+        let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+        reference
+            .draw(&gpu, &mut renderer, &canvas.view, &straight, 64)
+            .unwrap();
+        let traced = canvas.read(&gpu).unwrap();
+        save_for_a_look(&traced, "straight-traced");
+        assert!(lean(&traced) <= 1);
+        let difference = drawn.difference(&traced);
+        println!("upright lines: {difference}");
+        assert!(difference < 12.0, "{difference}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_panorama_shows_what_is_on_every_side() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(SIZE.x, SIZE.x / 2);
+        let canvas = Canvas::new(&gpu, size);
+        let scene = Library::new().scene(&posts(), Moves::Game);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let camera = Camera::new(Vec3::Y * 1.6, Vec3::new(0.0, 4.0, -9.0)).with_panorama(true);
+        let frame = Frame {
+            camera,
+            settings: Settings::parse("none+sun+lights+sky").unwrap(),
+            ..frame(&renderer, 0.0)
+        };
+        let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+        reference
+            .draw(&gpu, &mut renderer, &canvas.view, &frame, 64)
+            .unwrap();
+        let drawn = canvas.read(&gpu).unwrap();
+        save_for_a_look(&drawn, "panorama");
+        // In front is the middle, and left and right are a quarter of the picture away. All of it is
+        // level, whichever way the camera looks up.
+        let line = &drawn.pixels()[(size.y / 2 - 4) as usize * size.x as usize..];
+        for (part, color) in [(0.5, 0), (0.75, 1), (0.25, 2)] {
+            let pixel = line[(size.x as f32 * part) as usize];
+            let strongest = (0..3).max_by_key(|&index| pixel[index]);
+            assert_eq!(strongest, Some(color), "{pixel:?}");
+        }
     }
 
     #[test]
