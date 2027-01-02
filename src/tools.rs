@@ -22,7 +22,7 @@ use crate::{
     daylight::{CITIES, Daylight, city, clock},
     demos::V8,
     document::{Document, Object, SHAPES, Shape},
-    editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
+    editor::{Below, Command, Editor, Level, Mode, Play, View},
     file_assets::{FileAsset, FileKind},
     folders::{FolderAct, Kind as FolderKind},
     game::Game,
@@ -34,6 +34,7 @@ use crate::{
     path_settings::PathSettings,
     pictures::{Output, WIDTHS},
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
+    project_file::{self, ENDING, OLD_ENDING},
     renderer::Frame,
     reusable_tools::{
         ChangeReusables, change_reusables, reusable_asset, shown_reusables, shown_source,
@@ -3662,7 +3663,10 @@ fn file_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
             "Give only the name of a file, without its folder. It is in {folder}."
         ));
     }
-    let path = with_ending(&folder.join(name));
+    // A name without an ending can be that of a project from before they had one of their own.
+    let path = folder.join(name);
+    let old = project_file::existing(&path).filter(|_| !project_file::is_project(&path));
+    let path = old.unwrap_or_else(|| project_file::with_ending(&path));
     // Else it could be anywhere.
     if path.is_symlink() {
         return Err(format!(
@@ -3699,7 +3703,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
     examples.push(json!({ "name": V8.id, "about": V8.about, "downloaded": is_here }));
     Ok(Outcome::Tell(json!({
         "folder": folder,
-        "files": named(&["json"]),
+        "files": named(&[ENDING, OLD_ENDING]),
         "models": named(&MODELS),
         "skies": named(&SKIES),
         "images": named(&["png", "jpg", "jpeg"]),
@@ -4664,7 +4668,7 @@ pub mod tests {
         }
         let given = json!({ "template": "first person game", "name": "Yard" });
         call(&mut editor, "new_scene", given).unwrap();
-        assert_eq!(editor.path(), Some(folder.join("Yard.json").as_path()));
+        assert_eq!(editor.path(), Some(folder.join("Yard.maximus").as_path()));
         assert!(folder.join("Yard Files").join("drone.glb").exists());
         call(&mut editor, "new_scene", json!({ "name": "Plain" })).unwrap();
         assert_eq!(editor.document.objects.len(), 5);
@@ -4715,9 +4719,19 @@ pub mod tests {
             "keep me"
         );
         call(&mut editor, "save_scene", json!({ "file": "second" })).unwrap();
-        assert!(!editor.is_unsaved() && editor.path() == Some(&folder.join("second.json")));
+        assert!(!editor.is_unsaved() && editor.path() == Some(&folder.join("second.maximus")));
         call(&mut editor, "open_scene", json!({ "file": "first" })).unwrap();
         assert_eq!(editor.document.objects.len(), 5);
+        // Saving keeps the old ending, until the new one is asked for.
+        call(&mut editor, "save_scene", json!({})).unwrap();
+        assert!(!folder.join("first.maximus").exists());
+        call(
+            &mut editor,
+            "save_scene",
+            json!({ "file": "first.maximus" }),
+        )
+        .unwrap();
+        assert!(folder.join("first.maximus").exists() && folder.join("first.json").exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

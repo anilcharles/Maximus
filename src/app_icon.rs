@@ -56,6 +56,12 @@ pub fn show(window: &Window) {
     window.set_window_icon(icon);
 }
 
+/// As a file, for the lists of programs on Linux.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn save(path: &std::path::Path) -> image::ImageResult<()> {
+    picture().save_with_format(path, image::ImageFormat::Png)
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(picture().into_raw(), SIZE, SIZE)
