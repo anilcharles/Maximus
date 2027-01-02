@@ -220,6 +220,11 @@ Do these by hand:
    the texts name its own buttons, also after the game starts again. Open the menu while walking: the first row stays chosen. Lead through it with the cross too.
    Make a `Third Person Game`, walk over a checkpoint, stop, play again and press L: it goes on there. Do the same in the exported
    game after closing it. Game > Delete Saved Games makes it start as if nobody had played.
+   In a level, choose New Screen in Assets > Screens, for each of Main Menu, Pause Menu and Health and Points. Drag parts, change
+   their size with and without Alt, drag one into another panel in the tree, press Try, and undo it all. Play: New Game starts it,
+   Esc opens the pause menu, and the health bar falls when the player is hurt. Add a screen that opens with a key, with a slider and
+   a switch: change them with the mouse, the keys and a controller, stop and play again, and they are as they were. Do all of it in
+   the exported game too, with Continue and Load Game once something was saved.
 24. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an

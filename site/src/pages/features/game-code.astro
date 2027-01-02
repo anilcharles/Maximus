@@ -30,6 +30,14 @@ import code from '../../assets/code.jpg';
     ['Game rules', 'Points, waves and everything else that belongs to no object.'],
   ]} />
   <section class="wrap aside"><h2>Give it to players.</h2><p>Export Game makes an app or a folder with your name and icon, which runs without Maximus. Players get a menu for quality, volume, mouse, controller and full screen.</p></section>
+  <Details title={'Menus and health bars'} text={'Made in a tab of the editor, by dragging parts over a picture of your scene.'} items={[
+    ['Ready to change', 'Begin with a main menu, a pause menu, or a health bar with points.'],
+    ['Every window', 'Parts stay at their corner, edge or middle, on wide and narrow screens.'],
+    ['Values of the game', 'Texts, bars and pictures follow what your scripts remember.'],
+    ['Sliders and switches', 'Players set what they like, and it stays for the next time.'],
+    ['Mouse, keys, controller', 'All three work in every menu, without any code.'],
+    ['Over an object', 'A marker follows a door, a drone or a friend through the scene.'],
+  ]} />
   <Details title={'What your code can do'} items={[
     ['Move and turn things', 'Place, rotate, scale, push, or walk with collisions.'],
     ['React', 'When the game starts, in every step, on a touch and on damage.'],
@@ -44,6 +52,7 @@ import code from '../../assets/code.jpg';
     ['Change levels', 'Go to the next scene, and remember coins, keys or names for later ones.'],
     ['Talk to other scripts', 'Use what another object knows, or call what it can do.'],
     ['Show text', 'Over the game, or in the Console.'],
+    ['Open menus', 'Show a screen that you made in the editor, and hear which button was pressed.'],
     ['Numbers in the Inspector', 'Mark a number of your script, and you can change it for each object without code.'],
   ]} />
   <Details title={'The code editor'} items={[
@@ -54,7 +63,7 @@ import code from '../../assets/code.jpg';
     ['Files of your project', 'Scripts lie in Assets beside materials and sounds, and belong to all scenes.'],
     ['Your own code', 'Import Rust files from another place.'],
   ]} />
-  <Details title={'Safe to try'} note={'Menus of your own are not there yet.'} items={[
+  <Details title={'Safe to try'} items={[
     ['Real Rust', 'Compiled by the real Rust compiler, with its standard library.'],
     ['Kept apart', 'Scripts run as WebAssembly. They can\'t reach your files or the internet.'],
     ['It can\'t take the editor down', 'A script that crashes or never ends stops the game with a message.'],
