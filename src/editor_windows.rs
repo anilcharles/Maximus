@@ -811,7 +811,7 @@ impl Editor {
                 .show(ctx, |ui| {
                     ui.set_width(300.0);
                     heading(ui, what);
-                    ui.label(soft("The editor waits for the window that asks for one."));
+                    ui.label(soft("The editor waits for the window that asks for it."));
                     ui.add_space(10.0);
                     ui.button("Cancel").clicked()
                 });
