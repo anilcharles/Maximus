@@ -563,8 +563,14 @@ fn info(game: &Game) -> String {
     let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
     let id = parts.join(".");
     let name = escaped(&clean(&game.name));
+    // Projects are opened by Maximus and not by the game.
+    let plist = include_str!("../assets/macos/Info.plist");
+    let (mut plist, end) = (plist.to_owned(), "</dict>\n</plist>\n");
+    if let Some(projects) = plist.find("\t<key>UTExportedTypeDeclarations") {
+        plist.replace_range(projects.., end);
+    }
     // The name comes last, because it can have any words in it.
-    include_str!("../assets/macos/Info.plist")
+    plist
         .replace("developer-tools", "games")
         .replace("VERSION", &game.version)
         .replace(
@@ -1097,6 +1103,8 @@ impl Game for Rules {
             "{info}"
         );
         assert!(info.contains("IconFile</key><string>Icon.icns<"), "{info}");
+        assert!(!info.contains(">maximus<") && !info.contains("Document"));
+        assert!(info.ends_with("<true/>\n</dict>\n</plist>\n"), "{info}");
         assert!(
             info.contains("<string>1.2<")
                 && !info.contains("<string>VERSION")

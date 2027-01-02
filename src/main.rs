@@ -20,6 +20,7 @@ mod characters;
 mod cloth;
 mod code_editor;
 mod code_ui;
+mod crowds;
 mod cue_editor;
 mod cue_graph;
 mod cue_player;
@@ -110,6 +111,7 @@ mod processor;
 mod processor_time;
 mod processor_tracer;
 mod profiler;
+mod project_file;
 mod ragdoll;
 mod random;
 mod rays;
@@ -268,6 +270,26 @@ impl App {
             server: None,
             server_for: None,
             waker,
+        }
+    }
+
+    /// A Mac tells the Maximus that runs already, which may be behind other windows.
+    #[cfg(target_os = "macos")]
+    fn open_double_clicked(&mut self) {
+        // It would be lost while the editor waits for an answer, and it would stop the Render Queue.
+        let editor = &self.editor;
+        if editor.file_window.is_some() || editor.waiting.is_some() || editor.pictures.is_drawing()
+        {
+            return;
+        }
+        let Some(window) = &self.window else {
+            return;
+        };
+        if let Some(path) = project_file::take_opened() {
+            window.set_minimized(false);
+            window.focus_window();
+            self.editor.commands.push(Command::OpenFile(path));
+            self.sleeps_until = None;
         }
     }
 
@@ -772,18 +794,19 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::DroppedFile(path) if self.editor.player.is_none() => {
-                let is_scene = path.extension().is_some_and(|ending| ending == "json");
-                self.editor.commands.push(if is_scene {
-                    Command::OpenFile(path)
-                } else if path.extension().is_some_and(|ending| ending == "rs") {
-                    Command::Code(CodeAct::ImportFile(path))
-                } else if is_sound(&path) {
-                    Command::Sound(SoundAct::ImportFile(path, Vec::new()))
-                } else if is_image(&path) {
-                    Command::Material(Act::ImportFile(path))
-                } else {
-                    Command::ImportFile(path)
-                });
+                self.editor
+                    .commands
+                    .push(if project_file::is_project(&path) {
+                        Command::OpenFile(path)
+                    } else if path.extension().is_some_and(|ending| ending == "rs") {
+                        Command::Code(CodeAct::ImportFile(path))
+                    } else if is_sound(&path) {
+                        Command::Sound(SoundAct::ImportFile(path, Vec::new()))
+                    } else if is_image(&path) {
+                        Command::Material(Act::ImportFile(path))
+                    } else {
+                        Command::ImportFile(path)
+                    });
             }
             // Key releases are not delivered while unfocused.
             WindowEvent::Focused(false) => {
@@ -879,6 +902,8 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Not in `frame`, which doesn't run while the window is minimized.
         self.serve_ai_tools();
+        #[cfg(target_os = "macos")]
+        self.open_double_clicked();
         let editor = &mut self.editor;
         editor.agents.go_on();
         if editor.agents.take_news() {
@@ -930,6 +955,8 @@ Commands:
   --gpu-info           describe the graphics card and what it supports
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
+  --register           let a double click on a project open this Maximus. A
+                       release does that by itself. A Mac needs Maximus.app
   --version            show which version this is
   --export DIR         make a game of the project from --open that runs without
                        Maximus, in a folder in DIR, or an app there on a Mac. It looks as the
@@ -946,7 +973,7 @@ Options:
                        the picture. Its shape sets the height
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas. --bench also measures saved ones, such as
-                       forest.json
+                       forest.maximus
   --with TECHNIQUES    what to draw with: a preset such as ultra, or techniques
                        such as high-sky or none+sun.
                        --bench measures several, separated by commas
@@ -999,8 +1026,8 @@ impl Arguments {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             let list = |text: String| text.split(',').map(String::from).collect();
             match arg.as_str() {
-                "--gpu-info" | "--bench" | "--reference" | "--version" | "--help"
-                | "--last-light" => {
+                "--gpu-info" | "--bench" | "--reference" | "--register" | "--version"
+                | "--help" | "--last-light" => {
                     parsed.command = Some(arg);
                 }
                 "--export" => {
@@ -1044,7 +1071,9 @@ impl Arguments {
         let is_bench = parsed.command.as_deref() == Some("--bench");
         let is_known = |name: &String| {
             scenes::exists(name)
-                || is_bench && name.ends_with(".json") && std::path::Path::new(name).is_file()
+                || is_bench
+                    && project_file::is_project(name.as_ref())
+                    && std::path::Path::new(name).is_file()
         };
         if let Some(name) = parsed.scenes.iter().find(|name| !is_known(name)) {
             let known = scenes::SCENES.map(|(name, ..)| name).join(", ");
@@ -1102,6 +1131,10 @@ impl Arguments {
             }
             // Also how an update checks that a new version runs: see install.rs.
             Some("--version") => println!("Maximus {}", update::VERSION),
+            Some("--register") => {
+                project_file::register()?;
+                println!("A double click on a project opens this Maximus.");
+            }
             Some("--gpu-info") => {
                 let gpu = match self.device {
                     Device::Gpu => pollster::block_on(Gpu::new(Gpu::instance(), None, false)),
@@ -1179,7 +1212,10 @@ impl Arguments {
                     let name = known.find(|known| known == name).ok_or("unknown scene")?;
                     editor.commands.push(Command::OpenExample(name));
                 }
+                project_file::register_at_start();
                 let event_loop = event_loop()?;
+                #[cfg(target_os = "macos")]
+                project_file::listen();
                 let waker = event_loop.create_proxy();
                 let mut app = App::new(editor, waker);
                 event_loop.run_app(&mut app)?;

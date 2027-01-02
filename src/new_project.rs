@@ -8,13 +8,14 @@ use egui::{
 };
 
 use crate::{
-    editor::{Command, Editor, Level, with_ending},
+    editor::{Command, Editor, Level},
     editor_ui::template_picture,
     editor_windows::short,
     file_window::Purpose,
     icons::{self, Icon},
     picture_ui::{main_button, text_field},
     pictures::{clean, full_path},
+    project_file,
     templates::{TEMPLATES, Template, files_folder},
     tools,
     widgets::{
@@ -67,8 +68,9 @@ impl NewProject {
     }
 
     fn is_taken(&self) -> bool {
-        self.file()
-            .is_ok_and(|file| file.exists() || files_folder(&file).exists())
+        self.file().is_ok_and(|file| {
+            project_file::existing(&file).is_some() || files_folder(&file).exists()
+        })
     }
 
     fn template(&self) -> &'static Template {
@@ -84,13 +86,13 @@ impl NewProject {
         if !folder.is_absolute() {
             return Err("Choose a folder, or type all of its path.");
         }
-        Ok(with_ending(&folder.join(clean(&self.name))))
+        Ok(project_file::with_ending(&folder.join(clean(&self.name))))
     }
 
     /// The same, but only if no other project is there.
     fn free_file(&self) -> Result<PathBuf, &'static str> {
         let file = self.file()?;
-        if file.exists() {
+        if project_file::existing(&file).is_some() {
             return Err("There is a project with this name already.");
         }
         match self.template().has_files() && files_folder(&file).exists() {
@@ -492,7 +494,7 @@ mod tests {
         draw(&mut editor, &context, vec![Event::Text("Moon Base".into())]);
         assert_eq!(editor.new_project.as_ref().unwrap().name, "Moon Base");
         draw(&mut editor, &context, vec![key(Key::Enter)]);
-        let file = folder.join("games").join("Moon Base.json");
+        let file = folder.join("games").join("Moon Base.maximus");
         assert!(file.exists() && !editor.show_start && !editor.is_asking());
         assert_eq!(editor.path(), Some(file.as_path()));
         assert!(editor.name() == "Moon Base" && !editor.is_unsaved());
@@ -524,7 +526,7 @@ mod tests {
     #[test]
     fn unsaved_changes_are_asked_about_before_they_are_left() {
         let folder = folder("new-unsaved");
-        let file = folder.join("Next.json");
+        let file = folder.join("Next.maximus");
         let mut editor = Editor::new(None, None);
         run(&mut editor, Command::Add(Shape::Cube, None));
         editor.finish_frame(false);

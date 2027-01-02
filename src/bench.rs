@@ -22,6 +22,7 @@ use crate::{
     gpu::Gpu,
     picture::{self, Canvas, Picture},
     profiler::{PassTime, Profiler},
+    project_file,
     reference::Reference,
     renderer::{Frame, Renderer},
     scenes,
@@ -362,7 +363,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     )?;
     for name in &options.scenes {
         // One that comes with the engine, or a file.
-        let (renderer, start, name) = if name.ends_with(".json") {
+        let (renderer, start, name) = if project_file::is_project(name.as_ref()) {
             let file = Path::new(name);
             let (renderer, start) = open(&gpu, file, Moves::Game, options.size)?;
             // Never the name of an example, whose reference it would be compared with.
