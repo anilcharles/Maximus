@@ -1387,11 +1387,10 @@ impl Renderer {
         } else {
             (Look::default(), 0.0)
         };
-        let white = self.brighter.as_ref().map_or(1.0, |one| one.white);
         [
             Vec4::new(look.bloom, look.contrast, look.saturation, look.vignette),
             look.balance().extend(look.grain),
-            Vec4::new(film_tone, white, 0.0, 0.0),
+            Vec4::new(film_tone, self.white(), 0.0, 0.0),
         ]
     }
 
@@ -2369,6 +2368,15 @@ impl Renderer {
                 grid: create_grid_pipeline(&self.device, &self.shared.grid_layout, HDR_FORMAT),
             },
         });
+    }
+
+    /// Changes how bright the screen gets in what was written for an earlier frame.
+    pub fn follow_screen(&self, uniform: &mut FrameUniform) {
+        uniform.look[2].y = self.white();
+    }
+
+    fn white(&self) -> f32 {
+        self.brighter.as_ref().map_or(1.0, |one| one.white)
     }
 
     fn brighter_than(&self, output: &wgpu::TextureView) -> Option<&Brighter> {

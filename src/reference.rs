@@ -772,6 +772,30 @@ impl Live {
         }
     }
 
+    /// Shows what there is so far once more, after the screen got brighter or darker. Returns false if
+    /// there is nothing yet.
+    pub fn show_again(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        output: &wgpu::TextureView,
+    ) -> bool {
+        let Some((_, uniform)) = &mut self.shown else {
+            return false;
+        };
+        renderer.follow_screen(uniform);
+        renderer.write_frame(uniform);
+        match self.still.as_ref().and_then(StillDenoiser::shown) {
+            Some(picture) => {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                renderer.tonemap_from(picture, &mut encoder, output, &mut None);
+                gpu.queue.submit([encoder.finish()]);
+            }
+            None => show(gpu, renderer, output),
+        }
+        true
+    }
+
     /// Corrects what paths are expected to cost, once the time of the last pass is known.
     fn learn_costs(&mut self, gpu: &Gpu) {
         if let Some(time) = self.timer.read(gpu) {
@@ -1038,6 +1062,51 @@ mod tests {
                 .unwrap();
         }
         canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_finished_picture_follows_the_screen() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let scene = scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let bright = gfx::texture(&gpu.device, "bright", SIZE.into(), format, usage);
+        let paths = PathSettings {
+            samples: 4,
+            denoise: false,
+            ..usual()
+        };
+        let frame = frame(&renderer, 0);
+        assert!(!live.show_again(&gpu, &renderer, &canvas.view));
+        while live.samples < paths.samples {
+            live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+            let waits = wgpu::PollType::wait_indefinitely();
+            gpu.device.poll(waits).unwrap();
+        }
+        let usual = canvas.read(&gpu).unwrap();
+        for white in [1.0, 2.0, 6.0] {
+            renderer.show_brighter(&canvas.view, Some(&bright), white);
+            live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+            assert!(live.show_again(&gpu, &renderer, &canvas.view));
+            let (row, bytes) =
+                Picture::read_rows(&gpu, bright.texture(), glam::UVec2::ZERO, SIZE).unwrap();
+            let rows = bytes.chunks(row as usize);
+            let most = rows
+                .flat_map(|row| row[..SIZE.x as usize * 8].as_chunks::<2>().0)
+                .map(|bytes| half::f16::from_le_bytes(*bytes).to_f32())
+                .fold(0.0, f32::max);
+            println!("white {white}: up to {most}");
+            assert!(
+                most > white * 0.7 && most <= white * 1.01,
+                "{most} for {white}"
+            );
+            let again = canvas.read(&gpu).unwrap();
+            assert!(again.difference(&usual) < 0.01, "the usual picture changed");
+        }
     }
 
     /// It only knows surfaces, so particles are drawn on what it made: see particle_veil.wgsl.

@@ -2327,8 +2327,11 @@ struct ViewSettings {
     /// Whether every picture waits for the screen, which limits the frame rate. On by default.
     vsync: Option<bool>,
     /// Whether lamps, the sun and fire are brighter than white on the person's screen. Only does something
-    /// where `hdr_possible` in get_scene is true, and pictures of the scene don't change. Off by default.
+    /// where `hdr_possible` in get_scene is true, and pictures of the scene don't change. Not with
+    /// frames2 or more in realtime. Off by default.
     hdr: Option<bool>,
+    /// How many times as bright as white they get at most, from 1 to 8. 0 lets the screen decide.
+    hdr_limit: Option<f32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2597,6 +2600,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
             "hdr": editor.hdr,
+            "hdr_limit": editor.hdr_limit.unwrap_or(0.0),
             "hdr_possible": editor.can_hdr,
             "camera_speed": shown(&editor.walk.speed),
             "scroll_speed": shown(&editor.walk.scrolling),
@@ -4131,6 +4135,9 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     }
     editor.vsync = given.vsync.unwrap_or(editor.vsync);
     editor.hdr = given.hdr.unwrap_or(editor.hdr);
+    if let Some(limit) = given.hdr_limit {
+        editor.hdr_limit = (limit > 0.0).then(|| limit.clamp(1.0, 8.0));
+    }
     Ok(Outcome::Done(
         "Changed how the scene is drawn".into(),
         Value::Null,

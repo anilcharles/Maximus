@@ -91,6 +91,8 @@ struct Screen {
 const MOST_WHITE: f32 = 8.0;
 /// How often to ask for it, because it changes with the brightness that the person sets.
 const ASK_SCREEN: Duration = Duration::from_millis(250);
+/// The same while it only matters for the menu.
+const ASK_UNUSED_SCREEN: Duration = Duration::from_secs(3);
 
 impl Screen {
     /// Nothing if it gets no brighter than the white of a page.
@@ -115,6 +117,10 @@ struct Bright {
     screen: Screen,
     /// The brighter version of the viewport.
     picture: wgpu::TextureView,
+    /// If something was drawn to it.
+    is_filled: bool,
+    /// If that was for a screen that got as bright.
+    is_current: bool,
     /// If the interface shows that one.
     is_shown: bool,
 }
@@ -126,6 +132,8 @@ impl Bright {
         Self {
             screen,
             picture: gfx::texture(device, "bright viewport", size, BRIGHT_FORMAT, usage),
+            is_filled: false,
+            is_current: false,
             is_shown: false,
         }
     }
@@ -371,10 +379,15 @@ impl WindowTarget {
     }
 
     /// Lets what is brighter than the white of a page be brighter on the screen, if `wanted` and the screen
-    /// can do that. Returns if it can.
-    pub fn show_brighter(&mut self, wanted: bool) -> bool {
+    /// can do that, but at most `limit` times as bright. Returns if it can.
+    pub fn show_brighter(&mut self, wanted: bool, limit: Option<f32>) -> bool {
         let now = Instant::now();
-        let known = (self.asked_screen).filter(|(asked, _)| now - *asked < ASK_SCREEN);
+        let often = if wanted {
+            ASK_SCREEN
+        } else {
+            ASK_UNUSED_SCREEN
+        };
+        let known = (self.asked_screen).filter(|(asked, _)| now - *asked < often);
         let (_, screen) = *self.asked_screen.insert(known.unwrap_or_else(|| {
             let can = (self.surface.get_capabilities(&self.gpu.adapter))
                 .color_spaces(BRIGHT_FORMAT)
@@ -382,7 +395,10 @@ impl WindowTarget {
             let info = || self.surface.display_hdr_info(&self.gpu.adapter);
             (now, can.then(info).and_then(|info| Screen::of(&info)))
         }));
-        let used = screen.filter(|_| wanted);
+        let used = screen.filter(|_| wanted).map(|screen| Screen {
+            white: screen.white.min(limit.unwrap_or(MOST_WHITE)),
+            ..screen
+        });
         if used.is_some() != self.bright.is_some() {
             use wgpu::SurfaceColorSpace::{Auto, ExtendedSrgbLinear};
             (self.config.format, self.config.color_space) = match used {
@@ -399,6 +415,7 @@ impl WindowTarget {
         let size = self.viewport_size();
         self.bright = used.map(|screen| Bright {
             screen,
+            is_current: used == last && self.bright.as_ref().is_some_and(|one| one.is_current),
             ..(self.bright.take()).unwrap_or_else(|| Bright::new(&self.gpu.device, size, screen))
         });
         if self.bright.is_none() && last.is_some() {
@@ -1001,16 +1018,15 @@ impl WindowTarget {
         let wanted = self.renderer.shown_for_each(frame.settings);
         // Pictures that are made up, or come from the processor, are never brighter. Next to them, the
         // drawn ones would flicker.
+        let makes_up = wanted > 1 && !rests && self.path_tracer.is_none();
         let bright = (self.bright.as_ref())
-            .filter(|_| self.processor.is_none() && (rests || wanted <= 1))
+            .filter(|_| self.processor.is_none() && !makes_up)
             .map(|bright| (bright.picture.clone(), bright.screen.white));
         let (picture, white) = bright.unzip();
         let white = white.unwrap_or(1.0);
         self.renderer
             .show_brighter(&self.viewport, picture.as_ref(), white);
-        if self.bright.as_ref().is_some_and(|one| one.is_shown) != picture.is_some() {
-            self.show_viewport(picture.is_some());
-        }
+        let mut is_drawn = false;
         match (&mut self.path_tracer, &mut self.processor) {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
@@ -1022,6 +1038,9 @@ impl WindowTarget {
             }
             (Some(path_tracer), _) => {
                 path_tracer.draw(&self.gpu, &mut self.renderer, &self.viewport, frame, paths);
+                // A finished picture isn't drawn again by itself.
+                is_drawn = self.bright.as_ref().is_some_and(|one| one.is_current)
+                    || path_tracer.show_again(&self.gpu, &self.renderer, &self.viewport);
             }
             _ if !self.rest.needs(frame) => self.is_resting = true,
             _ => {
@@ -1030,12 +1049,21 @@ impl WindowTarget {
                 let profiler = self.timer.as_mut().and_then(FrameTimer::profiler);
                 self.renderer.draw(&self.viewport, frame, profiler);
                 self.renderer.takes_time = false;
+                is_drawn = true;
                 // A static picture is only drawn until it is finished.
                 moves = !rests;
                 if let Some(timer) = &mut self.timer {
                     timer.start_reading(&self.gpu);
                 }
             }
+        }
+        if let Some(bright) = self.bright.as_mut().filter(|_| picture.is_some()) {
+            bright.is_filled |= is_drawn;
+            bright.is_current |= is_drawn;
+        }
+        let shows = (self.bright.as_ref()).is_some_and(|one| picture.is_some() && one.is_filled);
+        if self.bright.as_ref().is_some_and(|one| one.is_shown) != shows {
+            self.show_viewport(shows);
         }
         let mut output = Some(output);
         if moves && wanted > 1 {

@@ -1080,7 +1080,11 @@ the white of a page), and asks the system four times a second how much brighter 
   pass over the picture, and 8 bytes for each pixel (29 MB at 2560x1440).
 - **Without film tones**, the Khronos tone mapper ends at the brightness of the screen instead of at 1. It changes nothing below 0.76.
 - **With film tones**, AgX ends at white by design. What is brighter than white in the scene gets brighter again, by more the brighter it is.
-- **Limit**: eight times white, or the sun would be hard to look at on a dimmed MacBook Pro, which allows 16 times.
+- **Limit**: eight times white, or the sun would be hard to look at on a dimmed MacBook Pro, which allows 16 times. `HDR Highlights` sets a lower one, because some monitors
+  promise more than they can show.
+- **Frame Generation** makes frames up from the usual picture, so in Realtime nothing is brighter while it does. The same goes for the path tracer on the
+  processor.
+- **Linux** has none: `wgpu` 31 can't tell there how bright a screen gets.
 
 In `night` with a screen four times as bright as white, lamps reached 3.5 times white, and 4 times with film tones. Medium tones were off by 0.26 of
 255 from the usual picture, which is what rounding to 8 bits does. Checked by reading the pictures with a program that stands in for a graphics
