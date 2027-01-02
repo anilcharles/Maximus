@@ -5,6 +5,9 @@
 //! game has to be able to read its own files, so somebody who knows how this works can still get them out.
 //! It keeps out everybody else.
 //!
+//! What gets smaller that way is compressed first, because nothing that is encrypted can be compressed
+//! later, such as for a download.
+//!
 //! What is read for a scene is read through this module. It finds files of a game that plays, and all
 //! others on the disk. Files are encrypted in pieces, so a sound can be played while it is read, and a
 //! piece that was changed is noticed.
@@ -22,9 +25,14 @@ use aws_lc_rs::{
     aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
     hkdf::{HKDF_SHA256, Salt},
 };
+use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use image::{ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use symphonia::core::io::MediaSource;
+
+/// Where the pieces of a file start if they are compressed, counted from its own start. The last number is
+/// its end.
+type Starts = Arc<[u64]>;
 
 /// The start of the file of a game. Change it when games are packed in another way.
 const START: &[u8; 8] = b"MXPACK01";
@@ -111,10 +119,16 @@ impl<W: Write> Sealer<W> {
     }
 
     /// `go_on` gets how many bytes were written since it was asked before, and stops it with `false`.
-    pub fn add(
+    pub fn add(&mut self, from: impl Read, go_on: &mut dyn FnMut(u64) -> bool) -> io::Result<Span> {
+        self.add_pieces(from, go_on, &mut |_| Ok(()))
+    }
+
+    /// `change` can make each piece shorter before it is encrypted.
+    fn add_pieces(
         &mut self,
         mut from: impl Read,
         go_on: &mut dyn FnMut(u64) -> bool,
+        change: &mut dyn FnMut(&mut Vec<u8>) -> io::Result<()>,
     ) -> io::Result<Span> {
         let (start, piece) = (self.at, self.pieces);
         let mut length = 0;
@@ -125,6 +139,7 @@ impl<W: Write> Sealer<W> {
             if read == 0 {
                 break;
             }
+            change(&mut bytes)?;
             self.key
                 .seal_in_place_append_tag(nonce(self.pieces), Aad::empty(), &mut bytes)
                 .map_err(|_| broken("it can't be encrypted"))?;
@@ -146,9 +161,10 @@ impl<W: Write> Sealer<W> {
 
 /// Reads something that is encrypted, from any place in it on.
 pub struct Sealed {
-    file: File,
+    file: Arc<File>,
     key: Arc<LessSafeKey>,
     span: Span,
+    starts: Option<Starts>,
     at: u64,
     /// A piece that is readable, and its number in this span.
     known: Option<u64>,
@@ -157,14 +173,20 @@ pub struct Sealed {
 
 impl Sealed {
     pub fn new(file: File, salt: &[u8; SALT], span: Span) -> Self {
-        Self::with_key(file, Arc::new(key_of(salt)), span)
+        Self::with_key(Arc::new(file), Arc::new(key_of(salt)), span, None)
     }
 
-    fn with_key(file: File, key: Arc<LessSafeKey>, span: Span) -> Self {
+    fn with_key(
+        file: Arc<File>,
+        key: Arc<LessSafeKey>,
+        span: Span,
+        starts: Option<Starts>,
+    ) -> Self {
         Self {
             file,
             key,
             span,
+            starts,
             at: 0,
             known: None,
             bytes: Vec::new(),
@@ -175,10 +197,18 @@ impl Sealed {
         self.known = None;
         let left = self.span.length - number * PIECE as u64;
         let length = left.min(PIECE as u64) as usize;
-        let start = self.span.start + number * (PIECE + TAG) as u64;
-        self.file.seek(SeekFrom::Start(start))?;
-        self.bytes.resize(length + TAG, 0);
-        self.file.read_exact(&mut self.bytes)?;
+        let (start, stored) = match &self.starts {
+            Some(starts) => {
+                let around = starts.get(number as usize..number as usize + 2);
+                let [start, end] = *around.ok_or_else(|| broken("it is damaged"))? else {
+                    unreachable!("there are two");
+                };
+                (start, (end - start) as usize)
+            }
+            None => (number * (PIECE + TAG) as u64, length + TAG),
+        };
+        self.bytes.resize(stored, 0);
+        read_at(&self.file, &mut self.bytes, self.span.start + start)?;
         self.key
             .open_in_place(
                 nonce(self.span.piece + number),
@@ -186,10 +216,50 @@ impl Sealed {
                 &mut self.bytes,
             )
             .map_err(|_| broken("it is damaged"))?;
-        self.bytes.truncate(length);
+        self.bytes.truncate(stored - TAG);
+        if self.bytes.len() < length {
+            let mut whole = Vec::with_capacity(length);
+            let mut smaller = DeflateDecoder::new(&self.bytes[..]).take(length as u64);
+            smaller.read_to_end(&mut whole)?;
+            self.bytes = whole;
+        }
+        if self.bytes.len() != length {
+            return Err(broken("it is damaged"));
+        }
         self.known = Some(number);
         Ok(())
     }
+}
+
+/// Reads from a place in a file that others read at the same time.
+#[cfg(unix)]
+fn read_at(file: &File, to: &mut [u8], at: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, to, at)
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, mut to: &mut [u8], mut at: u64) -> io::Result<()> {
+    while !to.is_empty() {
+        let read = std::os::windows::fs::FileExt::seek_read(file, to, at)?;
+        if read == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        to = &mut to[read..];
+        at += read as u64;
+    }
+    Ok(())
+}
+
+/// Leaves a piece as it is if that saves little, as with pictures and most sounds.
+fn compress(piece: &mut Vec<u8>) -> io::Result<()> {
+    let mut smaller = DeflateEncoder::new(Vec::new(), Compression::default());
+    smaller.write_all(piece)?;
+    let smaller = smaller.finish()?;
+    if smaller.len() < piece.len() / 20 * 19 {
+        piece.clear();
+        piece.extend(smaller);
+    }
+    Ok(())
 }
 
 impl Read for Sealed {
@@ -225,7 +295,15 @@ impl Seek for Sealed {
 pub struct Packer {
     sealer: Sealer<File>,
     salt: [u8; SALT],
-    files: HashMap<String, Span>,
+    files: HashMap<String, Listed>,
+}
+
+/// A file in the list of a game.
+#[derive(Serialize, Deserialize)]
+struct Listed {
+    span: Span,
+    /// How long each piece is after it was compressed, or the same as before if that didn't help.
+    pieces: Vec<u32>,
 }
 
 impl Packer {
@@ -247,8 +325,14 @@ impl Packer {
         from: impl Read,
         go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<()> {
-        let span = self.sealer.add(from, go_on)?;
-        self.files.insert(name_of(name), span);
+        let mut pieces = Vec::new();
+        let mut change = |piece: &mut Vec<u8>| {
+            compress(piece)?;
+            pieces.push(piece.len() as u32);
+            Ok(())
+        };
+        let span = self.sealer.add_pieces(from, go_on, &mut change)?;
+        self.files.insert(name_of(name), Listed { span, pieces });
         Ok(())
     }
 
@@ -272,10 +356,11 @@ impl Packer {
 struct Pack {
     /// The folder that its files seem to be in.
     folder: PathBuf,
-    path: PathBuf,
+    /// Stays open, because another export can replace it while the game plays.
+    file: Arc<File>,
     changed: Option<SystemTime>,
     key: Arc<LessSafeKey>,
-    files: HashMap<String, Span>,
+    files: HashMap<String, (Span, Starts)>,
 }
 
 impl Pack {
@@ -303,13 +388,22 @@ impl Pack {
         }
         let key = Arc::new(key_of(salt.try_into().expect("it was split there")));
         let mut list = Vec::new();
-        Sealed::with_key(file, key.clone(), span).read_to_end(&mut list)?;
+        let file = Arc::new(file);
+        Sealed::with_key(file.clone(), key.clone(), span, None).read_to_end(&mut list)?;
+        let list: HashMap<String, Listed> = serde_json::from_slice(&list)?;
+        let files = list.into_iter().map(|(name, Listed { span, pieces })| {
+            let ends = pieces.iter().scan(0, |end, piece| {
+                *end += u64::from(*piece) + TAG as u64;
+                Some(*end)
+            });
+            (name, (span, std::iter::once(0).chain(ends).collect()))
+        });
         Ok(Self {
             folder: path.parent().unwrap_or(Path::new("")).into(),
-            path,
+            file,
             changed: about.modified().ok(),
             key,
-            files: serde_json::from_slice(&list)?,
+            files: files.collect(),
         })
     }
 }
@@ -336,12 +430,12 @@ fn name_of(path: &Path) -> String {
     parts.join("/")
 }
 
-fn find(path: &Path) -> Option<(Arc<Pack>, Span)> {
+fn find(path: &Path) -> Option<(Arc<Pack>, Span, Starts)> {
     let open = OPEN.read().unwrap();
     open.iter().find_map(|pack| {
         let inside = path.strip_prefix(&pack.folder).ok()?;
-        let span = pack.files.get(&name_of(inside))?;
-        Some((pack.clone(), *span))
+        let (span, starts) = pack.files.get(&name_of(inside))?;
+        Some((pack.clone(), *span, starts.clone()))
     })
 }
 
@@ -387,16 +481,16 @@ impl MediaSource for Source {
 
 pub fn open(path: &Path) -> io::Result<Source> {
     Ok(match find(path) {
-        Some((pack, span)) => {
-            let file = File::open(&pack.path)?;
-            Source::Packed(Sealed::with_key(file, pack.key.clone(), span))
+        Some((pack, span, starts)) => {
+            let (file, key) = (pack.file.clone(), pack.key.clone());
+            Source::Packed(Sealed::with_key(file, key, span, Some(starts)))
         }
         None => Source::Disk(File::open(path)?),
     })
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let Some((_, span)) = find(path) else {
+    let Some((_, span, _)) = find(path) else {
         return std::fs::read(path);
     };
     let mut bytes = Vec::with_capacity(span.length as usize);
@@ -415,7 +509,7 @@ pub fn is_file(path: &Path) -> bool {
 /// When a file was changed, or nothing if there is none.
 pub fn changed(path: &Path) -> Option<SystemTime> {
     match find(path) {
-        Some((pack, _)) => pack.changed,
+        Some((pack, ..)) => pack.changed,
         None => path.metadata().and_then(|data| data.modified()).ok(),
     }
 }
@@ -466,6 +560,7 @@ mod tests {
         packer.finish().unwrap();
         assert_eq!(written, lengths.iter().sum::<usize>() as u64);
         let stored = fs::read(&path).unwrap();
+        assert!(stored.len() < written as usize / 4);
         let has = |text: &[u8]| stored.windows(text.len()).any(|part| part == text);
         assert!(!has(b"wall of stone") && !has(b"wall.txt"));
 
@@ -488,6 +583,13 @@ mod tests {
         assert_eq!(file.seek(SeekFrom::End(5)).unwrap(), lengths[5] as u64 + 5);
         assert_eq!(file.read(&mut [0; 4]).unwrap(), 0);
         assert!(file.seek(SeekFrom::Start(0)).is_ok() && file.seek(SeekFrom::Current(-1)).is_err());
+
+        // Another export can take its place while the game plays. Windows doesn't allow that.
+        if cfg!(unix) {
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, "another").unwrap();
+            assert!(read(&place).unwrap() == all);
+        }
 
         // Others are still on the disk.
         fs::write(folder.join("beside.txt"), "beside").unwrap();
@@ -512,7 +614,7 @@ mod tests {
         packer.finish().unwrap();
         let whole = fs::read(&path).unwrap();
         let mut changed = whole.clone();
-        changed[HEADER + 50] ^= 1;
+        changed[HEADER + 1] ^= 1;
         fs::write(&path, &changed).unwrap();
         mount(&path).unwrap();
         let error = read(&folder.join("a")).unwrap_err();

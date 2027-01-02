@@ -293,7 +293,10 @@ impl Order {
                 progress.go_on().is_ok()
             });
             progress.go_on()?;
-            added.map_err(unread)?;
+            added.map_err(|error| {
+                let (from, to) = (copy.from.display(), path.display());
+                format!("Could not put {from} into {to}: {error}")
+            })?;
         }
         let mut document = self.document.clone();
         document.change_files(&mut |file| *file = files.join(&file));

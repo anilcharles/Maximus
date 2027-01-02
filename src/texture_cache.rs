@@ -1,7 +1,7 @@
 //! Compressed textures from earlier starts, because compressing takes much longer than reading.
 //!
 //! Each is a file that is named after the pixels it was made from, so a changed image gets another
-//! one. All of them can be deleted at any time.
+//! one. All of them can be deleted at any time. Those of exported games are encrypted.
 
 use std::{
     fs::{self, File},
@@ -62,11 +62,12 @@ impl TextureCache {
         }
     }
 
-    /// For the images of an exported game, which nobody should find here: see packed.rs.
+    /// For the images of an exported game, which nobody should find here: see packed.rs. They have a folder
+    /// of their own, because a game can be called like another program.
     pub fn encrypted(self) -> Self {
         Self {
+            folder: self.folder.with_file_name("images"),
             is_encrypted: true,
-            ..self
         }
     }
 
@@ -205,11 +206,11 @@ mod tests {
     #[test]
     fn nobody_finds_the_images_of_a_game() {
         let folder = std::env::temp_dir().join(format!("maximus-hidden-{}", std::process::id()));
-        let cache = TextureCache::new(folder.clone()).encrypted();
+        let cache = TextureCache::new(folder.join("textures")).encrypted();
         let size = 512;
         let levels = (0..=9).map(|level| vec![level; (size >> level).max(4_usize).pow(2)]);
         let levels: Vec<_> = levels.collect();
-        let place = folder.join("a.bc7");
+        let place = folder.join("images/a.bc7");
         cache.write(&place, &levels);
         assert!(cache.read(&place, 512).unwrap() == levels);
         assert!(cache.read(&place, 256).is_none());
@@ -224,7 +225,7 @@ mod tests {
         stored[1000] ^= 1;
         fs::write(&place, &stored).unwrap();
         assert!(cache.read(&place, 512).is_none());
-        TextureCache::new(folder.clone()).write(&place, &levels);
+        TextureCache::new(folder.join("images")).write(&place, &levels);
         assert!(cache.read(&place, 512).is_none());
         fs::remove_dir_all(folder).unwrap();
     }

@@ -263,7 +263,6 @@ impl Player {
         if game.format != FORMAT {
             return Err(failed(&"they belong to another version of the game"));
         }
-        packed::mount(&files.join(PACK)).map_err(|error| failed(&error))?;
         Ok(Self {
             game,
             files: files.into(),
@@ -440,13 +439,21 @@ impl Editor {
             return Ok(());
         };
         let (files, name) = (player.files.clone(), player.game.name.clone());
+        let pack = files.join(PACK);
+        let broken = |error: std::io::Error| {
+            format!(
+                "The files of the game can't be read, so it has to be downloaded or copied again. {}: {error}",
+                pack.display()
+            )
+        };
+        packed::mount(&pack).map_err(broken)?;
         let missing = self.show_file(&files.join(PROJECT), None, &name)?;
         if !missing.is_empty() {
             return Err(missing.join("\n"));
         }
         let code = files.join(CODE);
         if packed::is_file(&code) {
-            let code = packed::read(&code).map_err(|error| error.to_string())?;
+            let code = packed::read(&code).map_err(broken)?;
             let built = Built::read(&self.document.scripts, &code)?;
             self.builds.take(built);
         }
