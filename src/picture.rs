@@ -101,6 +101,15 @@ impl Picture {
         Self { size, rgb }
     }
 
+    /// Stretched to another size, without anything that makes it sharper.
+    #[cfg(test)]
+    pub fn enlarged(&self, size: UVec2) -> Self {
+        let own = image::RgbImage::from_raw(self.size.x, self.size.y, self.rgb.clone()).unwrap();
+        let smooth = image::imageops::FilterType::Triangle;
+        let rgb = image::imageops::resize(&own, size.x, size.y, smooth).into_raw();
+        Self { size, rgb }
+    }
+
     /// `difference` for one of `count` parts next to each other.
     pub fn part_difference(&self, other: &Self, part: u32, count: u32) -> f32 {
         let columns = self.size.x * part / count..self.size.x * (part + 1) / count;

@@ -1,6 +1,7 @@
 // For shaders that draw meshes as copies of their parts. They need `visible` of cull.wgsl.
 
 // See `IS_COPY` in common.wgsl.
+// The last one says how long the lists of a view in `visible` are.
 @group(0) @binding(13) var<storage, read> copies: array<vec4f>;
 
 // What an instance is: an object, and which copy of a part of it. That is 0 for all of it.
@@ -16,7 +17,10 @@ fn drawn(instance: u32, view: u32) -> Drawn {
     }
     let entry = bitcast<vec4u>(copies[(instance >> COPY_ENTRY_SHIFT) & COPY_ENTRIES]);
     let number = instance & ((1u << COPY_ENTRY_SHIFT) - 1u);
-    let list = view * (arrayLength(&visible) / VIEWS) + entry.x;
+    // Views that nothing is drawn for have no lists, and those of `LATE_VIEW` are the last ones.
+    let length = bitcast<u32>(copies[arrayLength(&copies) - 1u].x);
+    let first = select(view * length, arrayLength(&visible) - length, view == LATE_VIEW);
+    let list = first + entry.x;
     return Drawn(visible[list + number / entry.z], entry.y + number % entry.z * 3u);
 }
 

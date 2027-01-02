@@ -339,8 +339,8 @@ impl Lists {
         let entry = |entry: &[u32; 4]| Vec4::from_array(entry.map(f32::from_bits));
         let mut copies: Vec<Vec4> = entries.iter().map(entry).collect();
         copies.extend(places);
-        // An empty buffer can't be bound.
-        copies.resize(copies.len().max(1), Vec4::ZERO);
+        // See copies.wgsl.
+        copies.push(Vec4::new(f32::from_bits(slots), 0.0, 0.0, 0.0));
         let copies = gfx::buffer(device, "copies", &copies, Usage::STORAGE);
         let infos = gfx::buffer(device, "mesh infos", &infos, Usage::STORAGE);
         let draw_buffer = gfx::buffer(

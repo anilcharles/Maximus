@@ -900,9 +900,9 @@ What stands in it is seen through it, bent by the waves and in the color of the 
 the sky and what is in the picture. **Visibility Depth** in the Inspector is about how many meters one can see into it,
 and **Waves** how high its waves are. The wind of the World tab makes them, so they are gone without wind.
 
-It is drawn after the light and before fog, clouds and the lens, on a grid of 160 × 160 squares. Short waves that
+It is drawn after the light and before fog, clouds and the lens, on a grid of 160 × 160 squares, or as a single square where the waves are too small to see. Short waves that
 the grid can't show only turn the light, and ones smaller than a pixel make the mirror rough instead. Copies of
-the picture and of its depths take 12 bytes a pixel, so 25 MB at 1920×1080. Without water in the scene it costs
+the picture and of its depths take 12 bytes a pixel, so 25 MB at 1920×1080. Without water in view it costs
 nothing, so there is no technique for it to switch on.
 
 Not in it: rays, so path tracing leaves water out. What is outside the picture isn't mirrored; the sky is there

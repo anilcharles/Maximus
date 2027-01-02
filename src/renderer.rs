@@ -5817,8 +5817,8 @@ mod tests {
                     continue;
                 }
                 let off = |scale: u32| {
-                    let picture = draw(size, &format!("{plain}+scale{scale}"), 1, false);
-                    picture.difference(&fine)
+                    let picture = draw(size * scale / 100, plain, 1, false);
+                    picture.enlarged(size).difference(&fine)
                 };
                 let on = |scale: u32| {
                     let settings = format!("{plain}+upscaling+scale{scale}{way}");
@@ -5893,7 +5893,9 @@ mod tests {
         let fine = draw(size * 4, "none+sky", 1).smaller(4);
         let ways = [""].into_iter().chain(gpu.dlss.as_ref().map(|_| "+dlss"));
         for (scale, way) in ways.flat_map(|way| [50, 67, 100].map(|scale| (scale, way))) {
-            let off = draw(size, &format!("none+sky+scale{scale}"), 1).difference(&fine);
+            let off = draw(size * scale / 100, "none+sky", 1)
+                .enlarged(size)
+                .difference(&fine);
             let settings = format!("none+sky+upscaling+scale{scale}{way}");
             let on = draw(size, &settings, 64).difference(&fine);
             println!("{scale}%{way}: {off} without, {on} with");
@@ -6202,7 +6204,8 @@ mod tests {
             println!("skipped: no 64-bit atomics");
             return;
         }
-        for name in ["demo", "outdoor", "stress"] {
+        // Everything in the demo is simple enough to be drawn whole.
+        for name in ["outdoor", "stress"] {
             let scene = crate::scenes::by_name(name).unwrap();
             let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
             let canvas = Canvas::new(&gpu, SIZE);
@@ -7094,7 +7097,7 @@ mod tests {
         let mut idle = Vec::new();
         for (name, _) in crate::settings::TECHNIQUES {
             let needed = match *name {
-                "demandprobes" => "+gi",
+                "demandprobes" | "simpleleaves" => "+gi",
                 "showclusters" => "+virtualizedgeometry",
                 _ => "",
             };
@@ -7121,8 +7124,13 @@ mod tests {
             }
         }
         // They only change what it takes to draw the same picture.
-        // Nothing here has an image.
-        let quiet = ["clusters", "streaming", "virtualtexturing"];
+        // Nothing here has an image, or is a model that repeats its twigs.
+        let quiet = [
+            "clusters",
+            "streaming",
+            "virtualtexturing",
+            "hierarchicalinstancing",
+        ];
         idle.retain(|name| !quiet.contains(name));
         assert!(idle.is_empty(), "these did nothing: {idle:?}");
     }
