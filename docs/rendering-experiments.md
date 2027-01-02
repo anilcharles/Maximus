@@ -976,6 +976,27 @@ Earlier frames and neighbouring pixels make both smooth.
 and soft further away, and highlights get larger. Path Traced does the same. New lamps have 10 cm, and those
 of older scenes stay points. Shadow maps don't know the size.
 
+### Spot and rectangular lamps
+
+**Type** in the Inspector says where a lamp's light goes: everywhere, in a cone, or from one side of a rectangle, such as a
+window or a screen. Blocks of the view that are beside a cone or behind a rectangle leave the lamp out
+([Wronski, 2017](https://bartwronski.com/2017/04/13/cull-that-cone/)).
+
+- **Matte light of a rectangle** is known exactly
+  ([Heitz et al., 2016](https://eheitzresearch.wordpress.com/415-2/)).
+- **What is mirrored of it** is found by bending all directions, so that it becomes matte light too. Heitz looks up how in two
+  images of 64×64. Here it follows from a formula that is exact for smooth surfaces, and a table of 8×8 in the shader
+  says how rough ones differ from it (`docs/glossy-light.py` makes it). So no image is needed, and the edges of a mirrored rectangle
+  stay straight.
+- **Shadows** are soft with Many Lights and in Path Traced, as with a Source Radius. Shadow maps only know the middle.
+
+Compared with adding up 90,000 places on the lamp, what a surface mirrors is on average off by 1 to 8% up to a roughness of
+0.5, and by 3 to 14% above, with lamps that are close, large and partly below the surface. With the path tracer, see the test
+`lamps_that_shine_one_way_look_path_traced`.
+
+Not in it: pictures on a rectangle, profiles of real lamps (IES), and
+brushed, coated and cloth-like surfaces and hair mirror a rectangle as if it was round.
+
 Only the lamps' light at 320×180 after 40 frames of moving, compared with the path tracer, from 0 to 255, on a
 software graphics card. Most of what is left are edges, which only the path tracer smooths there, and the path
 tracer's own noise:

@@ -1,8 +1,8 @@
 //! A scene as it is edited and saved.
 
 use std::{
-    ops::RangeInclusive,
     collections::{HashMap, HashSet},
+    ops::RangeInclusive,
     path::{Path, PathBuf, absolute},
     sync::{Arc, Mutex, PoisonError},
 };

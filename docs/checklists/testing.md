@@ -14,7 +14,7 @@ Some tests are left out of the automatic checks, because they draw. Run them you
 the renderer: `cargo test -- --ignored`. They compare an edited scene with a newly opened one, an
 animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
 one that has the same values, a ball of each Shading Model and of glass in realtime with the path-traced one, and path-traced pictures with
-different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), also large ones and a thousand that overlap, mirrors show
+different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), also large ones and a thousand that overlap, spot and rectangular lamps look like in Path Traced, mirrors show
 what the path tracer shows and bounced light follows edits, also with demand-driven light probes. Two check that light bounces 100 m from the camera, and that simple leaves
 give nearly the same light as the real ones, also after edits and after the preview of a camera was drawn. One draws textures
 with and without block compression. Others check the denoiser:
@@ -131,7 +131,7 @@ Do these by hand:
    undo that, save the scene and open it again.
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
    smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and Clouds and
-   Wind. Switch on Many Lights in a scene with several lamps and raise the Source Radius of one: every lamp casts shadows, and that one soft ones, like in Path Traced. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
+   Wind. Switch on Many Lights in a scene with several lamps and raise the Source Radius of one: every lamp casts shadows, and that one soft ones, like in Path Traced. Make one a spot and one a rectangle, turn them, and compare with Path Traced: the lines around the selected lamp show where its light goes. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
    shadows sway. Switch on Depth of Field, Motion Blur, Contact Shadows and Automatic Exposure, one at a
    time, and play: the first blurs what is far from the middle of the picture, the second what moves.
    Choose each ready-made look in the World tab and change every number of it. Undo it all. With Automatic Exposure

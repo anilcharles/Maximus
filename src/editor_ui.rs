@@ -1424,7 +1424,9 @@ impl Editor {
             section(ui, "Light", |ui| {
                 property(ui, "Type", false, |ui| {
                     let kinds = LightType::ALL;
-                    let chosen = kinds.iter().position(|(_, kind)| *kind == object.light_type);
+                    let chosen = kinds
+                        .iter()
+                        .position(|(_, kind)| *kind == object.light_type);
                     if let Some(clicked) = choices(ui, &kinds.map(|(name, _)| name), chosen) {
                         object.set_light_type(kinds[clicked].1);
                     }
@@ -1451,8 +1453,22 @@ impl Editor {
                 );
                 if object.light_type == LightType::Spot {
                     let (angle, softness) = (&mut object.cone_angle, &mut object.cone_softness);
-                    number(ui, "Cone Angle", angle, usual.cone_angle, CONE_ANGLES, false);
-                    number(ui, "Edge Softness", softness, usual.cone_softness, 0.0..=1.0, false);
+                    number(
+                        ui,
+                        "Cone Angle",
+                        angle,
+                        usual.cone_angle,
+                        CONE_ANGLES,
+                        false,
+                    );
+                    number(
+                        ui,
+                        "Edge Softness",
+                        softness,
+                        usual.cone_softness,
+                        0.0..=1.0,
+                        false,
+                    );
                 }
                 if object.light_type == LightType::Rectangle {
                     for (name, axis) in [("Width", 0), ("Length", 2)] {

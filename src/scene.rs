@@ -301,9 +301,7 @@ impl Motion {
             Self::Edited {
                 turning, tumbling, ..
             } => {
-                Quat::from_rotation_y(time * turning)
-                    * own
-                    * Quat::from_rotation_x(time * tumbling)
+                Quat::from_rotation_y(time * turning) * own * Quat::from_rotation_x(time * tumbling)
             }
             Self::Circle { .. } => own,
             Self::Keys(ref place) => turn_of(place(time)),
@@ -379,9 +377,15 @@ pub enum Beam {
     AllAround,
     /// In a cone. `angle` is from one side to the other, in radians, and `softness` the part of it that
     /// gets darker toward the edge.
-    Cone { angle: f32, softness: f32 },
+    Cone {
+        angle: f32,
+        softness: f32,
+    },
     /// From one side of a rectangle, whose width goes along x and its length along z.
-    Rectangle { width: f32, length: f32 },
+    Rectangle {
+        width: f32,
+        length: f32,
+    },
 }
 
 /// A lamp.

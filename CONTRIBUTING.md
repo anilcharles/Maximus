@@ -254,6 +254,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
+| `docs/glossy-light.py` | Making the tables for what surfaces mirror of rectangular lamps |
 | `docs/denoise.py` | Cleaning a path-traced picture that was saved with few samples |
 | `docs/wood.py` | Building the fir wood on the website's page about procedural generation |
 | `docs/yard.py`, `docs/harbor.py` | Building the brick yard and the harbor on the website's pages about features |

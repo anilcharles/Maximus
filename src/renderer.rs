@@ -3377,7 +3377,7 @@ mod tests {
         let canvas = Canvas::new(&gpu, size);
         let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
         let moment = |settings: &str| Frame {
-            camera: Camera::new(Vec3::new(0.3, 1.4, 3.2), Vec3::new(0.0, 0.1, -1.8)),
+            camera: Camera::new(Vec3::new(0.3, 1.4, 3.2), Vec3::new(0.0, -1.0, -1.8)),
             time: 0.0,
             settings: Settings::parse(settings).unwrap(),
             grid: false,
@@ -3410,7 +3410,10 @@ mod tests {
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn lamps_that_shine_one_way_look_path_traced() {
-        for (name, kind) in [("spot", LightType::Spot), ("rectangle", LightType::Rectangle)] {
+        for (name, kind) in [
+            ("spot", LightType::Spot),
+            ("rectangle", LightType::Rectangle),
+        ] {
             let far = one_way_lamps(name, kind, "none+lights+clusters", false);
             assert!(far < 4.0, "{name}: {far}");
             let name = format!("{name}-shadow");
