@@ -80,6 +80,11 @@ pub fn full_source(extra: &str, source: &str) -> String {
         // Nobody knows what the materials need.
         full += "const HAS_TRAITS = true;\nconst HAS_HAIR = true;\n";
     }
+    if uses("rays") {
+        // Only bounced light looks at them. Windows' software graphics card gives up on shaders that are too
+        // large, and path tracing is close to that.
+        full += &format!("const HAS_PATCHES = {};\n", uses("patches"));
+    }
     full += extra;
     for (name, file) in PARTS {
         if uses(name) {

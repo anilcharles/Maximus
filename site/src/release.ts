@@ -9,7 +9,7 @@ const SYSTEMS = [
   { id: 'windows', name: 'Windows', file: 'maximus-windows-x64.zip', needs: 'For 64-bit PCs with an Intel or AMD processor.',
     start: 'Unpack the whole folder and start maximus.exe in it. Windows may say that it protected your PC, because the program isn’t signed. Choose More info, then Run anyway.' },
   { id: 'linux', name: 'Linux', file: 'maximus-linux-x64.tar.gz', needs: 'For 64-bit PCs with an Intel or AMD processor, and Ubuntu 22.04 or later, or another system with glibc 2.35 or later.',
-    start: 'Unpack the whole folder and start maximus in it. It needs libasound2, which most desktops come with.' },
+    start: 'Unpack the whole folder and start maximus in it. It needs libasound2 and libudev1, which most desktops come with.' },
 ];
 
 interface Release { tag_name: string; draft: boolean; prerelease: boolean; published_at: string; assets: { name: string; size: number; browser_download_url: string }[] }

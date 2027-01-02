@@ -1,7 +1,7 @@
 use maximus::*;
 
 game! {
-    /// Switches the lamps with L. What glows by itself stays lit. It runs by itself, without an object.
+    /// Switches the lamps with L, or Y on a controller. What glows by itself stays lit. It runs by itself, without an object.
     pub struct Lamps {
         /// How strong each lamp is when it is on.
         strong: Vec<(Object, f32)> = Vec::new(),
@@ -19,7 +19,7 @@ impl Game for Lamps {
     }
 
     fn update(&mut self, _dt: f32) {
-        if key_pressed(Key::L) {
+        if key_pressed(Key::L) || key_pressed(Key::PadY) {
             self.are_off = !self.are_off;
             for (lamp, strong) in &self.strong {
                 lamp.set_glow(if self.are_off { 0.0 } else { *strong });

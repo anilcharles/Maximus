@@ -1444,7 +1444,7 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut renderer = Renderer::new(gpu, scene(change), format, glam::UVec2::splat(64));
         let (device, queue) = (&gpu.device, &gpu.queue);
-        let mut world = World::new(device, queue, &renderer.scene, renderer.data());
+        let mut world = World::new(device, queue, &renderer.scene, renderer.data(), false);
         let mut traced = Traced::new(device, queue);
         for &time in times {
             let frame = Frame {

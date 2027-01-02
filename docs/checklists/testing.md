@@ -15,7 +15,8 @@ the renderer: `cargo test -- --ignored`. They compare an edited scene with a new
 animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
 one that has the same values, a ball of each Shading Model and of glass in realtime with the path-traced one, and path-traced pictures with
 different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), also large ones and a thousand that overlap, mirrors show
-what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
+what the path tracer shows and bounced light follows edits, also with demand-driven light probes. Two check that light bounces 100 m from the camera, and that simple leaves
+give nearly the same light as the real ones, also after edits and after the preview of a camera was drawn. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One
@@ -214,6 +215,10 @@ Do these by hand:
    Play From First Scene and go through the first level: find the key and go through the red gate. The coins are still counted in the next one, and Esc leads back.
    `cargo test --release many_levels -- --ignored` plays all of it.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
+   Connect a game controller and play a `Third Person Game` with it, then the exported game: walk slowly and fast, run by pressing the
+   left stick, look around, jump, open the menu with Start, change something in it and go on with B. Pull it out while playing: the
+   menu opens. Press a key and a button in turns, and do the same with a controller of another maker and on each system:
+   the texts name its own buttons, also after the game starts again. Open the menu while walking: the first row stays chosen. Lead through it with the cross too.
    Make a `Third Person Game`, walk over a checkpoint, stop, play again and press L: it goes on there. Do the same in the exported
    game after closing it. Game > Delete Saved Games makes it start as if nobody had played.
 24. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of

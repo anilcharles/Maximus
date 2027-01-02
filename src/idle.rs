@@ -5,6 +5,7 @@ use crate::{
     scene::{Material, Scene, Sky},
     settings::Settings,
     sky::Look,
+    voxels,
 };
 
 /// Rougher surfaces mirror nothing sharp. Must match `ROUGH` in reflections.wgsl.
@@ -19,6 +20,7 @@ pub type Idle = (&'static str, &'static str);
 pub struct Facts {
     has_lamps: bool,
     has_images: bool,
+    has_detailed_leaves: bool,
     mirrors: bool,
     scatters: bool,
     pub sways: bool,
@@ -39,6 +41,7 @@ impl Facts {
         Self {
             has_lamps: !scene.lights.is_empty(),
             has_images: !scene.images.is_empty(),
+            has_detailed_leaves: !voxels::leaves(scene).is_empty(),
             mirrors: changes || scene.materials.iter().any(may_mirror),
             scatters: changes || scene.graphs.scatters,
             sways: scene.objects.iter().any(|object| object.sway > 0.0),
@@ -87,6 +90,15 @@ impl Facts {
                 "gtao",
                 on("sky") || on("gi"),
                 "It darkens the light of Sky and Bounced Light, and both are off.",
+            ),
+            (
+                "simpleleaves",
+                self.has_detailed_leaves && !(on("manylights") && has_lamplight),
+                if self.has_detailed_leaves {
+                    "Many Lights is on, and its shadows need the real leaves."
+                } else {
+                    "No plant in this scene has leaves with holes or very many triangles."
+                },
             ),
             (
                 "reflections",

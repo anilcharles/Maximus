@@ -92,7 +92,7 @@ impl Reference {
                 "path tracing needs a graphics card with ray queries, or --device cpu".into(),
             );
         }
-        let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data());
+        let world = World::new(device, &gpu.queue, &renderer.scene, renderer.data(), false);
         let paths = PathSettings::default();
         let memory = Memory::new(device, paths.method, renderer.size());
         let particles = traced_particles(gpu, renderer);

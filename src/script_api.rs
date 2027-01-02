@@ -2212,40 +2212,27 @@ impl Object {
         unsafe { host::hide(self.0, 0) }
     }
 
-    /// Lets as many particles as Burst in the Inspector says come out of it at once. Returns false if it has no
-    /// particles, or only dust, rain or snow, which have no bursts.
-    ///
-    /// For an explosion, make a copy where it should be: `spawn("Explosion", place)`. What comes Once starts
-    /// when the copy is made.
+    /// Lets its particles come out at once, as many as Burst says. False for dust, rain, snow and others
+    /// without bursts.
     pub fn burst(self) -> bool {
         unsafe { host::particles(self.0, 0, 0.0) != 0 }
     }
 
-    /// The same somewhere else, such as sparks where something hits. One object is enough for all hits. `way` is
-    /// where they fly to, or `Vec3::ZERO` for where the object itself sends them.
-    ///
-    /// ```
-    /// if let Some(hit) = ray(from, to) {
-    ///     Object::find("Hit Sparks").unwrap().burst_at(hit.position, hit.normal);
-    /// }
-    /// ```
+    /// The same somewhere else, such as sparks where something hits. They fly along `way`, if it isn't zero.
     pub fn burst_at(self, place: Vec3, way: Vec3) -> bool {
         unsafe { host::burst_at(self.0, place.x, place.y, place.z, way.x, way.y, way.z) != 0 }
     }
 
-    /// Changes the Amount of its particles, such as rain that gets heavier or an engine that smokes more. Smoke,
-    /// fire and sparks that are there stay. Of dust, rain and snow, there are more or fewer at once.
+    /// Changes the Amount of its particles.
     pub fn set_amount(self, amount: f32) {
         unsafe { host::particles(self.0, 3, amount) };
     }
 
-    /// No new particles come out of it. Smoke, fire and sparks that are there stay until they are gone by
-    /// themselves. Dust, rain and snow are gone at once.
+    /// No new ones come. Smoke, fire and sparks that are there stay until they are gone by themselves.
     pub fn stop_particles(self) {
         unsafe { host::particles(self.0, 1, 0.0) };
     }
 
-    /// New particles come again after `stop_particles`.
     pub fn start_particles(self) {
         unsafe { host::particles(self.0, 2, 0.0) };
     }
@@ -2441,7 +2428,9 @@ pub fn ray(from: Vec3, direction: Vec3, far: f32, without: Option<Object>) -> Op
 
 // ---------------------------------------------------------------- Keys, mouse, camera
 
-/// The keys of the keyboard by where they are on an American one, and the buttons of the mouse.
+/// Keys by where they are on an American keyboard, and the buttons of the mouse and of a controller, by where
+/// they are on one for the Xbox. L2 and R2 are the triggers, L3 and R3 press a stick. In an exported game,
+/// `PadStart` opens the menu and never gets here, like Esc.
 #[rustfmt::skip]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
@@ -2449,6 +2438,8 @@ pub enum Key {
     Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
     Up, Down, Left, Right, Space, Enter, Tab, Backspace, Shift, Control, Alt,
     MouseLeft, MouseRight, MouseMiddle,
+    PadA, PadB, PadX, PadY, PadUp, PadDown, PadLeft, PadRight, PadL1, PadR1, PadL2, PadR2, PadL3, PadR3,
+    PadStart, PadBack,
 }
 
 /// True for as long as a key is held.
@@ -2466,6 +2457,94 @@ pub fn mouse() -> (f32, f32) {
     let mut out = [0.0; 2];
     unsafe { host::mouse(out.as_mut_ptr()) };
     (out[0], out[1])
+}
+
+/// One of the two sticks or triggers of a controller.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// Where a stick is: to the right and up, each from -1 to 1. The right one turns a camera that follows
+/// something by itself, like the mouse.
+pub fn stick(side: Side) -> (f32, f32) {
+    let all = controller();
+    match side {
+        Side::Left => (all[0], all[1]),
+        Side::Right => (all[2], all[3]),
+    }
+}
+
+/// How far a trigger is pulled, from 0 to 1.
+pub fn trigger(side: Side) -> f32 {
+    controller()[4 + side as usize]
+}
+
+/// Where the player wants to walk, by W A S D, the arrow keys or the left stick: to the right and ahead, at most
+/// 1 long.
+///
+/// ```
+/// let (right, ahead) = walk_keys();
+/// let way = camera::right() * right + camera::forward().with_y(0.0).normalize() * ahead;
+/// me.walk(way * self.speed);
+/// ```
+pub fn walk_keys() -> (f32, f32) {
+    let on = |one, other| f32::from(key(one) || key(other));
+    let right = on(Key::D, Key::Right) - on(Key::A, Key::Left);
+    let ahead = on(Key::W, Key::Up) - on(Key::S, Key::Down);
+    let (x, y) = stick(Side::Left);
+    let (right, ahead) = (right + x, ahead + y);
+    let length = right.hypot(ahead).max(1.0);
+    (right / length, ahead / length)
+}
+
+/// If a controller was used last, and not the keyboard or the mouse.
+pub fn uses_controller() -> bool {
+    controller()[6] != 0.0
+}
+
+/// The right stick with the speed and direction that the player chose, for a camera that a script places.
+pub fn look_stick() -> (f32, f32) {
+    let all = controller();
+    (all[8], all[9])
+}
+
+/// What is written on a button, for texts. `PadA` is "A", or "Cross" on a controller from Sony.
+pub fn button_name(key: Key) -> String {
+    let maker = controller()[7] as usize;
+    // From Microsoft, Sony and Nintendo.
+    let names = match key {
+        Key::PadA => ["A", "Cross", "B"],
+        Key::PadB => ["B", "Circle", "A"],
+        Key::PadX => ["X", "Square", "Y"],
+        Key::PadY => ["Y", "Triangle", "X"],
+        Key::PadUp => ["Up on the cross"; 3],
+        Key::PadDown => ["Down on the cross"; 3],
+        Key::PadLeft => ["Left on the cross"; 3],
+        Key::PadRight => ["Right on the cross"; 3],
+        Key::PadL1 => ["LB", "L1", "L"],
+        Key::PadR1 => ["RB", "R1", "R"],
+        Key::PadL2 => ["LT", "L2", "ZL"],
+        Key::PadR2 => ["RT", "R2", "ZR"],
+        Key::PadL3 | Key::PadR3 => {
+            let left = key == Key::PadL3;
+            return format!("The {} stick", if left { "left" } else { "right" });
+        }
+        Key::PadStart => ["Menu", "Options", "+"],
+        Key::PadBack => ["View", "Create or Share", "-"],
+        Key::MouseLeft => ["Left mouse button"; 3],
+        Key::MouseRight => ["Right mouse button"; 3],
+        Key::MouseMiddle => ["Middle mouse button"; 3],
+        _ => return format!("{key:?}").replace("Digit", ""),
+    };
+    names[maker.min(2)].into()
+}
+
+fn controller() -> [f32; 10] {
+    let mut out = [0.0; 10];
+    unsafe { host::controller(out.as_mut_ptr()) };
+    out
 }
 
 /// What the game is seen from.
@@ -2488,6 +2567,15 @@ pub mod camera {
     /// ```
     pub fn follow_beside(object: Object, distance: f32, height: f32, side: f32) {
         unsafe { host::follow(object.0, distance, height, side) }
+    }
+
+    /// How fast the mouse and the stick turn the camera. 1 is as the player chose, less is for aiming.
+    ///
+    /// ```
+    /// camera::look_speed(if key(Key::MouseRight) || key(Key::PadL2) { 0.4 } else { 1.0 });
+    /// ```
+    pub fn look_speed(speed: f32) {
+        unsafe { host::look_speed(speed) }
     }
 
     /// Stands in a place and looks at another one.
@@ -2819,6 +2907,8 @@ mod host {
         pub fn ray(given: *const f32, without: u32, out: *mut f32) -> u32;
         pub fn key(key: u32, pressed: u32) -> u32;
         pub fn mouse(out: *mut f32);
+        pub fn controller(out: *mut f32);
+        pub fn look_speed(speed: f32);
         pub fn follow(object: u32, distance: f32, height: f32, side: f32);
         pub fn camera(x: f32, y: f32, z: f32, at_x: f32, at_y: f32, at_z: f32);
         pub fn seen(what: u32, out: *mut f32);

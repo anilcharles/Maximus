@@ -57,6 +57,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "draw distant leaves as voxels the size of a pixel",
     ),
     (
+        "simpleleaves",
+        "with gi, light rays hit simple versions of leaves, made from voxels",
+    ),
+    (
         "streaming",
         "only keep detailed meshes in graphics memory near the camera",
     ),
@@ -328,7 +332,7 @@ impl Settings {
         TECHNIQUES
             .iter()
             .enumerate()
-            .map(|(i, (name, _))| format!("const USE_{} = {}u;\n", name.to_uppercase(), 1 << i))
+            .map(|(i, (name, _))| format!("const USE_{} = {}u;\n", name.to_uppercase(), 1u32 << i))
             .collect()
     }
 }
