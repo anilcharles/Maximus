@@ -2948,7 +2948,16 @@ mod host {
             to_y: f32,
             to_z: f32,
         ) -> u32;
-        pub fn press(x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32, width: f32, depth: f32);
+        pub fn press(
+            x: f32,
+            y: f32,
+            z: f32,
+            to_x: f32,
+            to_y: f32,
+            to_z: f32,
+            width: f32,
+            depth: f32,
+        );
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;
         /// `what` is 0 for an object of the scene, and 1 for a reusable one.
