@@ -2386,7 +2386,8 @@ struct NewScene {
     /// through), Third Person Game or First Person Game (levels that can be played, with their scripts). All
     /// but Empty need `name` too. Empty if left out.
     template: Option<String>,
-    /// Saves the project under this name in the folder of scenes. It never replaces one that is there.
+    /// Saves the project under this name, in a new folder with this name beside that of the open project. It
+    /// never replaces one that is there.
     name: Option<String>,
     /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
@@ -4225,6 +4226,19 @@ pub fn folder(editor: &Editor) -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join("Documents").join("Maximus"))
 }
 
+/// Where new projects get their folders: beside the one of the open project.
+pub fn location(editor: &Editor) -> Result<PathBuf, String> {
+    let folder = folder(editor)?;
+    let known = editor
+        .path()
+        .or(editor.preferences.recent.first().map(PathBuf::as_path));
+    let file = known
+        .and_then(Path::file_name)
+        .map(|name| folder.join(name));
+    let location = file.as_deref().and_then(project_file::location_of);
+    Ok(location.map_or(folder.clone(), Into::into))
+}
+
 /// The file that a tool means, if it may use it.
 fn file_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
     let mut parts = Path::new(name).components();
@@ -4312,7 +4326,15 @@ fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
         let answer = json!({ "made": "a new project, which isn't saved yet", "objects": names });
         return Ok(Outcome::Done("Made a new project".into(), answer));
     };
-    let file = file_in(&folder(editor)?, name)?;
+    let location = location(editor)?;
+    // Projects can also lie there without a folder of their own.
+    if file_in(&location, name)?.exists() {
+        return Err(format!("A project called {name:?} exists already."));
+    }
+    let file = project_file::in_own_folder(&location, name);
+    if !file.parent().is_some_and(project_file::is_free) {
+        return Err(format!("A folder for {name:?} exists already."));
+    }
     may_close(editor, given.discard_changes)?;
     template.create(&file)?;
     let missing = editor.open_file(&file)?;
@@ -5291,9 +5313,13 @@ pub mod tests {
         }
         let given = json!({ "template": "first person game", "name": "Yard" });
         call(&mut editor, "new_scene", given).unwrap();
-        assert_eq!(editor.path(), Some(folder.join("Yard.maximus").as_path()));
-        assert!(folder.join("Yard Files").join("drone.glb").exists());
+        assert_eq!(editor.path(), Some(&*folder.join("Yard/Yard.maximus")));
+        assert!(folder.join("Yard/Yard Files/drone.glb").exists());
         call(&mut editor, "new_scene", json!({ "name": "Plain" })).unwrap();
+        // Beside the folder of the other one, not in it.
+        assert_eq!(editor.path(), Some(&*folder.join("Plain/Plain.maximus")));
+        let again = call(&mut editor, "new_scene", json!({ "name": "Yard" }));
+        assert!(again.unwrap_err().contains("exists"));
         assert_eq!(editor.document.objects.len(), 5);
         std::fs::remove_dir_all(folder).unwrap();
     }

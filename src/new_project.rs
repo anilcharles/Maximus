@@ -16,7 +16,7 @@ use crate::{
     picture_ui::{main_button, text_field},
     pictures::{clean, full_path},
     project_file,
-    templates::{TEMPLATES, Template, files_folder},
+    templates::{TEMPLATES, Template},
     tools,
     widgets::{
         BAR, BRIGHT, DIM, EDGE, FIELD, FOCUS, HALT, HOVER, LINE, Look, ON_SELECTED, PANEL,
@@ -68,9 +68,9 @@ impl NewProject {
     }
 
     fn is_taken(&self) -> bool {
-        self.file().is_ok_and(|file| {
-            project_file::existing(&file).is_some() || files_folder(&file).exists()
-        })
+        self.free_file().is_err() && self.file().is_ok()
+            // Earlier versions saved projects without a folder of their own.
+            || project_file::existing(&full_path(&self.folder).join(clean(&self.name))).is_some()
     }
 
     fn template(&self) -> &'static Template {
@@ -86,18 +86,15 @@ impl NewProject {
         if !folder.is_absolute() {
             return Err("Choose a folder, or type all of its path.");
         }
-        Ok(project_file::with_ending(&folder.join(clean(&self.name))))
+        Ok(project_file::in_own_folder(&folder, &clean(&self.name)))
     }
 
-    /// The same, but only if no other project is there.
+    /// The same, but only if nothing else is there.
     fn free_file(&self) -> Result<PathBuf, &'static str> {
         let file = self.file()?;
-        if project_file::existing(&file).is_some() {
-            return Err("There is a project with this name already.");
-        }
-        match self.template().has_files() && files_folder(&file).exists() {
-            true => Err("There is a folder with the files of such a project already."),
-            false => Ok(file),
+        match file.parent().is_some_and(project_file::is_free) {
+            true => Ok(file),
+            false => Err("There is a folder with this name already."),
         }
     }
 }
@@ -106,7 +103,7 @@ impl Editor {
     /// Asks for the name and the folder. Nothing happens to the open project until then.
     pub fn ask_for_new_project(&mut self) {
         let last = self.preferences.project_folder.clone();
-        let folder = last.or_else(|| tools::folder(self).ok());
+        let folder = last.or_else(|| tools::location(self).ok());
         let folder = folder.map_or_else(String::new, |folder| short(&folder));
         self.new_project = Some(NewProject::new(folder));
     }
@@ -122,13 +119,13 @@ impl Editor {
                     .position(|one| one == template)
                     .unwrap_or(0),
                 name: name.into(),
-                folder: file.parent().map(short).unwrap_or_default(),
+                folder: project_file::location_of(&file).map_or_else(String::new, short),
                 focus: true,
             });
             self.fail(error);
             return;
         }
-        self.preferences.project_folder = file.parent().map(Into::into);
+        self.preferences.project_folder = project_file::location_of(&file).map(Into::into);
         match self.open_file(&file) {
             Ok(missing) if missing.is_empty() => {}
             Ok(missing) => self.fail(missing.join("\n")),
@@ -494,7 +491,7 @@ mod tests {
         draw(&mut editor, &context, vec![Event::Text("Moon Base".into())]);
         assert_eq!(editor.new_project.as_ref().unwrap().name, "Moon Base");
         draw(&mut editor, &context, vec![key(Key::Enter)]);
-        let file = folder.join("games").join("Moon Base.maximus");
+        let file = folder.join("games/Moon Base/Moon Base.maximus");
         assert!(file.exists() && !editor.show_start && !editor.is_asking());
         assert_eq!(editor.path(), Some(file.as_path()));
         assert!(editor.name() == "Moon Base" && !editor.is_unsaved());
@@ -549,14 +546,14 @@ mod tests {
         std::fs::write(&taken, "mine").unwrap();
         let mut project = NewProject::new(folder.display().to_string());
         assert_eq!(project.name, "New Project 2");
-        project.name = "New Project".into();
-        assert!(project.free_file().is_err());
         for name in ["", "  ", "..."] {
             project.name = name.into();
             assert!(project.file().is_err(), "{name}");
         }
         project.name = "../a/b".into();
-        assert_eq!(project.file().unwrap().parent(), Some(folder.as_path()));
+        let file = project.file().unwrap();
+        assert_eq!(project_file::location_of(&file), Some(folder.as_path()));
+        assert!(file != folder.join(file.file_name().unwrap()));
         project.folder = "games".into();
         assert!(project.file().is_err());
         // It can also appear after it was typed. Then the open project stays.
@@ -593,17 +590,17 @@ mod tests {
         assert_eq!(chosen(&editor), 2);
         draw(&mut editor, &context, vec![key(Key::Enter)]);
         assert!(editor.new_project.is_none());
-        assert!(folder.join("Harbor Files").join("soldier.glb").exists());
+        assert!(folder.join("Harbor/Harbor Files/soldier.glb").exists());
         assert!(editor.document.scripts.len() > 8 && !editor.is_unsaved());
         // It starts with the view that the template was made for.
         assert!(editor.camera.position.z > 6.0);
 
-        // The folder for the files has to be free too.
+        // Its folder has to be new or empty.
         let mut project = NewProject::new(folder.display().to_string());
-        std::fs::create_dir(folder.join("Mine Files")).unwrap();
+        std::fs::create_dir(folder.join("Mine")).unwrap();
         project.name = "Mine".into();
         assert!(project.free_file().is_ok());
-        project.template = 1;
+        std::fs::write(folder.join("Mine").join("letter.txt"), "mine").unwrap();
         assert!(project.free_file().is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }

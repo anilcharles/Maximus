@@ -76,7 +76,7 @@ Do these by hand:
    another screen and after a restart. On Path Traced it should be the same, also when it is turned on after
    the picture has all of its samples. HDR Highlights should change how bright lamps get. A screenshot should look as without HDR. On other screens the
    menu says "Not on this screen".
-5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose its folder with Choose.
+5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose where it goes with Choose. It should be saved in a new folder with its name.
    Make one from each template: it should look like its picture, have its files in a folder beside it, and play. Shoot a barrel, load the
    pistol and go through the store's door in First Person Game, ride the platform and get the key card in Third Person Game, and walk
    through the house with the lamps off (L). A name that is taken can't be
@@ -160,7 +160,7 @@ Do these by hand:
 16. Open Agents at the right end of the toolbar. Run an agent that is installed: it should say that it is
     connected to Maximus once you are signed in. Ask it to add an object, and undo that. Its tab shows when it works, waits for an
     answer and is done, also on the button while the panel is closed. Type W, E and R in it: no tool of the editor
-    changes. Select an object and click its name below. Open a Terminal, copy and paste with the keys of a terminal, scroll, and
+    changes. Select an object and click its name below. Open a Terminal: it starts in the folder of the project. Copy and paste with the keys of a terminal, scroll, and
     close both with their x and by closing the window, which asks first while one works: nothing of them still runs. Cancel the question about unsaved changes after that: they go on.
     Agents also work while Connect AI Tools is off, and in a second Maximus.
 17. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.

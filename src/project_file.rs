@@ -28,6 +28,45 @@ pub fn with_ending(path: &Path) -> PathBuf {
     path.into()
 }
 
+/// The name of a project as that of its folder. Windows leaves dots and spaces at the end out.
+fn folder_name(file: &Path) -> String {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    name.trim_end_matches(['.', ' ']).into()
+}
+
+/// Where a new project is saved: in a folder of its own, so that agents and everything else that works in
+/// the folder of a project find only what belongs to it.
+pub fn in_own_folder(location: &Path, name: &str) -> PathBuf {
+    let file = with_ending(&location.join(name));
+    let own = location.join(folder_name(&file));
+    own.join(file.file_name().unwrap_or_default())
+}
+
+/// The folder that holds this project, or the folder of its own that it is in.
+pub fn location_of(file: &Path) -> Option<&Path> {
+    let folder = file.parent()?;
+    let is_own = folder
+        .file_name()
+        .is_some_and(|name| *name == *folder_name(file));
+    if is_own {
+        folder.parent()
+    } else {
+        Some(folder)
+    }
+}
+
+/// Whether nothing is in the way of a folder with this path.
+pub fn is_free(folder: &Path) -> bool {
+    if folder.is_symlink() {
+        return false;
+    }
+    match folder.read_dir() {
+        // The Finder leaves this in folders that were looked at.
+        Ok(mut inside) => inside.all(|file| file.is_ok_and(|file| file.file_name() == ".DS_Store")),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// The project that is there under this name, whichever ending it has.
 pub fn existing(path: &Path) -> Option<PathBuf> {
     let file = with_ending(path);
