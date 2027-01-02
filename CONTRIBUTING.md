@@ -228,6 +228,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/particles.rs` | Smoke, dust and sparks |
 | `src/water.rs` | Water with waves |
 | `src/glass.rs` | See-through objects, which bend what is behind them |
+| `src/instancing.rs` | Finding the twigs that a tree repeats, to keep them once |
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |
@@ -258,7 +259,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/materials.py` | Building the balls on the website's page about materials |
 | `docs/coins.json` | A small game with scripts: a player, coins and a door |
 | `docs/arena.json` | A small game with enemies that come in waves, and rules that count points |
-| `docs/every-setting.json` | A scene in which every technique has something to do, to measure them with `--bench --scene docs/every-setting.json` |
+| `docs/every-setting.json` | A scene in which every technique but Hierarchical Instancing has something to do, to measure them with `--bench --scene docs/every-setting.json` |
 | `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
 | `docs/city` | Building the sci-fi city, with its towers, trees and people. How is in `compose.py` |

@@ -4,12 +4,18 @@
 //! sides of the lamps that cast shadows.
 //! A compute pass goes through all objects and makes a list of the visible ones for each view.
 
+use std::{collections::HashMap, ops::Range};
+
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec4};
 use wgpu::BufferUsages as Usage;
 
 use crate::{
-    gfx, lamp_shadows, mesh::MAX_LODS, profiler::Profiler, scene_data::SceneData, shadows::CASCADES,
+    gfx, lamp_shadows,
+    mesh::MAX_LODS,
+    profiler::Profiler,
+    scene_data::{Repeated, SceneData},
+    shadows::CASCADES,
 };
 
 /// The camera, then the parts of the sun's shadow, the sides of lamps, and `LATE`. Must match `VIEWS` in
@@ -36,6 +42,12 @@ struct ViewData {
     padding: [Vec4; 5],
 }
 
+/// How a shader finds out what an instance is a copy of. Must match `IS_COPY` in common.wgsl.
+const IS_COPY: u32 = 1 << 31;
+const IS_LATE_COPY: u32 = 1 << 30;
+const COPY_ENTRY_SHIFT: u32 = 18;
+const COPY_ENTRIES: usize = 1 << 12;
+
 /// Room for the errors of every version, in steps of 4.
 const ERRORS: usize = (MAX_LODS + 1).next_multiple_of(4);
 
@@ -54,6 +66,21 @@ struct MeshInfo {
     lod_count: u32,
     /// How far each version is from the full mesh.
     errors: [f32; ERRORS],
+    /// See `Repeated`. 0 for other meshes.
+    copied_lods: u32,
+    part_count: u32,
+    /// The draw of its first part, and where that is in `copies`.
+    first_part: u32,
+    first_entry: u32,
+}
+
+/// Where the draws of a batch are.
+struct BatchDraws {
+    /// One for each version of its mesh.
+    whole: Range<usize>,
+    /// The first of those aren't used if the parts are drawn instead.
+    copied: usize,
+    parts: Range<usize>,
 }
 
 pub struct Visibility {
@@ -69,8 +96,11 @@ struct Lists {
     /// `draw_buffer` before any object has been found to be visible.
     empty_draws: Vec<u32>,
     draws_per_view: usize,
-    /// The first draw of each batch, and how many versions its mesh has.
-    batch_draws: Vec<(usize, usize)>,
+    /// How many of those aren't parts. They come first.
+    whole_draws: usize,
+    batch_draws: Vec<BatchDraws>,
+    /// See `IS_COPY` in common.wgsl.
+    copies: wgpu::Buffer,
     visible: wgpu::Buffer,
     /// Which objects the camera saw in the last frame.
     seen: wgpu::Buffer,
@@ -92,6 +122,17 @@ pub fn planes(view_projection: Mat4) -> [Vec4; 6] {
             plane / length
         }
     })
+}
+
+impl BatchDraws {
+    /// Those to draw, with or without copies of parts.
+    fn drawn(&self, copies: bool) -> impl Iterator<Item = usize> {
+        let (copied, parts) = match copies {
+            true => (self.copied, self.parts.clone()),
+            false => (0, 0..0),
+        };
+        (self.whole.start + copied..self.whole.end).chain(parts)
+    }
 }
 
 impl Lists {
@@ -122,17 +163,36 @@ impl Lists {
                 object_count,
                 lod_count: mesh.lods.len() as u32,
                 errors,
+                ..MeshInfo::zeroed()
             });
-            batch_draws.push((draws.len(), mesh.lods.len()));
+            batch_draws.push(BatchDraws {
+                whole: draws.len()..draws.len() + mesh.lods.len(),
+                copied: 0,
+                parts: 0..0,
+            });
             for _ in &mesh.lods {
                 draws.push(slots);
                 slots += object_count;
             }
         }
-        let empty_draws: Vec<u32> = (0..VIEWS as u32)
-            .flat_map(|view| draws.iter().map(move |draw| (view, draw)))
-            .flat_map(|(view, first_slot)| [0, 0, 0, 0, view * slots + first_slot])
+        let whole_draws = draws.len();
+        let (entries, places) = find_parts(data, &mut infos, &mut batch_draws, whole_draws);
+        let empty_draws: Vec<u32> = (0..VIEWS)
+            .flat_map(|view| {
+                let late = if view == LATE { IS_LATE_COPY } else { 0 };
+                let wholes = draws.iter().map(move |slot| view as u32 * slots + slot);
+                let parts = 0..entries.len() as u32;
+                let parts = parts.map(move |part| IS_COPY | late | part << COPY_ENTRY_SHIFT);
+                wholes.chain(parts)
+            })
+            .flat_map(|first| [0, 0, 0, 0, first])
             .collect();
+        let entry = |entry: &[u32; 4]| Vec4::from_array(entry.map(f32::from_bits));
+        let mut copies: Vec<Vec4> = entries.iter().map(entry).collect();
+        copies.extend(places);
+        // An empty buffer can't be bound.
+        copies.resize(copies.len().max(1), Vec4::ZERO);
+        let copies = gfx::buffer(device, "copies", &copies, Usage::STORAGE);
         let infos = gfx::buffer(device, "mesh infos", &infos, Usage::STORAGE);
         let draw_buffer = gfx::buffer(
             device,
@@ -158,13 +218,16 @@ impl Lists {
                 (6, data.materials.as_entire_binding()),
                 (7, data.stand_ins.as_entire_binding()),
                 (8, seen.as_entire_binding()),
+                (10, copies.as_entire_binding()),
             ],
         );
         let mut lists = Self {
             draw_buffer,
             empty_draws,
-            draws_per_view: draws.len(),
+            draws_per_view: whole_draws + entries.len(),
+            whole_draws,
             batch_draws,
+            copies,
             visible,
             seen,
             infos,
@@ -177,11 +240,20 @@ impl Lists {
 
     /// Finds out where each mesh is in the shared buffers.
     fn find_meshes(&mut self, data: &SceneData) {
-        for (batch, (first, _)) in data.batches.iter().zip(&self.batch_draws) {
+        for (batch, draws) in data.batches.iter().zip(&self.batch_draws) {
             let mesh = &data.meshes[batch.mesh];
+            let parts = mesh.repeated.iter().flat_map(Repeated::draws);
+            for (draw, (indices, vertex, _)) in draws.parts.clone().zip(parts) {
+                for view in 0..VIEWS {
+                    let at = (view * self.draws_per_view + draw) * DRAW_LENGTH;
+                    self.empty_draws[at] = indices.len() as u32;
+                    self.empty_draws[at + 2] = indices.start;
+                    self.empty_draws[at + 3] = vertex;
+                }
+            }
             for (lod, (indices, _)) in mesh.lods.iter().enumerate() {
                 for view in 0..VIEWS {
-                    let at = (view * self.draws_per_view + first + lod) * DRAW_LENGTH;
+                    let at = (view * self.draws_per_view + draws.whole.start + lod) * DRAW_LENGTH;
                     self.empty_draws[at] = indices.len() as u32;
                     self.empty_draws[at + 2] = indices.start;
                     self.empty_draws[at + 3] = mesh.vertices.start;
@@ -189,6 +261,87 @@ impl Lists {
             }
         }
     }
+}
+
+/// The indices, the first vertex and the instances.
+type PartDraw = (Range<u32>, i32, Range<u32>);
+
+/// What a shader needs as `copies` to draw a single object with one version of its parts, and what to
+/// draw. `visible` has to be a 0 for every view.
+pub fn draw_parts(repeated: &Repeated, lod: usize) -> (Vec<Vec4>, Vec<PartDraw>) {
+    let (mut entries, mut places) = (Vec::new(), Vec::<Vec4>::new());
+    let mut draws = Vec::new();
+    for (number, part) in repeated.parts.iter().enumerate() {
+        let (start, count) = (
+            repeated.parts.len() + places.len(),
+            part.places.len() as u32,
+        );
+        entries.push(Vec4::from_array(
+            [0, start as u32, count, 1].map(f32::from_bits),
+        ));
+        places.extend(part.places.iter().flatten());
+        let first = IS_COPY | (number as u32) << COPY_ENTRY_SHIFT;
+        draws.push((
+            part.lods[lod].clone(),
+            part.first_vertex as i32,
+            first..first + count,
+        ));
+    }
+    entries.extend(places);
+    (entries, draws)
+}
+
+/// Gives every part of every batch a draw after the others, and says where its copies are: the entries
+/// and the places that are in `copies` one after the other.
+fn find_parts(
+    data: &SceneData,
+    infos: &mut [MeshInfo],
+    draws: &mut [BatchDraws],
+    first_draw: usize,
+) -> (Vec<[u32; 4]>, Vec<Vec4>) {
+    let mut entries: Vec<[u32; 4]> = Vec::new();
+    let mut places: Vec<Vec4> = Vec::new();
+    // Batches with the same mesh share them.
+    let mut known = HashMap::new();
+    for ((batch, info), draws) in data.batches.iter().zip(infos).zip(draws) {
+        let Some(repeated) = &data.meshes[batch.mesh].repeated else {
+            continue;
+        };
+        let count = repeated.parts.len() * repeated.lods;
+        // Without room, the simplest version that is whole has to do.
+        if entries.len() + count > COPY_ENTRIES {
+            log::warn!("too many different trees for hierarchical instancing");
+            continue;
+        }
+        info.copied_lods = repeated.lods as u32;
+        info.part_count = repeated.parts.len() as u32;
+        info.first_part = (first_draw + entries.len()) as u32;
+        info.first_entry = entries.len() as u32;
+        draws.copied = repeated.lods;
+        draws.parts = first_draw + entries.len()..first_draw + entries.len() + count;
+        let starts = known.entry(batch.mesh).or_insert_with(|| {
+            let parts = repeated.parts.iter().map(|part| {
+                let start = places.len() as u32;
+                places.extend(part.places.iter().flatten());
+                start
+            });
+            parts.collect::<Vec<u32>>()
+        });
+        let most = repeated.parts.iter().map(|part| part.places.len()).max();
+        let most = (1 << COPY_ENTRY_SHIFT) / most.unwrap_or(1).max(1) as u32;
+        for lod in 0..repeated.lods as u32 {
+            let list = info.first_slot + lod * info.object_count;
+            for (part, start) in repeated.parts.iter().zip(starts.iter()) {
+                entries.push([list, *start, part.places.len() as u32, most]);
+            }
+        }
+    }
+    // The places come after the entries.
+    let after = entries.len() as u32;
+    for entry in &mut entries {
+        entry[1] += after;
+    }
+    (entries, places)
 }
 
 impl Visibility {
@@ -231,14 +384,20 @@ impl Visibility {
         self.lists.visible.as_entire_binding()
     }
 
+    /// Where the copies of repeated parts are.
+    pub fn copies(&self) -> wgpu::BindingResource<'_> {
+        self.lists.copies.as_entire_binding()
+    }
+
     /// What shaders know about each batch of objects.
     pub fn infos(&self) -> wgpu::BindingResource<'_> {
         self.lists.infos.as_entire_binding()
     }
 
-    /// The indirect draws of one view, before anything is found to be visible in it.
+    /// The indirect draws of one view, before anything is found to be visible in it. Without parts:
+    /// detailed versions are then the simplest one that is whole.
     pub fn empty_draws(&self) -> &[u32] {
-        &self.lists.empty_draws[..self.lists.draws_per_view * DRAW_LENGTH]
+        &self.lists.empty_draws[..self.lists.whole_draws * DRAW_LENGTH]
     }
 
     /// All views, for shaders that need to know where they are.
@@ -313,6 +472,7 @@ impl Visibility {
                 (7, data.stand_ins.as_entire_binding()),
                 (8, lists.seen.as_entire_binding()),
                 (9, gfx::view(pyramid)),
+                (10, lists.copies.as_entire_binding()),
             ],
         );
         let mut pass = gfx::compute_pass(encoder, profiler, "cull late");
@@ -328,9 +488,13 @@ impl Visibility {
         let length = self.lists.draws_per_view * DRAW_LENGTH;
         let mut counts = [0; 2];
         for view in [CAMERA, LATE] {
-            for draw in numbers[view * length..][..length].chunks(DRAW_LENGTH) {
-                counts[0] += u64::from(draw[1]);
-                counts[1] += u64::from(draw[1]) * u64::from(draw[0] / 3);
+            let draw = |draw: usize| &numbers[view * length + draw * DRAW_LENGTH..][..2];
+            let triangles = |draw: &[u32]| u64::from(draw[1]) * u64::from(draw[0] / 3);
+            for batch in &self.lists.batch_draws {
+                let objects = batch.whole.clone().map(|number| u64::from(draw(number)[1]));
+                counts[0] += objects.sum::<u64>();
+                let drawn = batch.drawn(true).map(|number| triangles(draw(number)));
+                counts[1] += drawn.sum::<u64>();
             }
         }
         counts
@@ -345,7 +509,7 @@ impl Visibility {
         choose: impl Fn(&crate::scene_data::Batch) -> bool,
     ) {
         let first = view * self.lists.draws_per_view;
-        self.draw_with(pass, data, &self.lists.draw_buffer, first, choose);
+        self.draw_from(pass, data, (&self.lists.draw_buffer, first), true, choose);
     }
 
     /// The same with other draws, in the order of `empty_draws`, that start at `first_draw`.
@@ -357,11 +521,22 @@ impl Visibility {
         first_draw: usize,
         choose: impl Fn(&crate::scene_data::Batch) -> bool,
     ) {
+        self.draw_from(pass, data, (draws, first_draw), false, choose);
+    }
+
+    fn draw_from(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        data: &SceneData,
+        (draws, first_draw): (&wgpu::Buffer, usize),
+        copies: bool,
+        choose: impl Fn(&crate::scene_data::Batch) -> bool,
+    ) {
         pass.set_vertex_buffer(0, data.vertices.slice(..));
         pass.set_index_buffer(data.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (batch, (first, count)) in data.batches.iter().zip(&self.lists.batch_draws) {
+        for (batch, own) in data.batches.iter().zip(&self.lists.batch_draws) {
             if choose(batch) {
-                for draw in *first..first + count {
+                for draw in own.drawn(copies) {
                     let offset = (first_draw + draw) * DRAW_LENGTH * 4;
                     pass.draw_indexed_indirect(draws, offset as u64);
                 }
