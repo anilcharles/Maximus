@@ -50,7 +50,8 @@ Do these by hand:
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many
    milliseconds they take, and **0 ms, no effect** if the scene has nothing for them, such as Film Look in a new scene. **Measure Every Setting**
-   takes about half a minute, and then every technique that does something in the scene has its milliseconds, red if it adds them and green if it saves them. All settings are as before. Then choose
+   takes about half a minute, and then every technique that does something in the scene has its milliseconds, red if it adds them and green if it saves them. All settings are as before. The button
+   is there in Path Traced and Static too, and changes to Realtime. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
