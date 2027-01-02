@@ -1404,7 +1404,11 @@ impl Editor {
                 vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
                 if object.shape != Shape::Camera {
                     self.mark(ui, Property::Scale, key);
-                    vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+                    let usual = match object.shape {
+                        Shape::Lamp => object.light_type.usual_scale(),
+                        _ => usual.scale,
+                    };
+                    vector(ui, "Scale", &mut object.scale, usual, &factor);
                 }
             });
         }

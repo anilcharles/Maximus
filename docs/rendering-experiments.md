@@ -957,7 +957,7 @@ copy of all meshes, so with both on little is saved. Path tracing always has all
 
 ### Many Lights
 
-Shadow maps cost six drawings of the scene for each lamp, so only two lamps have them. With `manylights`,
+Shadow maps cost up to six drawings of the scene for each lamp, so only two lamps have them. With `manylights`,
 **Many Lights** in the Render tab, every lamp casts shadows, with one ray for each pixel however many there are.
 It does the work of Unreal's MegaLights
 ([Narkowicz and Costa, 2025](https://advances.realtimerendering.com/s2025/index.html)), by mixing two ways:

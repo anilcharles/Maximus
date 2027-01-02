@@ -794,7 +794,7 @@ impl Object {
         }
     }
 
-    /// What it has the shape of, and shines all around or only forward.
+    /// If it is a lamp that shines from a flat rectangle.
     pub fn is_rectangular_lamp(&self) -> bool {
         self.shape == Shape::Lamp && self.light_type == LightType::Rectangle
     }

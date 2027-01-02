@@ -2047,14 +2047,13 @@ impl Object {
         self.put(8, vec3(degrees, soft, 0.0));
     }
 
-    /// Hits it. The heavier it is, the less that does. Only for what physics moves and for bodies that
-    /// collapsed.
+    /// Hits it. Only for what physics moves and for bodies that collapsed.
     pub fn push(self, push: Vec3) {
         self.put(6, push);
     }
 
-    /// Moves it for one step, in meters per second. It slides along walls, goes up
-    /// stairs and pushes loose things. Nothing pulls it down, so add a velocity downwards.
+    /// Moves it for one step, in meters per second. It slides along walls, climbs
+    /// stairs and pushes loose things. Nothing pulls it down, so add that.
     /// Returns if it stands on something. Call it in every `update`. With Moves Object, only the way up and
     /// down counts, and its animation does the rest. Does nothing while it lies.
     pub fn walk(self, velocity: Vec3) -> bool {
@@ -2086,7 +2085,7 @@ impl Object {
         }
     }
 
-    /// The names of its animations. Only a model with a skeleton or with moving parts has some. More
+    /// The names of its animations, if it has a skeleton or moving parts. More
     /// can be added under Animation in the Inspector.
     pub fn animations(self) -> Vec<String> {
         let names = self.text_about_animations(0);
@@ -2095,7 +2094,7 @@ impl Object {
     }
 
     /// Plays an animation over and over. It takes `fade` seconds until only this one is seen. If it
-    /// plays already, it goes on, so this can be called in every `update`. Returns false if there is no
+    /// plays already, it goes on. Returns false if there is no
     /// such animation.
     ///
     /// ```

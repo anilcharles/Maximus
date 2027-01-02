@@ -70,7 +70,7 @@ can't be changed, only copies of them.
 Y is up, distances are in meters, and rotations in degrees around x, y and z. Colors are linear red, \
 green and blue from 0 to 1, so the middle gray of a picture is about 0.2. Objects are called by their \
 name. With a scale of 1, a plane and a cube are 1 wide, a sphere, a lamp and a rock about 2, a torus 2.5, \
-with their position in the middle. A post (2 wide, 1 high), a tree (5 high) and grass (0.5 high) stand on \
+with their position in the middle, and a rectangular lamp 1. A post (2 wide, 1 high), a tree (5 high) and grass (0.5 high) stand on \
 their position. get_objects gives the real size.
 
 Files: a scene only uses what is in its assets. import_model for glTF, FBX and HDRIs, then place_model. \
@@ -981,7 +981,7 @@ const OBJECT: &[Field] = &[
     field(
         "light_size",
         Kind::Number(0.0, 5.0),
-        "The radius of what shines in a lamp, in meters. Shadows get softer with it, with the technique \
+        "The radius of what shines in a lamp, in meters, unless it is a rectangle. Shadows get softer with it, with the technique \
          manylights and in path-traced pictures. 0 gives sharp ones.",
     ),
     field(
@@ -3026,11 +3026,16 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     Ok(object)
 }
 
-/// A lamp that gets another type gets its usual size too, unless it was given one.
+/// A lamp that gets another type gets its usual size and direction too, unless it was given them.
 fn fit_light_type(object: &mut Object, old: LightType, set: &JsonObject) {
-    if !set.contains_key("scale") {
-        let new = std::mem::replace(&mut object.light_type, old);
-        object.set_light_type(new);
+    let given = (object.scale, object.rotation);
+    let new = std::mem::replace(&mut object.light_type, old);
+    object.set_light_type(new);
+    if set.contains_key("scale") {
+        object.scale = given.0;
+    }
+    if set.contains_key("rotation") {
+        object.rotation = given.1;
     }
 }
 
@@ -4477,6 +4482,22 @@ pub mod tests {
             call(&mut editor, next.0, next.1).unwrap();
             assert!(editor.play == Play::Playing && !editor.still && editor.full_window);
         }
+    }
+
+    #[test]
+    fn lamps_keep_the_size_and_direction_that_they_are_given() {
+        let mut editor = Editor::new(None, None);
+        let new = json!({ "objects": [
+            { "name": "A", "shape": "lamp", "light_type": "rectangle" },
+            { "name": "B", "shape": "lamp", "light_type": "rectangle", "scale": [2, 1, 1] },
+            { "name": "C", "shape": "lamp", "light_type": "spot", "rotation": [0, 0, 0] },
+        ] });
+        call(&mut editor, "add_objects", new).unwrap();
+        let count = editor.document.objects.len();
+        let [a, b, c] = [3, 2, 1].map(|back| editor.document.objects[count - back].clone());
+        assert_eq!((a.scale, a.rotation.x), (glam::Vec3::ONE, -90.0));
+        assert_eq!((b.scale.x, b.rotation.x), (2.0, -90.0));
+        assert_eq!((c.scale.x, c.rotation.x), (0.1, 0.0));
     }
 
     #[test]
