@@ -123,7 +123,10 @@ fn open(
         Some(view) => view.camera(),
         None => (scene.path)(0.0),
     };
-    Ok((Renderer::new(gpu, scene, picture::FORMAT, size), start))
+    let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+    // As in the window.
+    renderer.bends_in_turns = true;
+    Ok((renderer, start))
 }
 
 /// The camera in a saved scene: it starts at `start`, looks around and walks a little.

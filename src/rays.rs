@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use glam::Vec3;
+
 use crate::{
     gfx,
     mesh::{Mesh, Vertex},
@@ -22,6 +24,10 @@ const NOT_GLOWING: u8 = 1;
 const GLASS: u8 = 4;
 /// The most triangles that stay prepared for scenes that aren't shown.
 const MOST_RESTING: usize = 8_000_000;
+/// How many triangles of characters are prepared again in one frame while they take turns. Each of
+/// their meshes counts as some more, because even a tiny one takes a while.
+const TURN_TRIANGLES: usize = 200_000;
+const MESH_COST: usize = 2_000;
 
 pub struct World {
     device: wgpu::Device,
@@ -160,15 +166,24 @@ impl World {
         self.placed = None;
     }
 
-    /// Lets rays hit the objects where they are at `time`, if they aren't there already.
+    /// Lets rays hit the objects where they are at `time`, if they aren't there already. Seen from
+    /// `turns_from`, if there is one, characters take turns with how they bend, so that a crowd
+    /// doesn't slow down every frame. The near ones have theirs more often.
     pub fn follow(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
         data: &SceneData,
         time: f32,
+        turns_from: Option<Vec3>,
     ) {
-        let bends = self.bend(data);
+        let bends = match turns_from {
+            Some(eye) => {
+                let chosen = self.next_turns(scene, data, time, eye);
+                self.bend_some(data, &chosen)
+            }
+            None => self.bend(data),
+        };
         let moves = || {
             !scene.changing_materials.is_empty()
                 || scene.objects.iter().any(|object| object.motion.is_some())
@@ -180,21 +195,52 @@ impl World {
         self.placed = Some(time);
     }
 
-    /// Prepares the meshes again that bones have moved since the last time. If that returns true, the
+    /// The meshes of those characters that are prepared again in this frame: the longer they waited and
+    /// the nearer they are, the sooner.
+    fn next_turns(&self, scene: &Scene, data: &SceneData, time: f32, eye: Vec3) -> Vec<usize> {
+        let waited = |mesh: usize| data.meshes[mesh].pose.abs_diff(self.blases[mesh].pose);
+        let mut places = HashMap::new();
+        for object in &scene.objects {
+            if data.meshes[object.mesh].is_posed {
+                let place = || object.transform_at(time).w_axis.truncate();
+                places.entry(object.mesh).or_insert_with(place);
+            }
+        }
+        let waiting = scene.characters.iter().filter_map(|one| {
+            let longest = one.meshes.iter().map(|&mesh| waited(mesh)).max()?;
+            let place = one.meshes.iter().find_map(|mesh| places.get(mesh));
+            let distance = place.map_or(f32::MAX, |place| place.distance(eye));
+            (longest > 0).then(|| (longest as f32 / distance.max(1.0), &one.meshes))
+        });
+        let cost = |mesh: &usize| data.meshes[*mesh].lods[0].0.len() / 3 + MESH_COST;
+        let costs = waiting.map(|(need, meshes)| {
+            let cost: usize = meshes.iter().map(cost).sum();
+            (need, cost, meshes.as_slice())
+        });
+        first_turns(costs.collect(), TURN_TRIANGLES)
+    }
+
+    /// Prepares all meshes again that bones have moved since the last time. If that returns true, the
     /// objects have to be placed again too.
     pub fn bend(&mut self, data: &SceneData) -> bool {
-        let mut pairs = self.blases.iter().zip(&data.meshes);
-        if pairs.all(|(known, mesh)| known.pose == mesh.pose) {
+        let all: Vec<usize> = (0..self.blases.len()).collect();
+        self.bend_some(data, &all)
+    }
+
+    /// The same for some of them.
+    fn bend_some(&mut self, data: &SceneData, meshes: &[usize]) -> bool {
+        let moved = |mesh: &&usize| self.blases[**mesh].pose != data.meshes[**mesh].pose;
+        let moved: Vec<usize> = meshes.iter().filter(moved).copied().collect();
+        if moved.is_empty() {
             return false;
         }
         wait_for_meshes(&self.device);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (number, (prepared, mesh)) in self.blases.iter_mut().zip(&data.meshes).enumerate() {
-            if prepared.pose != mesh.pose {
-                prepared.pose = mesh.pose;
-                build_blas(&mut encoder, data, number, &prepared.blas);
-            }
+        for &mesh in &moved {
+            self.blases[mesh].pose = data.meshes[mesh].pose;
         }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let blases = moved.iter().map(|&mesh| (mesh, &self.blases[mesh].blas));
+        build_blases(&mut encoder, data, &blases.collect::<Vec<_>>());
         self.queue.submit([encoder.finish()]);
         wait_for_meshes(&self.device);
         true
@@ -380,23 +426,25 @@ fn create_blas(
             descriptors: vec![blas_size(data, mesh)],
         },
     );
-    build_blas(encoder, data, mesh, &blas);
+    build_blases(encoder, data, &[(mesh, &blas)]);
     blas
 }
 
-fn build_blas(
+/// Together, they take less time than one after the other.
+fn build_blases(
     encoder: &mut wgpu::CommandEncoder,
     data: &SceneData,
-    mesh: usize,
-    blas: &wgpu::Blas,
+    blases: &[(usize, &wgpu::Blas)],
 ) {
-    let size = blas_size(data, mesh);
-    let mesh = &data.meshes[mesh];
-    encoder.build_acceleration_structures(
-        [&wgpu::BlasBuildEntry {
+    let sizes: Vec<_> = (blases.iter())
+        .map(|(mesh, _)| blas_size(data, *mesh))
+        .collect();
+    let entries = blases.iter().zip(&sizes).map(|(&(mesh, blas), size)| {
+        let mesh = &data.meshes[mesh];
+        wgpu::BlasBuildEntry {
             blas,
             geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                size: &size,
+                size,
                 vertex_buffer: &data.vertices,
                 first_vertex: mesh.vertices.start,
                 vertex_stride: size_of::<Vertex>() as u64,
@@ -405,14 +453,37 @@ fn build_blas(
                 transform_buffer: None,
                 transform_buffer_offset: None,
             }]),
-        }],
-        [],
-    );
+        }
+    });
+    encoder.build_acceleration_structures(&entries.collect::<Vec<_>>(), []);
+}
+
+/// The meshes of those that need it most, until they cost more than `most`. At least one always has
+/// its turn. Each is how much it needs it, what it costs, and its meshes.
+fn first_turns(mut waiting: Vec<(f32, usize, &[usize])>, most: usize) -> Vec<usize> {
+    waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut total = 0;
+    let chosen = waiting.iter().take_while(|(_, cost, _)| {
+        let is_first = total == 0;
+        total += cost;
+        is_first || total <= most
+    });
+    chosen.flat_map(|(_, _, meshes)| *meshes).copied().collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn those_who_need_it_most_have_their_turn() {
+        let waiting = vec![(0.1, 5, &[0, 1][..]), (2.0, 5, &[2]), (1.0, 5, &[3, 4])];
+        assert_eq!(first_turns(waiting.clone(), 10), [2, 3, 4]);
+        assert_eq!(first_turns(waiting.clone(), 100), [2, 3, 4, 0, 1]);
+        assert_eq!(first_turns(waiting, 1), [2]);
+        assert!(first_turns(Vec::new(), 10).is_empty());
+    }
+
     use crate::{
         animation::Moves,
         document::{Document, Library},

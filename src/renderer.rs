@@ -398,6 +398,8 @@ pub struct Renderer {
     /// Clusters and impostors are made in the background, and whole meshes are drawn until they are there.
     /// Otherwise a frame waits for them.
     pub builds_in_background: bool,
+    /// Rays see characters bend a few at a time, and not all in every frame.
+    pub bends_in_turns: bool,
     /// The same for the parts of images that can be seen: coarser ones are drawn at first. Otherwise
     /// the first picture waits for them.
     pub loads_in_background: bool,
@@ -548,6 +550,7 @@ impl Renderer {
             flat: false,
             detail: 0.0,
             builds_in_background: false,
+            bends_in_turns: false,
             loads_in_background: false,
             keeps_whole_images: false,
         }
@@ -1415,9 +1418,21 @@ impl Renderer {
         } else if let Some(probes) = &mut self.shared.probes {
             probes.pause();
         }
-        if many_lights && let Some(world) = &mut self.shared.world {
+        // The probes needed them in their places already.
+        let is_placed = bounce && self.shared.probes.is_some();
+        if many_lights
+            && !is_placed
+            && let Some(world) = &mut self.shared.world
+        {
+            let turns = self.bends_in_turns.then_some(frame.camera.position);
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            world.follow(&mut encoder, &self.scene, &self.shared.data, frame.time);
+            world.follow(
+                &mut encoder,
+                &self.scene,
+                &self.shared.data,
+                frame.time,
+                turns,
+            );
             self.queue.submit([encoder.finish()]);
         }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
@@ -1829,7 +1844,8 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         probes.follow(frame.settings, frame.time);
-        world.follow(&mut encoder, &self.scene, &shared.data, frame.time);
+        let turns = self.bends_in_turns.then_some(frame.camera.position);
+        world.follow(&mut encoder, &self.scene, &shared.data, frame.time, turns);
         self.queue.submit([encoder.finish()]);
         let write = |uniform: &FrameUniform| {
             let bytes = bytemuck::bytes_of(uniform);
@@ -4741,6 +4757,8 @@ mod tests {
             ("high", 1.5),
         ] {
             let mut renderer = Renderer::new(&gpu, scene(), picture::FORMAT, size);
+            // Two are few enough to have their turn in every frame.
+            renderer.bends_in_turns = true;
             let mut before = None;
             for time in TIMES {
                 let picture = draw(&mut renderer, settings, time);

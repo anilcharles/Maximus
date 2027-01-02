@@ -37,7 +37,8 @@ Do these by hand:
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
    wheel (the view glides, without steps, and always gets further forward), tap W for the Move tool (also while editing a mesh),
    turn the wheel while flying (the speed changes, and stays after a restart), change both speeds with the
-   button above the viewport, also while W is held, press F5 and Shift F5, resize the window,
+   button above the viewport, also while W is held, press F5 and Shift F5, resize the window and maximize it
+   (the picture is stretched until the size stays the same, then it is sharp),
    minimize it and bring it back.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.

@@ -1111,6 +1111,9 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
   streaming and displacement by a material leave them out. How many a scene can have was not measured.
   On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
+  So in the editor window and in `--bench`, rays see about 200,000 triangles of them bend in each frame. They take turns: the nearer ones
+  more often, the distant ones of a crowd every few frames. Until its turn, shadows and bounced light show a character in its last
+  pose, in the right place. Path tracing shows all of them exactly. How much faster that is on a Mac was not measured yet.
 - The test scenes have no textures. Imported glTF and FBX models and materials made of nodes can have them, but
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
