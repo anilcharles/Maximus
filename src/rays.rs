@@ -15,6 +15,7 @@ use crate::{
     mesh::{Mesh, Vertex},
     scene::Scene,
     scene_data::{self, Edit, SceneData},
+    voxels::{self, Subject},
 };
 
 /// What rays can hit. Must match the masks in rays.wgsl.
@@ -38,6 +39,8 @@ pub struct World {
     blases: Vec<Prepared>,
     /// From scenes before this one, the latest last. Preparing a large model takes a while.
     resting: Vec<Resting>,
+    /// The patches that stand in for meshes of leaves, if they do.
+    stand_ins: Option<StandIns>,
     pub tlas: wgpu::Tlas,
     /// Where each mesh starts, and whether it is seen from both sides.
     pub meshes: wgpu::Buffer,
@@ -67,14 +70,21 @@ impl World {
         queue: &wgpu::Queue,
         scene: &Scene,
         data: &SceneData,
+        simple_leaves: bool,
     ) -> Self {
+        let stand_ins = simple_leaves.then(|| {
+            let mut all = StandIns::default();
+            all.edit(device, queue, scene);
+            all
+        });
         Self {
             device: device.clone(),
             queue: queue.clone(),
-            blases: create_blases(device, queue, scene, data, &[], &[]),
+            blases: create_blases(device, queue, scene, data, &[], &[], stand_ins.as_ref()),
             resting: Vec::new(),
             tlas: create_tlas(device, scene),
-            meshes: create_meshes(device, scene, data),
+            meshes: create_meshes(device, scene, data, stand_ins.as_ref()),
+            stand_ins,
             placed: None,
         }
     }
@@ -111,27 +121,37 @@ impl World {
         // Nobody needs a mesh again that isn't in memory any more.
         self.resting
             .retain(|resting| resting.source.strong_count() > 0);
-        if edit == Edit::ReplacedMeshes {
+        // Another material can give a mesh other patches, or none.
+        if edit == Edit::ReplacedMeshes || edit != Edit::Kept && self.is_simple() {
             let known = std::mem::take(&mut self.blases);
-            self.blases = create_blases(device, queue, scene, data, &known, &self.resting);
+            if let Some(stand_ins) = &mut self.stand_ins {
+                stand_ins.edit(device, queue, scene);
+            }
+            let (stand_ins, resting) = (self.stand_ins.as_ref(), &self.resting);
+            self.blases = create_blases(device, queue, scene, data, &known, resting, stand_ins);
             self.rest(known);
-            self.meshes = create_meshes(device, scene, data);
+            self.meshes = create_meshes(device, scene, data, self.stand_ins.as_ref());
         }
         if edit != Edit::Kept {
             self.tlas = create_tlas(device, scene);
         }
     }
 
+    /// Whether patches stand in for leaves.
+    pub fn is_simple(&self) -> bool {
+        self.stand_ins.is_some()
+    }
+
     /// Keeps what was prepared and isn't in the scene now.
     fn rest(&mut self, known: Vec<Prepared>) {
         // One that bends looks like no other.
-        let stiff = self.blases.iter().filter(|shown| !shown.is_posed);
+        let stiff = self.blases.iter().filter(|shown| shown.is_lasting());
         let shown: HashSet<_> = stiff.map(|shown| shown.key().0).collect();
         self.resting
             .retain(|resting| !shown.contains(&resting.key().0));
         let gone = known
             .into_iter()
-            .filter(|known| !known.is_posed && !shown.contains(&known.key().0));
+            .filter(|known| known.is_lasting() && !shown.contains(&known.key().0));
         self.resting.extend(gone.map(|gone| Resting {
             triangles: gone.source.indices.len() / 3,
             source: Arc::downgrade(&gone.source),
@@ -159,10 +179,13 @@ impl World {
     ) {
         let mut encoder = device.create_command_encoder(&Default::default());
         for &mesh in moved {
+            if self.blases[mesh].stands_in {
+                continue;
+            }
             self.blases[mesh].blas = create_blas(device, &mut encoder, data, mesh);
             self.blases[mesh].is_whole = data.meshes[mesh].is_whole;
         }
-        let meshes = mesh_places(scene, data);
+        let meshes = mesh_places(scene, data, self.stand_ins.as_ref());
         queue.write_buffer(&self.meshes, 0, bytemuck::cast_slice(&meshes));
         queue.submit([encoder.finish()]);
         wait_for_meshes(device);
@@ -274,6 +297,9 @@ impl World {
                 self.blases[object.mesh].source.cutout,
                 material.is_cut_out(),
             ) {
+                _ if self.blases[object.mesh].stands_in => {
+                    wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE
+                }
                 (false, true) => wgpu::AccelerationStructureInstanceFlags::FORCE_NO_OPAQUE,
                 (true, false) => wgpu::AccelerationStructureInstanceFlags::FORCE_OPAQUE,
                 _ => wgpu::AccelerationStructureInstanceFlags::empty(),
@@ -306,6 +332,15 @@ struct Prepared {
     /// What `MeshRange::pose` was. 0 if nothing bends it.
     pose: u64,
     is_posed: bool,
+    /// It is made of patches: see `StandIns`.
+    stands_in: bool,
+}
+
+impl Prepared {
+    /// Whether it can be used again for the same mesh.
+    fn is_lasting(&self) -> bool {
+        !self.is_posed && !self.stands_in
+    }
 }
 
 impl Prepared {
@@ -338,17 +373,137 @@ fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
     })
 }
 
-fn create_meshes(device: &wgpu::Device, scene: &Scene, data: &SceneData) -> wgpu::Buffer {
-    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-    gfx::buffer(device, "meshes", &mesh_places(scene, data), usage)
+/// What rays hit instead of meshes of leaves: see `voxels::Patches`.
+#[derive(Default)]
+struct StandIns {
+    made: Vec<StandIn>,
+    /// Which of them stands in for a mesh, and its first patch among those of all.
+    meshes: HashMap<usize, (usize, usize)>,
 }
 
-fn mesh_places(scene: &Scene, data: &SceneData) -> Vec<[u32; 4]> {
-    (data.meshes.iter())
+struct StandIn {
+    subject: Subject,
+    looks: Vec<[u32; 2]>,
+    /// None if nothing of the leaves can be seen.
+    blas: Option<wgpu::Blas>,
+}
+
+impl StandIns {
+    /// Follows an edit. What didn't change is kept.
+    fn edit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) {
+        let leaves = voxels::leaves(scene);
+        (self.made).retain(|made| leaves.iter().any(|(_, subject)| *subject == made.subject));
+        let mut new: Vec<Subject> = Vec::new();
+        for (_, subject) in &leaves {
+            if !new.contains(subject) && self.made.iter().all(|made| made.subject != *subject) {
+                new.push(subject.clone());
+            }
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let patches = voxels::patches(&new);
+        for (subject, patches) in new.into_iter().zip(patches) {
+            let blas = (!patches.looks.is_empty())
+                .then(|| create_patches(device, &mut encoder, &patches.corners));
+            self.made.push(StandIn {
+                subject,
+                looks: patches.looks,
+                blas,
+            });
+        }
+        queue.submit([encoder.finish()]);
+        wait_for_meshes(device);
+        let mut first = 0;
+        let firsts: Vec<usize> = (self.made.iter())
+            .map(|made| {
+                first += made.looks.len();
+                first - made.looks.len()
+            })
+            .collect();
+        self.meshes.clear();
+        for (mesh, subject) in leaves {
+            let place = self.made.iter().position(|made| made.subject == subject);
+            if let Some(place) = place.filter(|&place| self.made[place].blas.is_some()) {
+                self.meshes.insert(mesh, (place, firsts[place]));
+            }
+        }
+    }
+
+    fn blas(&self, mesh: usize) -> Option<&wgpu::Blas> {
+        self.made[self.meshes.get(&mesh)?.0].blas.as_ref()
+    }
+}
+
+fn create_patches(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    corners: &[[f32; 3]],
+) -> wgpu::Blas {
+    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: corners.len() as u32,
+        index_format: None,
+        index_count: None,
+        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let blas = device.create_blas(
+        &wgpu::CreateBlasDescriptor {
+            label: Some("patches"),
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        },
+        wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
+    );
+    let usage = wgpu::BufferUsages::BLAS_INPUT;
+    let buffer = gfx::buffer(device, "patches", corners, usage);
+    let entry = wgpu::BlasBuildEntry {
+        blas: &blas,
+        geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+            size: &size,
+            vertex_buffer: &buffer,
+            first_vertex: 0,
+            vertex_stride: 12,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    encoder.build_acceleration_structures([&entry], []);
+    blas
+}
+
+fn create_meshes(
+    device: &wgpu::Device,
+    scene: &Scene,
+    data: &SceneData,
+    stand_ins: Option<&StandIns>,
+) -> wgpu::Buffer {
+    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    let mut all = mesh_places(scene, data, stand_ins);
+    // The looks of the patches come after the meshes, because rays already read as many buffers as
+    // they may.
+    let made = stand_ins.iter().flat_map(|all| &all.made);
+    let looks: Vec<_> = made.flat_map(|made| &made.looks).collect();
+    all.extend((looks.chunks(2)).map(|two| {
+        let second = two.get(1).map_or([0; 2], |look| **look);
+        [two[0][0], two[0][1], second[0], second[1]]
+    }));
+    gfx::buffer(device, "meshes", &all, usage)
+}
+
+/// Where each mesh starts, whether it is seen from both sides, and its first patch, or 0. The patches are
+/// counted from the start of the buffer, two in each place.
+fn mesh_places(scene: &Scene, data: &SceneData, stand_ins: Option<&StandIns>) -> Vec<[u32; 4]> {
+    (data.meshes.iter().enumerate())
         .zip(&scene.meshes)
-        .map(|(range, mesh)| {
+        .map(|((number, range), mesh)| {
             let two_sided = u32::from(mesh.two_sided);
-            [range.lods[0].0.start, range.vertices.start, two_sided, 0]
+            let patches = stand_ins.and_then(|all| all.meshes.get(&number));
+            let patches = patches.map_or(0, |(_, first)| data.meshes.len() * 2 + first);
+            let first = range.lods[0].0.start;
+            [first, range.vertices.start, two_sided, patches as u32]
         })
         .collect()
 }
@@ -361,8 +516,9 @@ fn create_blases(
     data: &SceneData,
     known: &[Prepared],
     resting: &[Resting],
+    stand_ins: Option<&StandIns>,
 ) -> Vec<Prepared> {
-    let known = known.iter().filter(|known| !known.is_posed);
+    let known = known.iter().filter(|known| known.is_lasting());
     let known = known.map(|known| (known.key(), &known.blas));
     let resting = resting.iter().map(|resting| (resting.key(), &resting.blas));
     let known: HashMap<_, _> = known.chain(resting).collect();
@@ -375,15 +531,18 @@ fn create_blases(
             let mesh = &data.meshes[number];
             let blas = known.get(&(Arc::as_ptr(source), is_whole));
             let blas = blas.filter(|_| !mesh.is_posed);
+            let stand_in = stand_ins.and_then(|all| all.blas(number));
+            let blas = stand_in.or(blas.copied());
             Prepared {
                 source: source.clone(),
-                blas: blas.map(|&blas| blas.clone()).unwrap_or_else(|| {
+                blas: blas.cloned().unwrap_or_else(|| {
                     has_built = true;
                     create_blas(device, &mut encoder, data, number)
                 }),
                 is_whole,
                 pose: mesh.pose,
                 is_posed: mesh.is_posed,
+                stands_in: stand_in.is_some(),
             }
         })
         .collect();
@@ -521,7 +680,7 @@ mod tests {
         let first = show(&mut library, &square);
         let (last, count) = (first.meshes.len() - 1, first.meshes.len());
         let mut data = SceneData::new(&gpu.device, &gpu.queue, &first);
-        let mut world = World::new(&gpu.device, &gpu.queue, &first, &data);
+        let mut world = World::new(&gpu.device, &gpu.queue, &first, &data, false);
         let mut go = |world: &mut World, scene: Scene| {
             let edit = data.edit(&gpu.device, &gpu.queue, &scene, 0.0, &Default::default());
             assert!(edit == Edit::ReplacedMeshes);

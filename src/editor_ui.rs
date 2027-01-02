@@ -2787,7 +2787,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 30] = [
+pub const EXPLAINED: [Technique; 31] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2898,6 +2898,13 @@ pub const EXPLAINED: [Technique; 30] = [
         about: "Draws distant leaves as voxels the size of a pixel.",
         more: "Trees keep their full shape far away, and the leaves need no images with holes there. \
                Close leaves, trunks, materials made of nodes and Virtual Shadows keep their meshes.",
+    },
+    Technique {
+        name: "lightvoxels",
+        title: "Voxel Light",
+        about: "Light that bounces sees simple leaves, made from voxels.",
+        more: "They cover as much as the real ones and have no holes, so rays find them sooner. Only with \
+               Bounced Light and without Many Lights, whose shadows show single leaves.",
     },
     Technique {
         name: "virtualshadows",

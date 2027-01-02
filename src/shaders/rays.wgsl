@@ -137,6 +137,43 @@ fn above_triangle(position: vec3f, corner: vec3f, normal: vec3f) -> vec3f {
     return max(dot(corner - position, normal), 0.0) * normal;
 }
 
+fn patch_direction(packed: vec2f) -> vec3f {
+    let y = 1.0 - abs(packed.x) - abs(packed.y);
+    let fold = max(-y, 0.0);
+    return normalize(vec3f(
+        packed.x - select(-fold, fold, packed.x >= 0.0), y,
+        packed.y - select(-fold, fold, packed.y >= 0.0)));
+}
+
+// What stands in for leaves. See `patches` in voxels.rs.
+fn hit_patch(
+    object: Object, material: Material, number: u32, origin: vec3f, direction: vec3f, distance: f32,
+    hit: ptr<function, Hit>,
+) {
+    let two = meshes[number / 2u];
+    let look = select(two.xy, two.zw, number % 2u == 1u);
+    let packed = unpack4x8snorm(look.y);
+    let facing = normalize(transform_normal(object.model, patch_direction(packed.xy)));
+    let side = select(1.0, -1.0, dot(facing, direction) > 0.0);
+    // Images of colors are stored as screens show them.
+    let c = unpack4x8unorm(look.x).rgb;
+    let color = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+    var made: Hit;
+    made.flat_normal = facing * side;
+    made.distance = distance;
+    made.surface.position = origin + direction * distance;
+    made.surface.normal = normalize(transform_normal(object.model, patch_direction(packed.zw))) * side;
+    made.round_normal = made.surface.normal;
+    made.surface.view = -direction;
+    made.surface.color = color * material.color;
+    made.surface.roughness = material.roughness;
+    made.surface.metallic = material.metallic;
+    made.surface.translucent = translucency(material);
+    made.surface.dull = material.dull;
+    made.surface.scatter = material.scatter;
+    *hit = made;
+}
+
 fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
     var query: ray_query;
     rayQueryInitialize(&query, world, RayDesc(0u, mask, 0.0, 1.0e5, origin, direction));
@@ -153,6 +190,10 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     let material = materials[object.material];
     // x: the first index, y: the first vertex, z: 1 if it is seen from both sides
     let mesh = meshes[object.mesh];
+    if mesh.w != 0u {
+        hit_patch(object, material, mesh.w + found.primitive_index, origin, direction, found.t, hit);
+        return true;
+    }
     let corner = corners(mesh, found.primitive_index);
     let a = corner.x;
     let b = corner.y;

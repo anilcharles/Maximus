@@ -7,9 +7,11 @@
 //! a pixel as voxels is from Nanite Foliage: https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
+    f32::consts::TAU,
     sync::{
         Arc,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{Receiver, channel},
     },
     thread,
@@ -82,8 +84,9 @@ struct MeshData {
 /// A mesh with the color and the surface image on it.
 type Look = (usize, [Option<usize>; 2], u32);
 
+/// What voxels are made from.
 #[derive(Clone)]
-struct Subject {
+pub struct Subject {
     mesh: Arc<Mesh>,
     images: [Option<Arc<Image>>; 2],
     cutoff: u32,
@@ -147,6 +150,14 @@ fn packed(direction: Vec3) -> [i8; 2] {
         false => [fold(d.x, d.z), fold(d.z, d.x)],
     };
     place.map(|part| (part * 127.0).round() as i8)
+}
+
+fn unpacked(packed: [i8; 2]) -> Vec3 {
+    let p = packed.map(|part| f32::from(part) / 127.0);
+    let y = 1.0 - p[0].abs() - p[1].abs();
+    let fold = (-y).max(0.0);
+    let side = |p: f32| if p >= 0.0 { p - fold } else { p + fold };
+    Vec3::new(side(p[0]), y, side(p[1])).normalize()
 }
 
 /// The place along a curve through all of a box, so that neighbours on it are neighbours in the box.
@@ -302,6 +313,105 @@ fn subject(scene: &Scene, (mesh, images, cutoff): Look) -> Subject {
             || cutoff != 0
             || scene.objects.iter().find(used).is_some_and(two_sided),
     }
+}
+
+/// The most patches of a mesh.
+const MOST_PATCHES: usize = 1 << 14;
+/// How many triangles one patch stands for, if there are not too many.
+const PER_PATCH: usize = 4;
+/// Meshes with fewer triangles get as many patches, because larger ones would change their shape.
+const FEWEST_PATCHES: usize = 1 << 11;
+
+/// A mesh of leaves as rays of bounced light see it: few triangles without holes, which cover as much as
+/// the leaves did. Each lies and is colored like the leaves around it.
+pub struct Patches {
+    /// Three for each patch.
+    pub corners: Vec<[f32; 3]>,
+    /// The color, and then which way it faces and which way light sees it. Must match rays.wgsl.
+    pub looks: Vec<[u32; 2]>,
+}
+
+impl Patches {
+    fn new(voxels: &Voxels, triangles: usize) -> Self {
+        let mut sorted = voxels.list.clone();
+        sorted.sort_by_cached_key(|voxel| morton(voxel.place));
+        let count = (triangles / PER_PATCH).clamp(FEWEST_PATCHES.min(triangles), MOST_PATCHES);
+        let count = count.min(sorted.len());
+        let mut corners = Vec::with_capacity(count * 3);
+        let mut looks = Vec::with_capacity(count);
+        // An even triangle of this area has corners this far from its middle.
+        let area = voxels.area / count.max(1) as f32;
+        let reach = (area * 4.0 / (3.0 * 3.0f32.sqrt())).sqrt();
+        let random = &mut Random::new(2);
+        for number in 0..count {
+            let at = |number: usize| number * sorted.len() / count;
+            let near = &sorted[at(number)..at(number + 1)];
+            let chosen = near[random.between(0.0, near.len() as f32) as usize % near.len()];
+            let color: [u8; 4] = std::array::from_fn(|channel| {
+                let all = near.iter().map(|voxel| u32::from(voxel.color[channel]));
+                (all.sum::<u32>() / near.len() as u32) as u8
+            });
+            let inside = Vec3::from(chosen.place.map(f32::from)) / 65535.0;
+            let middle = voxels.low + inside * voxels.size;
+            let across = unpacked(chosen.facing).any_orthonormal_vector();
+            let along = unpacked(chosen.facing).cross(across);
+            let turn = random.between(0.0, TAU);
+            for corner in 0..3 {
+                let angle = turn + corner as f32 * TAU / 3.0;
+                let place = middle + (across * angle.cos() + along * angle.sin()) * reach;
+                corners.push(place.to_array());
+            }
+            let directions = [chosen.facing, chosen.normal];
+            looks.push([bytemuck::cast(color), bytemuck::cast(directions)]);
+        }
+        Self { corners, looks }
+    }
+}
+
+/// The meshes of leaves that rays find sooner as patches, each with what it is made from. They have the same
+/// look wherever they are, and holes or very many triangles. Rays are as quick with other real leaves.
+pub fn leaves(scene: &Scene) -> Vec<(usize, Subject)> {
+    let mut looks: BTreeMap<usize, Option<Look>> = BTreeMap::new();
+    for object in &scene.objects {
+        let look = look(scene, object);
+        let known = looks.entry(object.mesh).or_insert(look);
+        if *known != look {
+            *known = None;
+        }
+    }
+    let looks = looks.into_values().flatten();
+    looks
+        .filter(|&(mesh, _, cutoff)| {
+            cutoff != 0 || scene.meshes[mesh].indices.len() / 3 > MOST_PATCHES
+        })
+        .map(|look| (look.0, subject(scene, look)))
+        .collect()
+}
+
+/// The patches of each of them, made on all cores.
+pub fn patches(subjects: &[Subject]) -> Vec<Patches> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut made = Vec::new();
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            let Some(subject) = subjects.get(number) else {
+                break made;
+            };
+            let triangles = subject.mesh.indices.len() / 3;
+            made.push((number, Patches::new(&Voxels::new(subject), triangles)));
+        }
+    };
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let mut all: Vec<_> = thread::scope(|scope| {
+        let threads = threads.min(subjects.len());
+        let all: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        (all.into_iter())
+            .flat_map(|one| one.join().expect("making patches doesn't stop"))
+            .collect()
+    });
+    all.sort_by_key(|(number, _)| *number);
+    all.into_iter().map(|(_, patches)| patches).collect()
 }
 
 pub struct Inputs<'a> {
@@ -732,6 +842,22 @@ mod tests {
     }
 
     #[test]
+    fn patches_cover_as_much_as_the_leaves() {
+        let voxels = voxels(plate());
+        let patches = Patches::new(&voxels, 3200);
+        let triangles = patches.corners.as_chunks::<3>().0;
+        assert_eq!((triangles.len(), patches.looks.len()), (2048, 2048));
+        let area = triangles.iter().map(|triangle| {
+            let [a, b, c] = triangle.map(Vec3::from);
+            let across = (b - a).cross(c - a);
+            // They lie like the plate.
+            assert!(across.normalize().y.abs() > 0.99);
+            across.length() / 2.0
+        });
+        assert!((area.sum::<f32>() - voxels.area).abs() < 0.01);
+    }
+
+    #[test]
     fn nothing_is_lost_by_spreading_out() {
         for count in [0, 1, 2, 5, 64, 1000] {
             let mut order = spread_out(&(0..count).collect::<Vec<_>>());
@@ -742,13 +868,6 @@ mod tests {
 
     #[test]
     fn directions_survive_packing() {
-        let unpacked = |[x, y]: [i8; 2]| {
-            let p = [x, y].map(|part| f32::from(part) / 127.0);
-            let y = 1.0 - p[0].abs() - p[1].abs();
-            let fold = (-y).max(0.0);
-            let side = |p: f32| if p >= 0.0 { p - fold } else { p + fold };
-            Vec3::new(side(p[0]), y, side(p[1])).normalize()
-        };
         for number in 0..200 {
             let direction = Random::new(number).direction();
             let angle = unpacked(packed(direction)).dot(direction).min(1.0).acos();

@@ -809,8 +809,18 @@ impl Renderer {
         let many_lights = many_lights && settings.has("lights") && !self.scene.lights.is_empty();
         let mut settings = settings;
         settings.switch("manylights", many_lights);
+        // The shadows of lamps show single leaves.
+        let simple = bounces && settings.has("lightvoxels") && !many_lights;
+        if (self.shared.world.as_ref()).is_some_and(|world| world.is_simple() != simple) {
+            self.shared.world = None;
+            self.shared.probes = None;
+            self.shared.demand_pipeline = None;
+            // Everything that was bound to them is made again.
+            self.targets.has_probes = false;
+        }
         if (bounces || many_lights) && self.shared.world.is_none() {
-            let world = World::new(&self.device, &self.queue, &self.scene, &self.shared.data);
+            let (device, data) = (&self.device, &self.shared.data);
+            let world = World::new(device, &self.queue, &self.scene, data, simple);
             self.shared.world = Some(world);
         }
         if many_lights && self.shared.many_lights.is_none() {
@@ -2854,6 +2864,124 @@ mod tests {
         // Most of what is left are edges, which are smooth when path traced.
         assert!(far[2] < far[1] && far[1] < far[0]);
         assert!(far[3] < far[1]);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn light_bounces_far_from_the_camera() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let library = Library::new();
+        // A white wall, 100 m away and in its own shade, behind a floor that the sun shines on.
+        let tint = |floor: [f32; 3]| {
+            let mut document = Document::default();
+            let lighting = Lighting {
+                sun_height: 40.0,
+                sun_direction: 180.0,
+                fog: 0.0,
+                ..Lighting::default()
+            };
+            document.world = lighting.world();
+            document.objects.truncate(1);
+            document.objects.extend(lighting.objects());
+            document.objects[0].shape = Shape::Cube;
+            document.objects[0].scale = Vec3::new(400.0, 1.0, 400.0);
+            document.objects[0].position = Vec3::new(0.0, -0.5, 0.0);
+            document.objects[0].color = floor;
+            let mut wall = Object::new(Shape::Cube);
+            wall.scale = Vec3::new(80.0, 40.0, 1.0);
+            wall.position = Vec3::new(0.0, 20.0, -100.0);
+            document.objects.push(wall);
+            let mut renderer = fresh(&gpu, &library, &document, SIZE);
+            let canvas = Canvas::new(&gpu, SIZE);
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 15.0, 0.0), Vec3::new(0.0, 10.0, -100.0)),
+                settings: Settings::parse("none+sun+sky+shadows+gi").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw(&canvas.view, &frame, None);
+            let picture = canvas.read(&gpu).unwrap();
+            let middle = picture.pixels()[(SIZE.y / 2 * SIZE.x + SIZE.x / 2) as usize];
+            f32::from(middle[0]) / f32::from(middle[2]).max(1.0)
+        };
+        let (red, gray) = (tint([0.8, 0.05, 0.05]), tint([0.4; 3]));
+        println!("red to blue above a red floor {red}, above a gray one {gray}");
+        assert!(red > gray * 1.2, "{red}, {gray}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn simple_leaves_give_the_same_light() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        // Close trees with red leaves.
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.extend(Lighting::default().objects());
+        document.objects[0].color = [0.8; 3];
+        for number in 0..12 {
+            let mut tree = Object::new(Shape::Tree);
+            tree.color = [0.8, 0.1, 0.05];
+            tree.position = Vec3::new(
+                (number % 4) as f32 * 2.0 - 3.0,
+                0.0,
+                (number / 4) as f32 * -2.0,
+            );
+            document.objects.push(tree);
+        }
+        let library = Library::new();
+        let crown = Arc::new(crate::mesh::tree(&mut crate::random::Random::new(1), 10_000).1);
+        let scene = |document: &Document| {
+            let mut scene = library.scene(document, Moves::Game);
+            for mesh in &mut scene.meshes {
+                if mesh.is_loose() {
+                    *mesh = crown.clone();
+                }
+            }
+            scene
+        };
+        let size = SIZE * 2;
+        let mut renderer = Renderer::new(&gpu, scene(&document), picture::FORMAT, size);
+        let canvas = Canvas::new(&gpu, SIZE * 2);
+        let mut look = |settings: &str| {
+            let frame = Frame {
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            // Other leaves start the light again.
+            renderer.draw(&canvas.view, &frame, None);
+            renderer.draw(&canvas.view, &frame, None);
+            canvas.read(&gpu).unwrap()
+        };
+        let base = "none+sun+sky+shadows";
+        let without = look(base);
+        let exact = look(&format!("{base}+gi"));
+        let simple = look(&format!("{base}+gi+lightvoxels"));
+        save_for_a_look(&exact, "simple-leaves-without");
+        save_for_a_look(&simple, "simple-leaves-with");
+        let (far, all) = (simple.difference(&exact), without.difference(&exact));
+        let again = look(&format!("{base}+gi")).difference(&exact);
+        println!("simple leaves: {far}, real ones again: {again}, no bounced light: {all}");
+        assert!(far > 0.0 && far < 0.15 * all, "{far}, {all}");
+        assert!(again < 0.05 * all, "{again}, {all}");
+        // An edit that gives the leaves another color, and one that takes trees away.
+        for count in [15, 7] {
+            document.objects.truncate(count);
+            document.objects[3].color = [0.1, 0.1, 0.9];
+            assert!((renderer.edit(scene(&document), 0.0)).is_ok());
+            let frame = Frame {
+                settings: Settings::parse(&format!("{base}+gi+lightvoxels")).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            for _ in 0..40 {
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            assert!(canvas.read(&gpu).unwrap().difference(&simple) > 0.0);
+        }
     }
 
     /// How far Many Lights is from the path tracer while the camera and some lamps move. They can show

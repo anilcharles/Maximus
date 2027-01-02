@@ -55,6 +55,10 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "draw distant leaves as voxels the size of a pixel",
     ),
     (
+        "lightvoxels",
+        "with gi, light rays hit simple versions of leaves, made from voxels",
+    ),
+    (
         "streaming",
         "only keep detailed meshes in graphics memory near the camera",
     ),

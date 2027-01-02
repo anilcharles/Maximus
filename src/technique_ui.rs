@@ -21,6 +21,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "sky",
             "gi",
             "demandprobes",
+            "lightvoxels",
             "reflections",
             "subsurface",
         ],
@@ -59,7 +60,8 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
 const LAMPS: &str = "lampshadows";
 const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
-const NEEDS: [(&str, &str); 3] = [
+const NEEDS: [(&str, &str); 4] = [
+    ("lightvoxels", "gi"),
     ("demandprobes", "gi"),
     ("virtualshadows", "shadows"),
     ("showclusters", "virtualizedgeometry"),
@@ -141,6 +143,13 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             text(
                 "a forest with detailed trees takes a third less time. Simple scenes take as long as before.",
             ),
+        ),
+        "lightvoxels" => (
+            "Forests",
+            DIM,
+            "Light rays find leaves about a quarter sooner with it, measured without a graphics card. \
+             Not measured on a Mac yet."
+                .into(),
         ),
         "demandprobes" => (
             "Saves time",

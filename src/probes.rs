@@ -19,9 +19,9 @@ use crate::{
 };
 
 /// The grids around the camera. Must match `PROBE_LEVELS` in common.wgsl.
-pub const LEVELS: usize = 3;
+pub const LEVELS: usize = 5;
 /// How far apart the probes of each grid are, in meters.
-const SPACING: [f32; LEVELS] = [0.6, 1.8, 5.4];
+const SPACING: [f32; LEVELS] = [0.6, 1.8, 5.4, 16.2, 48.6];
 /// The probes of a grid along x, y and z. Powers of two. Must match the shaders, like all below.
 const COUNT: IVec3 = IVec3::new(16, 8, 16);
 const PROBES: u32 = (COUNT.x * COUNT.y * COUNT.z) as u32 * LEVELS as u32;

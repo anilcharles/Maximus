@@ -1,7 +1,7 @@
 // Shared by every shader. Comes after the USE_ constants from settings.rs.
 
 // Must match `LEVELS` and `COUNT` in probes.rs.
-const PROBE_LEVELS = 3u;
+const PROBE_LEVELS = 5u;
 const PROBE_COUNT = vec3i(16, 8, 16);
 const PROBES_PER_LEVEL = 2048u;
 const PROBES = PROBES_PER_LEVEL * PROBE_LEVELS;
