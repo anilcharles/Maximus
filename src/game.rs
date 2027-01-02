@@ -21,6 +21,7 @@ use crate::{
     cues::{CueKind, Value as CueValue, word},
     document::{Body, CONE_ANGLES, Document, Library, Object, Shape, angles_of, turn_of},
     editor::Level,
+    faces::{SharedVoice, Voice},
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
     music_player::{Place, is_in},
@@ -337,6 +338,8 @@ struct Host {
     has_warned: bool,
     /// What was said about animations and sounds, which is only said once.
     complained: HashSet<String>,
+    /// What mouths do for the sounds that somebody said, by their ids.
+    voices: HashMap<u32, SharedVoice>,
     /// What scripts said about sounds, until the editor takes it.
     orders: Vec<SoundOrder>,
     /// The sounds that play, and how many scripts started.
@@ -421,6 +424,7 @@ impl Module {
             writes: 0,
             has_warned: false,
             complained: HashSet::new(),
+            voices: HashMap::new(),
             orders: Vec::new(),
             sounding: HashSet::new(),
             played: HashMap::new(),
@@ -1275,7 +1279,16 @@ impl Host {
                     value,
                 }
             }
-            _ => Order::Speed(value),
+            4 => Order::Speed(value),
+            5 => Order::Face {
+                shape: clip,
+                strength: value,
+            },
+            _ => match self.voice(&clip) {
+                Some(voice) => Order::Speak(voice),
+                // The sound itself says that it is missing.
+                None => return false,
+            },
         };
         let done = self.characters.order(index, self.time, fade, &order);
         self.changed |= done == Ok(true);
@@ -1284,6 +1297,20 @@ impl Host {
             self.complain(text);
         }
         done.is_ok()
+    }
+
+    /// What a mouth does for a sound of the assets. Nothing if that has no file of its own.
+    fn voice(&mut self, name: &str) -> Option<SharedVoice> {
+        let sound = self
+            .document
+            .sounds
+            .iter()
+            .find(|sound| sound.name == name)?;
+        if sound.file.as_os_str().is_empty() {
+            return None;
+        }
+        let new = || Voice::start(sound.file.clone());
+        Some(self.voices.entry(sound.id).or_insert_with(new).clone())
     }
 
     /// Warns about something that a script can ask for in every step.
@@ -1999,6 +2026,10 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 (Some(index), 0) => {
                     let actor = host.characters.get(index);
                     actor.map(|actor| actor.cast.names().join("\u{1}"))
+                }
+                (Some(index), 2) => {
+                    let actor = host.characters.get(index);
+                    actor.map(|actor| actor.cast.rig.face.shapes.join("\u{1}"))
                 }
                 (Some(index), _) => host.characters.current(index, host.time),
                 (None, _) => None,
@@ -3249,6 +3280,42 @@ impl Script for Test {{
         let mut test = Test::with(document, &library);
         test.play(1.0);
         assert!(test.game().host().document.objects.len() == count);
+    }
+
+    #[test]
+    fn scripts_change_faces() {
+        let file = crate::model::tests::write_pillar_with_face("faces");
+        let mut library = Library::new();
+        let mut object = library.import(&file).unwrap().0.remove(0);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        object.name = "Hero".into();
+        let animator = object.animator.as_mut().unwrap();
+        (animator.clip, animator.blinks) = ("Idle".into(), false);
+        animator.face.insert("Bulge".into(), 0.25);
+        let start = r#"
+            log(me.faces().join(" "));
+            log(me.set_face("blink", 0.5, 1.0));
+            log(me.set_face("Smile", 1.0, 0.0));"#;
+        let mut document = Document::default();
+        document.objects.truncate(1);
+        document.objects.push(object);
+        let id = document.add_script("test", Some(&script(start, "", "")));
+        document.attach(&[1], id).unwrap();
+        let mut test = Test::with(document, &library);
+        test.play(3.0);
+        let said = test.said();
+        let wrong = "Hero: its face has no \"Smile\", only: Bulge, Blink.";
+        for text in ["Bulge Blink", "true", "false", wrong] {
+            assert!(
+                said.iter().any(|one| one.contains(text)),
+                "{text}: {said:?}"
+            );
+        }
+        let host = test.game().host();
+        let actor = host.characters.get(1).unwrap();
+        let face = |time| actor.read(|playing| playing.face(time, &actor.cast.rig));
+        assert_eq!(face(2.0), [0.25, 0.5]);
+        assert!(face(0.5)[1] > 0.1 && face(0.5)[1] < 0.4);
     }
 
     #[test]

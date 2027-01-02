@@ -10,11 +10,12 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use image::{DynamicImage, RgbaImage, imageops};
 
 use super::{
-    Image, Model, NO_GLOW, NO_SHAPES, NO_TRIANGLES, ONE_LEVEL, Piece, SEE_THROUGH,
+    Image, Model, NO_GLOW, NO_TRIANGLES, ONE_LEVEL, Piece, SEE_THROUGH,
     bones::{self, Skeletons},
     coarser, level_of, note,
 };
 use crate::{
+    faces::{Face, Shape},
     mesh::Mesh,
     read_files::Stamp,
     scene::{Images, Material},
@@ -87,6 +88,7 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
                     joints: Vec::new(),
                     base: Mat4::from_translation(-position) * top,
                     bends: false,
+                    face: Face::default(),
                 };
                 (members, Some(rig))
             }
@@ -97,9 +99,6 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
             while let Some(node) = waiting.pop() {
                 waiting.extend(children(node, &mut known.notes));
                 if let Some(mesh) = &node.mesh {
-                    if !mesh.blend_deformers.is_empty() {
-                        note(&mut known.notes, NO_SHAPES);
-                    }
                     let (place, follows) = match &mut rig {
                         Some(rig) => (Mat4::IDENTITY, Some(bone_names.follows(node, mesh, rig)?)),
                         None => {
@@ -173,6 +172,9 @@ fn skeletons(
             continue;
         };
         skeletons.has_mesh(id(node));
+        if !mesh.blend_deformers.is_empty() {
+            skeletons.moves(id(node));
+        }
         let clusters = mesh.skin_deformers.iter().flat_map(|skin| &skin.clusters);
         for bone in clusters.filter_map(|cluster| cluster.bone_node.as_ref()) {
             skeletons.join(id(node), id(bone));
@@ -232,9 +234,34 @@ fn animations(scene: &ufbx::Scene, names: &[String]) -> Vec<Animation> {
                 scales: vectors(&node.scale_keys).unwrap_or_default(),
             })
         });
-        Animation::new(stack.element.name.to_string(), tracks.collect())
+        // A channel has the strength of a shape, from 0 to 100.
+        let mut shapes: Vec<(String, Keys<f32>)> = Vec::new();
+        for element in baked.elements.iter() {
+            let mut channels = scene.blend_channels.iter();
+            let channel = channels.find(|one| one.element.element_id == element.element_id);
+            let Some(channel) = channel else { continue };
+            let name = shape_name(channel);
+            let keys = (element.props.iter()).find(|prop| &*prop.name == "DeformPercent");
+            let keys = keys.and_then(|prop| {
+                let times = prop.keys.iter().map(|key| key.time as f32).collect();
+                let values = prop.keys.iter().map(|key| key.value.x as f32 / 100.0);
+                Keys::new(times, values.collect(), false)
+            });
+            if let Some(keys) = keys
+                && !shapes.iter().any(|(known, _)| *known == name)
+            {
+                shapes.push((name, keys));
+            }
+        }
+        Animation::new(stack.element.name.to_string(), tracks.collect(), shapes)
     });
     animations.collect()
+}
+
+/// What a shape is called. Maya puts the name of what has it in front.
+fn shape_name(channel: &ufbx::BlendChannel) -> String {
+    let name = &*channel.element.name;
+    name.rsplit('.').next().unwrap_or(name).to_owned()
 }
 
 /// For each point of a mesh, the joints that it follows and how much.
@@ -293,6 +320,21 @@ impl Bones<'_> {
         }
         Ok(following)
     }
+}
+
+/// How far each shape of a mesh moves its points.
+fn shapes_of(mesh: &ufbx::Mesh) -> Vec<(String, HashMap<u32, Vec3>)> {
+    let channels = mesh
+        .blend_deformers
+        .iter()
+        .flat_map(|deformer| &deformer.channels);
+    let shapes = channels.filter_map(|channel| {
+        let shape = channel.target_shape.as_ref()?;
+        let vertices = shape.offset_vertices.iter().copied();
+        let ways = shape.position_offsets.iter().map(|way| vector(*way));
+        Some((shape_name(channel), vertices.zip(ways).collect()))
+    });
+    shapes.collect()
 }
 
 /// The objects inside one that aren't hidden.
@@ -439,6 +481,7 @@ impl Known<'_> {
             let has_uvs = mesh.vertex_uv.exists;
             let mut points = Vec::new();
             let mut skin = Vec::new();
+            let mut sources = Vec::new();
             let mut uvs = Vec::new();
             let mut indices = Vec::new();
             // Corners that are alike become one point.
@@ -480,6 +523,7 @@ impl Known<'_> {
                             if let Some((follows, source)) = follows.zip(source) {
                                 let follows = follows[source as usize].iter().copied();
                                 skin.push(SkinVertex::new(point, normal, follows));
+                                sources.push(source);
                             }
                             uvs.extend(uv);
                             points.len() as u32 - 1
@@ -491,8 +535,21 @@ impl Known<'_> {
             if indices.is_empty() {
                 continue;
             }
+            let shapes = shapes_of(mesh);
             let mut mesh = Mesh::new(points, indices, has_uvs.then_some(uvs));
             mesh.skin = skin;
+            let turn = Mat3::from_mat4(place);
+            for (name, ways) in &shapes {
+                let way = |vertex: usize| {
+                    let way = ways.get(&sources[vertex]).copied().unwrap_or_default();
+                    turn * way
+                };
+                // The file knows directions only for each point, not for each side of an edge.
+                let shape = Shape::new(name, &mesh, way, None);
+                if !shape.moves.is_empty() {
+                    mesh.shapes.push(shape);
+                }
+            }
             mesh.two_sided = surface.two_sided;
             mesh.name = material.map_or(String::new(), |known| known.element.name.to_string());
             mesh.cutout = surface.material.images.cutoff > 0.0;

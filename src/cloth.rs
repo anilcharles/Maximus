@@ -1152,6 +1152,7 @@ mod tests {
             joints: vec![joint],
             base: Mat4::IDENTITY,
             bends: true,
+            face: Default::default(),
         }
     }
 

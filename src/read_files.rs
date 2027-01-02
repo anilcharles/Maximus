@@ -216,7 +216,11 @@ impl ReadModel {
     fn bytes(&self) -> u64 {
         let meshes = self.meshes.iter().flat_map(|mesh| {
             let [vertices, indices] = mesh.bytes();
-            let skin = size_of_val(&mesh.skin[..]) as u64;
+            let shapes = mesh
+                .shapes
+                .iter()
+                .map(|shape| size_of_val(&shape.moves[..]));
+            let skin = (size_of_val(&mesh.skin[..]) + shapes.sum::<usize>()) as u64;
             [vertices, indices, size_of_val(&mesh.uvs[..]) as u64, skin]
         });
         let images = self.images.iter().map(|image| image.bytes());

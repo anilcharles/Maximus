@@ -2177,6 +2177,25 @@ impl Object {
         self.animate(4, "", 0.0, speed);
     }
 
+    /// The shapes of its face, such as `"jawOpen"`.
+    pub fn faces(self) -> Vec<String> {
+        let names = self.text_about_animations(2);
+        let names = names.split('\u{1}').filter(|name| !name.is_empty());
+        names.map(String::from).collect()
+    }
+
+    /// Makes a shape of its face this strong in `fade` seconds, on top of its animations. 1 is as it was
+    /// modelled.
+    pub fn set_face(self, shape: &str, strength: f32, fade: f32) -> bool {
+        self.animate(5, shape, fade, strength)
+    }
+
+    /// Plays a voice of the assets where it is, and moves its mouth to it.
+    pub fn say(self, sound: &str) -> Sound {
+        self.animate(6, sound, 0.0, 0.0);
+        self.sound(sound)
+    }
+
     /// The name of the animation that it plays, or nothing.
     pub fn animation(self) -> String {
         self.text_about_animations(1)

@@ -11,7 +11,10 @@ use std::{
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::limbs::{Footing, Legs};
+use crate::{
+    faces::{Face, Mimic, SharedVoice},
+    limbs::{Footing, Legs},
+};
 
 /// Where a bone is, relative to the one that it hangs on.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -92,6 +95,8 @@ pub struct Rig {
     /// Vertices follow several bones each, as those of characters do. Otherwise whole parts move, such
     /// as the doors of a car.
     pub bends: bool,
+    /// The shapes of its meshes, such as a smile.
+    pub face: Face,
 }
 
 /// A vertex of a mesh that follows bones, before they move it. The layout is that of skin.wgsl.
@@ -297,22 +302,30 @@ pub struct Animation {
     /// In seconds.
     pub length: f32,
     pub tracks: Vec<BoneTrack>,
+    /// How strong the shapes of a face are, by their names.
+    pub shapes: Vec<(String, Keys<f32>)>,
 }
 
 impl Animation {
     /// Starts at the first of its keys and ends at the last. Nothing if it moves nothing.
-    pub fn new(name: String, mut tracks: Vec<BoneTrack>) -> Option<Self> {
+    pub fn new(
+        name: String,
+        mut tracks: Vec<BoneTrack>,
+        mut shapes: Vec<(String, Keys<f32>)>,
+    ) -> Option<Self> {
+        let ends_of = |times: &Vec<f32>| times.first().copied().zip(times.last().copied());
         let times = |track: &BoneTrack| {
             let all = [
                 &track.positions.times,
                 &track.rotations.times,
                 &track.scales.times,
             ];
-            let ends = all.map(|times| times.first().copied().zip(times.last().copied()));
+            let ends = all.map(ends_of);
             let ends = ends.into_iter().flatten();
             ends.reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
         };
         let ends = tracks.iter().filter_map(times);
+        let ends = ends.chain(shapes.iter().filter_map(|(_, keys)| ends_of(&keys.times)));
         let (start, end) = ends.reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
         for track in &mut tracks {
             let positions = track.positions.times.iter_mut();
@@ -320,10 +333,14 @@ impl Animation {
             let others = others.chain(&mut track.scales.times);
             positions.chain(others).for_each(|time| *time -= start);
         }
+        for (_, keys) in &mut shapes {
+            keys.times.iter_mut().for_each(|time| *time -= start);
+        }
         Some(Self {
             name,
             length: end - start,
             tracks,
+            shapes,
         })
     }
 
@@ -333,7 +350,8 @@ impl Animation {
             16 * (track.positions.times.len() + track.scales.times.len())
                 + 20 * track.rotations.times.len()
         };
-        self.tracks.iter().map(bytes).sum::<usize>() as u64
+        let shapes = self.shapes.iter().map(|(_, keys)| 8 * keys.times.len());
+        (self.tracks.iter().map(bytes).sum::<usize>() + shapes.sum::<usize>()) as u64
     }
 }
 
@@ -354,6 +372,8 @@ pub struct Clip {
     pub animation: Arc<Animation>,
     /// The bone that each track moves.
     bones: Vec<Option<usize>>,
+    /// The shape of the face that each of its others changes.
+    shapes: Vec<Option<usize>>,
     /// What turns the rotations of each track into those of the bone, from the left and the right.
     turns: Vec<Turn>,
     /// The bone that carries the character away, and how far over the ground from start to end.
@@ -376,7 +396,9 @@ impl Clip {
             own.or_else(|| alike.get(&plain(&track.bone))).copied()
         };
         let bones: Vec<_> = animation.tracks.iter().map(bone).collect();
-        if bones.iter().all(Option::is_none) {
+        let shapes = animation.shapes.iter();
+        let shapes: Vec<_> = shapes.map(|(name, _)| rig.face.find(name)).collect();
+        if bones.iter().chain(&shapes).all(Option::is_none) {
             return None;
         }
         let mut clip = Self {
@@ -384,6 +406,7 @@ impl Clip {
             animation: animation.clone(),
             turns: turns(animation, rig, &bones),
             bones,
+            shapes,
             travel: None,
             way: Vec3::ZERO,
         };
@@ -418,6 +441,17 @@ impl Clip {
 
     pub fn length(&self) -> f32 {
         self.animation.length
+    }
+
+    /// How strong it makes the shapes of the face. Those that it doesn't have stay as they are.
+    fn apply_face(&self, time: f32, strengths: &mut [f32]) {
+        for ((_, keys), shape) in self.animation.shapes.iter().zip(&self.shapes) {
+            if let Some(shape) = *shape
+                && let Some(strength) = keys.at(time, |a, b, part| a + (b - a) * part)
+            {
+                strengths[shape] = strength;
+            }
+        }
     }
 
     /// Moves the bones that it has to where they are at a time from its start.
@@ -664,6 +698,32 @@ impl Layer {
     }
 }
 
+impl Layer {
+    /// The same for the face. On top of others, what it doesn't have stays as they have it.
+    fn apply_face(&self, time: f32, strength: f32, is_on_top: bool, face: &mut [f32]) {
+        if strength <= 0.0 {
+            return;
+        }
+        let part = self.part_at(time);
+        let (a, b, mix) = self.source.pair();
+        let start = || match is_on_top {
+            true => face.to_vec(),
+            false => vec![0.0; face.len()],
+        };
+        let (mut own, mut other) = (start(), start());
+        a.apply_face(part * a.length(), &mut own);
+        if mix > 0.0 {
+            b.apply_face(part * b.length(), &mut other);
+            for (own, other) in own.iter_mut().zip(&other) {
+                *own += (other - *own) * mix;
+            }
+        }
+        for (known, own) in face.iter_mut().zip(&own) {
+            *known += (own - *known) * strength;
+        }
+    }
+}
+
 /// More than these can't be told apart while they fade.
 const MOST_LAYERS: usize = 6;
 
@@ -753,6 +813,8 @@ pub struct Playing {
     /// How its feet stand on uneven ground.
     feet: Option<(Arc<Legs>, Steps<Footing>)>,
     lying: Option<Lying>,
+    /// What its face does by itself, or because a script says so.
+    mimic: Mimic,
 }
 
 /// How an animation plays.
@@ -955,6 +1017,42 @@ impl Playing {
         (way != Vec3::ZERO).then_some(way)
     }
 
+    /// How strong each shape of its face is at a time.
+    pub fn face(&self, time: f32, rig: &Rig) -> Vec<f32> {
+        let mut face = vec![0.0; rig.face.shapes.len()];
+        if face.is_empty() {
+            return face;
+        }
+        for (index, layer) in self.base.iter().enumerate() {
+            let strength = match index {
+                0 => 1.0,
+                _ => layer.strength(time, false),
+            };
+            layer.apply_face(time, strength, false, &mut face);
+        }
+        for layer in &self.on_top {
+            layer.apply_face(time, layer.strength(time, true), true, &mut face);
+        }
+        let is_awake = self.lying.as_ref().is_none_or(|lying| lying.up.is_some());
+        self.mimic.apply(time, &rig.face, is_awake, &mut face);
+        face
+    }
+
+    /// Lets a shape of its face go to a strength, in addition to what its animations do.
+    pub fn set_face(&mut self, time: f32, shape: usize, strength: f32, fade: f32) {
+        self.mimic.set(time, shape, strength, fade);
+    }
+
+    /// Lets it blink from now on. Each `seed` does it at other times.
+    pub fn blink(&mut self, seed: u64) {
+        self.mimic.blink(seed);
+    }
+
+    /// Lets its mouth follow a voice.
+    pub fn speak(&mut self, time: f32, voice: SharedVoice) {
+        self.mimic.speak(time, voice);
+    }
+
     /// How it looks as its animations alone have it.
     pub fn animated(&self, time: f32, rig: &Rig) -> Pose {
         let mut pose = rig.rest();
@@ -992,6 +1090,7 @@ impl Playing {
         let mut layers = self.base.iter().chain(&self.on_top);
         layers.any(|layer| layer.since.max(layer.begins + layer.fade) > time)
             || (self.feet.as_ref()).is_some_and(|(_, steps)| steps.since > time)
+            || self.mimic.changed_after(time)
             || self.lying.as_ref().is_some_and(|lying| {
                 lying.poses.since > time || lying.up.is_some_and(|up| up + GETS_UP > time)
             })
@@ -1003,7 +1102,7 @@ impl Playing {
             return false;
         }
         let moves = |layer: &Layer| layer.speed != 0.0 && layer.source.length() > 1e-3;
-        self.base.iter().chain(&self.on_top).any(moves)
+        self.mimic.moves() || self.base.iter().chain(&self.on_top).any(moves)
     }
 }
 
@@ -1107,6 +1206,7 @@ pub mod tests {
             ],
             base: Mat4::IDENTITY,
             bends: true,
+            face: Face::default(),
         }
     }
 
@@ -1115,6 +1215,7 @@ pub mod tests {
             name: name.into(),
             length,
             tracks,
+            shapes: Vec::new(),
         })
     }
 
@@ -1379,6 +1480,7 @@ pub mod tests {
                 joints: vec![joint(1), joint(2)],
                 base: Mat4::IDENTITY,
                 bends: true,
+                face: Face::default(),
             }
         };
         let rigs = [rig(lies, 0.01), rig(Quat::IDENTITY, 1.0)];

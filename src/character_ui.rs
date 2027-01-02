@@ -11,6 +11,7 @@ use crate::{
     code_editor::CodeAct,
     document::Object,
     editor::{Command, Editor, Level, Play},
+    faces::{self, Face},
     file_assets::{FileKind, full_path},
     icons,
     widgets::{
@@ -404,6 +405,9 @@ impl Editor {
         if cast.rig.bends {
             loose_section(ui, &cast, &mut animator.loose);
         }
+        if !cast.rig.face.shapes.is_empty() {
+            face_section(ui, &cast.rig.face, &mut animator);
+        }
         if object.animator.as_ref() != Some(&animator)
             && (object.animator.is_some() || animator != usual)
         {
@@ -486,6 +490,63 @@ impl Editor {
 /// What a part is called. Few files have parts without a name.
 pub fn part_name(name: &str) -> &str {
     if name.is_empty() { "Unnamed" } else { name }
+}
+
+/// The inspector's section for the shapes of a face.
+fn face_section(ui: &mut Ui, face: &Face, animator: &mut Animator) {
+    section(ui, "Face", |ui| {
+        if face.can_blink() {
+            let row = ui.scope(|ui| wide_flag(ui, "Blinks", 100.0, &mut animator.blinks, true));
+            row.response.on_hover_text(
+                "Its eyes blink every few seconds. To see it, press Preview or Play",
+            );
+        }
+        let mut gone = None;
+        for (name, strength) in &mut animator.face {
+            let is_known = face.find(name).is_some();
+            // Resetting one takes it off.
+            let row = ui.scope(|ui| number(ui, name, strength, 0.0, faces::STRENGTHS, false));
+            row.response.on_hover_text(match is_known {
+                true => "How strong this is, in addition to what its animations do. 1 is as it was modelled",
+                false => "The model has no such shape any more",
+            });
+            if *strength == 0.0 && !ui.ctx().egui_is_using_pointer() {
+                gone = Some(name.clone());
+            }
+        }
+        if let Some(name) = gone {
+            animator.face.remove(&name);
+        }
+        if is_searching(ui) {
+            return;
+        }
+        let left = face.shapes.iter();
+        let left: Vec<_> = left
+            .filter(|name| !animator.face.contains_key(*name))
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        Frame::new()
+            .inner_margin(Margin::symmetric(0, 4))
+            .show(ui, |ui| {
+                let width = ui.available_width() - 12.0;
+                let button = wide_button(ui, icons::PLUS, "Change the Face", false, width);
+                let button = button.on_hover_text(
+                    "Shapes that the model has, such as a smile. Blender calls them shape keys, and Unreal \
+                     morph targets. Scripts change them with set_face, and let it talk with say",
+                );
+                Popup::menu(&button).show(|ui| {
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for name in left {
+                            if menu_item(ui, name, "", false, true) {
+                                animator.face.insert(name.clone(), 1.0);
+                            }
+                        }
+                    });
+                });
+            });
+    });
 }
 
 /// The inspector's section for the parts of a character that swing.

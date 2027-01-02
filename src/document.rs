@@ -22,6 +22,7 @@ use crate::{
     displacement,
     environment::Environment,
     export::ExportSettings,
+    faces,
     file_assets::{FileAsset, FileKind, full_path},
     material_graph::{Blend, Graph, Kind as NodeKind, Shading, Value},
     materials::{ImageAsset, Maker, MaterialAsset, Source},
@@ -40,6 +41,7 @@ use crate::{
     screens::ScreenAsset,
     scripts::{AttachedScript, ScriptAsset},
     shared::WITH_SHARED,
+    skeleton::Rig,
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
     solid::{SharedSolid, Solid},
     sounds::{AttenuationAsset, ObjectSound, SoundAsset},
@@ -1684,6 +1686,9 @@ pub struct Bent<'a> {
     meshes: Vec<&'a Mesh>,
     joints: Vec<Mat4>,
     reach: (Vec3, f32),
+    rig: Arc<Rig>,
+    /// How strong the shapes of its face are.
+    strengths: Vec<f32>,
 }
 
 impl Bent<'_> {
@@ -1704,7 +1709,10 @@ impl Bent<'_> {
             return None;
         }
         let meshes = self.meshes.iter();
-        let hits = meshes.filter_map(|mesh| mesh.bent(&self.joints).hit(from, along));
+        let hits = meshes.filter_map(|mesh| {
+            let skin = faces::shaped(mesh, &self.rig.face, &self.strengths);
+            mesh.bent(&skin, &self.joints).hit(from, along)
+        });
         hits.min_by(f32::total_cmp)
     }
 }
@@ -2225,7 +2233,7 @@ impl Library {
                 Some(characters) => characters.moved(place).cloned(),
                 None => object.animator.as_ref().and_then(|animator| {
                     let cast = self.cast(object)?;
-                    Some(Actor::new(cast, animator, 0.0))
+                    Some(Actor::new(cast, animator, 0.0).live(animator, place))
                 }),
             };
             let Some(actor) = actor else { continue };
@@ -2247,6 +2255,10 @@ impl Library {
                 clip,
                 speed: animator.speed.to_bits(),
                 repeats: animator.repeats,
+                face: (animator.face.iter())
+                    .map(|(name, strength)| (name.clone(), strength.to_bits()))
+                    .collect(),
+                blinks: animator.blinks,
             });
             let phase = played.map_or(0.0, |(animator, _, length)| {
                 let start = animator.start / length;
@@ -2308,7 +2320,8 @@ impl Library {
                     start: phase * length,
                     ..object.animator.clone()?
                 };
-                let shared = Actor::new(actor.cast, &animator, 0.0);
+                // All that share it blink at once.
+                let shared = Actor::new(actor.cast, &animator, 0.0).live(&animator, place);
                 Some((place, (shared, Some((kind, nearest)))))
             }
             crowds::Copy::None => None,
@@ -2451,9 +2464,9 @@ impl Library {
     pub fn bent(&self, object: &Object, time: f32) -> Option<Bent<'_>> {
         let animator = object.animator.as_ref()?;
         let cast = self.cast(object)?;
-        let joints = cast
-            .rig
-            .joints(&cast.playing(animator, 0.0).pose(time, &cast.rig));
+        let playing = cast.playing(animator, 0.0);
+        let joints = cast.rig.joints(&playing.pose(time, &cast.rig));
+        let strengths = playing.face(time, &cast.rig);
         let meshes = self.look(object).meshes.iter();
         let meshes = meshes.map(|(mesh, _)| &*self.meshes[*mesh]).collect();
         let reach = cast.reach;
@@ -2461,6 +2474,8 @@ impl Library {
             meshes,
             joints,
             reach,
+            rig: cast.rig.clone(),
+            strengths,
         })
     }
 
