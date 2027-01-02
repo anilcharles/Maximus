@@ -534,13 +534,13 @@ impl Editor {
                 self.dlss_rows(ui, used);
             }
         });
-        if self.is_path_tracing() {
-            self.path_sections(ui);
-        }
         if !is_searching(ui) {
             Frame::new()
                 .inner_margin(Margin::symmetric(8, 8))
                 .show(ui, |ui| self.measure_row(ui));
+        }
+        if self.is_path_tracing() {
+            self.path_sections(ui);
         }
         for (group, names) in GROUPS {
             let count = names.iter().filter(|name| self.is_working(name)).count();
