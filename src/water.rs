@@ -25,6 +25,8 @@ pub struct Water {
     /// How each water moves, and its columns. See currents.rs.
     headers: wgpu::Buffer,
     columns: wgpu::Buffer,
+    /// Which columns those are.
+    number: u64,
     bindings: wgpu::BindGroup,
 }
 
@@ -84,6 +86,7 @@ impl Water {
             depth_below,
             headers,
             columns,
+            number: 0,
             bindings,
         }
     }
@@ -140,7 +143,10 @@ impl Water {
             *self = Self::new(device, self.pipeline.clone(), inputs);
         }
         queue.write_buffer(&self.headers, 0, bytemuck::cast_slice(&headers));
-        queue.write_buffer(&self.columns, 0, bytemuck::cast_slice(&shown.columns));
+        if self.number != shown.number {
+            self.number = shown.number;
+            queue.write_buffer(&self.columns, 0, bytemuck::cast_slice(&shown.columns));
+        }
         gfx::copy(encoder, inputs.lit, &self.below);
         gfx::copy(encoder, inputs.depth, &self.depth_below);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

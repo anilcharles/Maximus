@@ -31,6 +31,7 @@ script! {
         walk: String = String::new(),
         run: String = String::new(),
         air: String = String::new(),
+        swim: String = String::new(),
     }
 }
 
@@ -62,6 +63,7 @@ impl Script for Player {
         self.walk = animation(&all, &["walk"]);
         self.run = animation(&all, &["run", "jog", "sprint"]);
         self.air = animation(&all, &["fall", "jump", "air"]);
+        self.swim = animation(&all, &["swim", "tread"]);
     }
 
     fn update(&mut self, me: Object, dt: f32) {
@@ -136,6 +138,10 @@ impl Player {
             .iter()
             .all(|name| name.is_empty())
         {
+            return;
+        }
+        if me.swims() && !self.swim.is_empty() {
+            me.play_and_stay(&self.swim, FADE);
             return;
         }
         // Small steps down a stair are no jump.

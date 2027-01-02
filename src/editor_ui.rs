@@ -1839,6 +1839,9 @@ impl Editor {
             }
             if object.shape == Shape::Water {
                 ui.label(soft(match object.floating {
+                    true if !crate::currents::reacts(object) => {
+                        "Everything falls through water that is attached or moves by itself."
+                    }
                     true => "Things float in it or sink, as heavy as they are for their size.",
                     false => "Everything falls through it. Switch on Floating to change that.",
                 }));
@@ -1872,7 +1875,7 @@ impl Editor {
                 ui.label(soft("Collides without its dents and holes."));
             }
             if object.body == Body::Moving {
-                number(ui, "Mass", &mut object.mass, 1.0, 0.01..=1000.0, true);
+                number(ui, "Mass", &mut object.mass, 1.0, 0.01..=100_000.0, true);
             }
             if object.body == Body::Fixed || object.shape == Shape::Terrain {
                 let changed = object.soft != 0.0;

@@ -167,6 +167,8 @@ pub struct Order {
     pub size: UVec2,
     /// Follows light like this, instead of using the techniques.
     pub paths: Option<PathSettings>,
+    /// How the waters of a game are then.
+    pub waters: crate::currents::Shown,
     /// What to say about it, if there are several.
     pub about: String,
 }
@@ -976,7 +978,7 @@ const OBJECT: &[Field] = &[
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
          changes. Without an image it is a round stain. Terrain is hills with a valley, changed with \
-         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water is a level surface with waves. Smoke, fire and \
+         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water has waves, and things float in it. Smoke, fire and \
          sparks come out of the object's box, and dust, rain and snow fill it: see change_particles. Path tracing shows no water and no decals.",
     ),
     field(
@@ -1078,7 +1080,7 @@ const OBJECT: &[Field] = &[
     ),
     field(
         "mass",
-        Kind::Number(0.01, 1000.0),
+        Kind::Number(0.01, 100_000.0),
         "How heavy it is if its body is moving, in kilograms.",
     ),
     field(
@@ -3120,6 +3122,7 @@ fn picture_of_asset(
             samples,
             ..editor.path_settings
         }),
+        waters: Default::default(),
         about: String::new(),
     }]))
 }
@@ -3166,6 +3169,14 @@ fn one_picture(
     if wanted.is_some() && given.clip.is_none() && editor.example.is_none() {
         ahead = Some(play_ahead(editor, time, hands, &Watch::default())?);
     }
+    let waters = match ahead.as_mut() {
+        Some(ahead) => {
+            let time = ahead.time;
+            let physics = ahead.physics.as_mut();
+            physics.map_or_else(Default::default, |physics| physics.show_waters(time))
+        }
+        None => Default::default(),
+    };
     let document = &editor.document;
     let mut seen = editor.camera;
     let scene = match (moves, &mut ahead) {
@@ -3205,6 +3216,7 @@ fn one_picture(
             samples,
             ..editor.path_settings
         }),
+        waters,
         about: String::new(),
     })
 }

@@ -371,8 +371,13 @@ impl App {
             let editor = &mut self.editor;
             call.run(|tool, given| {
                 tools::run(editor, tool, given, |order| {
-                    let picture =
-                        target.picture(order.scene, &order.frame, order.size, order.paths);
+                    let picture = target.picture(
+                        order.scene,
+                        &order.frame,
+                        order.size,
+                        order.paths,
+                        order.waters,
+                    );
                     let mut file = Vec::new();
                     let written = picture.and_then(|picture| picture.write(&mut file));
                     written

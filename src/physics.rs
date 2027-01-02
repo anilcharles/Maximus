@@ -184,7 +184,8 @@ fn is_limb(collider: &Collider) -> bool {
 }
 
 impl Physics {
-    /// Nothing if no object moves and none has a script or a sound, because then nothing can happen.
+    /// Nothing if nothing can happen: no object moves, no water flows, no ground is soft, and none has a script or a
+    /// sound.
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
             object.body == Body::Moving
@@ -223,7 +224,7 @@ impl Physics {
             .iter()
             .filter(|object| currents::reacts(object)))
         .fold((false, false), |(_, flows), water| {
-            (true, flows || water.current > 0.0)
+            (true, flows || water.current > 0.0 && !water.hidden)
         });
         if !scripted && !flows && !document.objects.iter().any(falls) {
             return None;
@@ -428,6 +429,10 @@ impl Physics {
         self.waters.find(place, self.time)
     }
 
+    pub fn swims(&self, index: usize) -> bool {
+        self.swimming.contains(&index)
+    }
+
     pub fn splash(&mut self, place: Vec3, strength: f32) {
         self.waters.splash(place, strength);
     }
@@ -618,6 +623,7 @@ impl Physics {
     /// Puts an object somewhere. Returns what `take_over` does.
     pub fn put(&mut self, index: usize, place: (Vec3, Quat)) -> Option<bool> {
         let is_new = self.take_over(index)?;
+        self.waters.put(index, place, self.scales[index]);
         let falling = self.falling[index].as_mut()?;
         let body = &mut self.world.bodies[falling.handle];
         let is_far = place_from(body.position()).0.distance(place.0) > JUMP;
@@ -983,6 +989,9 @@ impl Physics {
         let scale = scale.map(|side| side.abs().max(1e-3));
         let by = scale / self.scales[index].map(|side| side.abs().max(1e-3));
         self.scales[index] = scale;
+        if let Some(place) = self.place_now(index) {
+            self.waters.put(index, place, scale);
+        }
         let falling = self.falling[index].as_mut()?;
         falling.scale = scale;
         let colliders = self.world.bodies[falling.handle].colliders().to_vec();
@@ -1006,6 +1015,7 @@ impl Physics {
             self.world.bodies[handle].set_enabled(!hidden);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
         }
+        self.waters.set_hidden(index, hidden);
     }
 
     pub fn is_hidden(&self, index: usize) -> bool {
@@ -1014,6 +1024,7 @@ impl Physics {
     }
 
     pub fn remove(&mut self, index: usize) {
+        self.waters.set_hidden(index, true);
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
             self.routes.forget(handle);
@@ -1193,7 +1204,8 @@ impl Physics {
         let objects = scene.objects.iter_mut().map(|object| &mut object.motion);
         let lights = scene.lights.iter_mut().map(|light| &mut light.motion);
         let emitters = (scene.emitters.iter_mut()).map(|emitter| &mut emitter.source.motion);
-        for motion in objects.chain(lights).chain(emitters) {
+        let waters = scene.waters.iter_mut().map(|water| &mut water.motion);
+        for motion in objects.chain(lights).chain(emitters).chain(waters) {
             let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };

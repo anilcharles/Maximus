@@ -216,13 +216,14 @@ impl Document {
     }
 }
 
-/// The ready-made player before it had health, before it collapsed, before it knew controllers, and before
-/// health bars could show its health.
-const OLD_PLAYERS: [&str; 4] = [
+/// The ready-made player before it had health, before it collapsed, before it knew controllers, before
+/// health bars could show its health, and before it swam.
+const OLD_PLAYERS: [&str; 5] = [
     include_str!("player_script_old.rs"),
     include_str!("player_script_health.rs"),
     include_str!("player_script_keys.rs"),
     include_str!("player_script_controllers.rs"),
+    include_str!("player_script_water.rs"),
 ];
 
 /// How far the stick turns the camera in one second, to the side and up, in radians.

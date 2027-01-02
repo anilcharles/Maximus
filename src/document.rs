@@ -87,7 +87,7 @@ pub enum Shape {
     Lamp,
     /// Puts its material on what is inside its box, such as dirt or a sign.
     Decal,
-    /// A level surface with waves, which mirrors, and shows what is below it. `sway` is how high its
+    /// A surface with waves, which mirrors, and shows what is below it. `sway` is how high its
     /// waves are, and `reach` how far one can see into it.
     Water,
     /// These come out of the object's box, or fill it for dust, rain and snow. `power` is how much there is of them,

@@ -8,10 +8,13 @@
 //!
 //! Large waters only have the grid around the camera. Around it, and at its edge, they are as at the start.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec2, Vec2, Vec3, vec2};
+use glam::{IVec2, Quat, Vec2, Vec3, vec2};
 use rapier3d::{
     parry::{query::Ray, shape::FeatureId},
     prelude::{
@@ -32,7 +35,8 @@ const MOST: usize = 256 * 256;
 const SQUARE: [f32; 2] = [0.08, 0.25];
 /// The grid follows the camera in steps of so many columns.
 const SCROLL: i32 = 16;
-/// Only so many waters move, those that come first in the scene.
+/// Only so many waters have a grid, those that are closest to the camera at the start. In the others things float
+/// too, but make no rings.
 const MOST_WATERS: usize = 4;
 const GRAVITY: f32 = 9.81;
 /// Rings in a pond are as fast as in water of this depth, in meters. In truth, short waves don't feel a deeper
@@ -63,8 +67,7 @@ struct Frame {
 
 impl Frame {
     /// Nothing for one that stands on its edge.
-    fn new(object: &Object) -> Option<Self> {
-        let turn = object.turn();
+    fn new(position: Vec3, turn: Quat, scale: Vec3) -> Option<Self> {
         let [x, z] = [Vec3::X, Vec3::Z].map(|axis| turn * axis);
         let normal = turn * Vec3::Y;
         if normal.y.abs() < 0.5 {
@@ -74,11 +77,11 @@ impl Frame {
         let across = Vec2::new(-along.y, along.x);
         let slopes = -vec2(normal.x, normal.z) / normal.y;
         let reach = |way: Vec2| {
-            let x = vec2(x.x, x.z).dot(way).abs() * object.scale.x.abs();
-            (x + vec2(z.x, z.z).dot(way).abs() * object.scale.z.abs()) * 0.5
+            let x = vec2(x.x, x.z).dot(way).abs() * scale.x.abs();
+            (x + vec2(z.x, z.z).dot(way).abs() * scale.z.abs()) * 0.5
         };
         Some(Self {
-            middle: object.position,
+            middle: position,
             along,
             half: vec2(reach(along), reach(across)),
             slope: vec2(slopes.dot(along), slopes.dot(across)),
@@ -148,7 +151,11 @@ pub struct Shown {
     /// Three numbers for each column, with two of 16 bits in each: how much higher than at the start it
     /// is now and was before, then how deep and how much foam, then how fast. In thousandths.
     pub columns: Vec<[u32; 3]>,
+    /// Another one means that the columns are others.
+    pub number: u64,
 }
+
+static SHOWN: AtomicU64 = AtomicU64::new(1);
 
 /// A wave of the wind. Must match `wave` in water.wgsl.
 fn wave(number: usize, strength: f32, wind: Vec2) -> (Vec2, f32, f32, f32) {
@@ -222,6 +229,13 @@ struct Pool {
     /// To work in.
     other: [Vec<f32>; 2],
     fixed: Vec<(ColliderHandle, [IVec2; 2])>,
+    /// Where the ground is another one since the last step.
+    changed: Vec<[IVec2; 2]>,
+    is_hidden: bool,
+    /// Nothing moves in it, so there is nothing to work out until something does.
+    is_asleep: bool,
+    /// What the graphics card has of it while it is asleep.
+    asleep: Vec<[u32; 3]>,
 }
 
 /// What the water is like somewhere.
@@ -237,35 +251,88 @@ pub struct Found {
 fn ground_below(queries: &QueryPipeline, place: Vec2, level: f32) -> Option<f32> {
     /// How much higher than that it looks for the top, in meters. Nothing floods more.
     const ABOVE: f32 = 4.0;
-    let cast = |from: f32, way: f32| {
+    let cast = |from: f32, way: f32, only: Option<ColliderHandle>| {
         let from = Vector::new(place.x, from, place.y);
         let ray = Ray::new(from, Vector::new(0.0, way, 0.0));
-        let (handle, hit) = queries.cast_ray_and_get_normal(&ray, 200.0, true)?;
-        let shape = queries.colliders.get(handle)?.shape();
-        // The back of a triangle has a number after those of all fronts.
-        let is_back = match (hit.feature, shape.as_trimesh()) {
-            (FeatureId::Face(face), Some(mesh)) => face as usize >= mesh.indices().len(),
-            _ => hit.time_of_impact == 0.0,
+        let is_it = |handle: ColliderHandle, collider: &Collider| {
+            let body = (collider.parent()).and_then(|body| queries.bodies.get(body));
+            only.is_none_or(|only| only == handle) && body.is_some_and(|body| body.is_enabled())
         };
-        Some((hit.time_of_impact, is_back))
+        let filter = QueryFilter::only_fixed().exclude_sensors();
+        let queries = queries.with_filter(filter.predicate(&is_it));
+        let (handle, hit) = queries.cast_ray_and_get_normal(&ray, 200.0, true)?;
+        // Triangles tell which of their sides it is.
+        let is_back = match queries.colliders.get(handle)?.shape().as_trimesh() {
+            Some(_) => hit.feature == FeatureId::Face(1),
+            None => hit.time_of_impact == 0.0,
+        };
+        Some((handle, hit.time_of_impact, is_back))
     };
     let from = level + 0.01;
-    let (down, up) = (cast(from, -1.0), cast(from, 1.0));
-    let is_inside = [down, up].iter().flatten().any(|(_, is_back)| *is_back);
+    let (down, up) = (cast(from, -1.0, None), cast(from, 1.0, None));
+    let is_inside = match (down, up) {
+        (Some((.., true)), _) => true,
+        // Below the ground, or in something that stands in it. Above leaves and roofs there is only air.
+        (None, Some((.., true))) => true,
+        (Some(_), Some((handle, _, true))) => {
+            cast(from, -1.0, Some(handle)).is_some_and(|(.., is_back)| is_back)
+        }
+        _ => false,
+    };
     if is_inside {
-        let top = match cast(level + ABOVE, -1.0) {
-            Some((far, false)) => level + ABOVE - far,
+        let top = match cast(level + ABOVE, -1.0, None) {
+            Some((_, far, false)) => level + ABOVE - far,
             _ => level + ABOVE,
         };
         return Some(top.max(from));
     }
-    down.map(|(far, _)| from - far)
+    down.map(|(_, far, _)| from - far)
 }
 
 impl Pool {
+    /// Without a grid. `grow` gives it one.
     fn new(index: usize, object: &Object) -> Option<Self> {
-        let frame = Frame::new(object)?;
-        let sides = (frame.half * 2.0).max(Vec2::splat(0.2));
+        let frame = Frame::new(object.position, object.turn(), object.scale)?;
+        let downhill = -frame.slope;
+        let way = match downhill.length() > 0.003 {
+            true => downhill.normalize(),
+            false => Vec2::X,
+        };
+        Some(Self {
+            object: index,
+            frame,
+            current: way * object.current,
+            sway: object.sway,
+            square: SQUARE[1],
+            substeps: 1,
+            whole: IVec2::ZERO,
+            size: [0, 0],
+            first: IVec2::ZERO,
+            ground: Vec::new(),
+            depth: Vec::new(),
+            usual: Vec::new(),
+            along: Vec::new(),
+            across: Vec::new(),
+            foam: Vec::new(),
+            filled: Vec::new(),
+            is_new: Vec::new(),
+            before: Vec::new(),
+            shown: Vec::new(),
+            other: [Vec::new(), Vec::new()],
+            fixed: Vec::new(),
+            changed: Vec::new(),
+            is_hidden: object.hidden,
+            is_asleep: false,
+            asleep: Vec::new(),
+        })
+    }
+
+    fn has_grid(&self) -> bool {
+        !self.depth.is_empty()
+    }
+
+    fn grow(&mut self, world: &PhysicsWorld) {
+        let sides = (self.frame.half * 2.0).max(Vec2::splat(0.2));
         let square = (sides.x * sides.y / MOST as f32).sqrt();
         let square = square.clamp(SQUARE[0], SQUARE[1]);
         let whole = (sides / square).ceil().max(Vec2::splat(4.0)).as_ivec2();
@@ -277,41 +344,47 @@ impl Pool {
             false if y < 256 => [MOST / y, y],
             false => [256, 256],
         };
-        let size = [size[0].min(x), size[1].min(y)];
-        let downhill = -frame.slope;
-        let way = match downhill.length() > 0.003 {
-            true => downhill.normalize(),
-            false => Vec2::X,
+        self.size = [size[0].min(x), size[1].min(y)];
+        let all = IVec2::new(self.size[0] as i32, self.size[1] as i32);
+        (self.square, self.whole, self.first) = (square, whole, (whole - all) / 2);
+        let has_current = self.current != Vec2::ZERO;
+        self.substeps = if has_current || square < 0.12 { 2 } else { 1 };
+        let count = self.size[0] * self.size[1];
+        for values in [
+            &mut self.ground,
+            &mut self.depth,
+            &mut self.usual,
+            &mut self.along,
+            &mut self.across,
+            &mut self.foam,
+            &mut self.filled,
+            &mut self.before,
+        ] {
+            *values = vec![0.0; count];
+        }
+        self.other = [vec![0.0; count], vec![0.0; count]];
+        (self.is_new, self.shown) = (vec![true; count], vec![0; count]);
+        self.find_ground(world, [IVec2::ZERO, all], true);
+        self.fixed = self.all_fixed(world);
+    }
+
+    /// Something put it there. Then it has no grid any more, because the ground is another one everywhere.
+    fn put(&mut self, position: Vec3, turn: Quat, scale: Vec3) {
+        let Some(frame) = Frame::new(position, turn, scale) else {
+            self.is_hidden = true;
+            return;
         };
-        let count = size[0] * size[1];
-        let none = || vec![0.0; count];
-        Some(Self {
-            object: index,
-            frame,
-            current: way * object.current,
-            sway: object.sway,
-            square,
-            substeps: if object.current > 0.0 || square < 0.12 {
-                2
-            } else {
-                1
-            },
-            whole,
-            size,
-            first: (whole - IVec2::new(size[0] as i32, size[1] as i32)) / 2,
-            ground: none(),
-            depth: none(),
-            usual: none(),
-            along: none(),
-            across: none(),
-            foam: none(),
-            filled: none(),
-            is_new: vec![true; count],
-            before: none(),
-            shown: vec![0; count],
-            other: [none(), none()],
-            fixed: Vec::new(),
-        })
+        if frame != self.frame {
+            self.frame = frame;
+            self.size = [0, 0];
+            self.depth = Vec::new();
+        }
+    }
+
+    /// Meters from a place to it, seen from above.
+    fn far(&self, place: Vec3) -> f32 {
+        let outside = self.frame.inside(place).abs() - self.frame.half;
+        outside.max(Vec2::ZERO).length()
     }
 
     fn is_all(&self) -> bool {
@@ -337,6 +410,7 @@ impl Pool {
     /// Otherwise their surface stays where it is.
     fn find_ground(&mut self, world: &PhysicsWorld, [low, high]: [IVec2; 2], is_start: bool) {
         let most = IVec2::new(self.size[0] as i32, self.size[1] as i32);
+        self.is_asleep = false;
         let (low, high) = (low.max(IVec2::ZERO), high.min(most));
         if low.cmpge(high).any() {
             return;
@@ -350,8 +424,7 @@ impl Pool {
         };
         let this = &*self;
         let look = |rows: &[i32]| -> Vec<f32> {
-            let filter = QueryFilter::only_fixed().exclude_sensors();
-            let queries = world.query_pipeline_with_filter(filter);
+            let queries = world.query_pipeline_with_filter(QueryFilter::default());
             let columns = (rows.iter()).flat_map(|y| (low.x..high.x).map(move |x| (x, *y)));
             let ground = columns.map(|(x, y)| {
                 let inside = this.inside(x as usize, y as usize);
@@ -431,21 +504,19 @@ impl Pool {
         ]
     }
 
-    /// Looks for its ground again where something that stood still is gone, new or somewhere else.
+    /// Looks for its ground again where something that stood still is gone, new or somewhere else. Only in the
+    /// next step, because rays don't know it before.
     fn follow_ground(&mut self, world: &PhysicsWorld) {
-        let fixed = self.all_fixed(world);
-        if fixed == self.fixed {
-            return;
-        }
-        let old: HashSet<_> = self.fixed.iter().copied().collect();
-        let new: HashSet<_> = fixed.iter().copied().collect();
-        let changed: Vec<_> = old
-            .symmetric_difference(&new)
-            .map(|(_, part)| *part)
-            .collect();
-        self.fixed = fixed;
-        for part in changed {
+        for part in std::mem::take(&mut self.changed) {
             self.find_ground(world, part, false);
+        }
+        let fixed = self.all_fixed(world);
+        if fixed != self.fixed {
+            let old: HashSet<_> = self.fixed.iter().copied().collect();
+            let new: HashSet<_> = fixed.iter().copied().collect();
+            let changed = old.symmetric_difference(&new).map(|(_, part)| *part);
+            self.changed = changed.collect();
+            self.fixed = fixed;
         }
     }
 
@@ -490,7 +561,18 @@ impl Pool {
         ] {
             shift(values);
         }
+        // What changed just now is still found, as the rest is where it was.
+        for part in &mut self.changed {
+            *part = part.map(|corner| corner - moved);
+        }
+        let old: HashSet<_> = (self.fixed.iter())
+            .map(|(handle, part)| (*handle, part.map(|corner| corner - moved)))
+            .collect();
         self.fixed = self.all_fixed(world);
+        let known: HashSet<_> = old.iter().map(|(handle, _)| *handle).collect();
+        let other = (self.fixed.iter()).filter(|one| known.contains(&one.0) && !old.contains(one));
+        let other: Vec<_> = other.map(|(_, part)| *part).collect();
+        self.changed.extend(other);
         let (low, high) = ((-moved).max(IVec2::ZERO), (size - moved).min(size));
         if low.cmpge(high).any() {
             self.find_ground(world, [IVec2::ZERO, size], true);
@@ -749,8 +831,10 @@ impl Pool {
                 let fast = (x * x + y * y).sqrt();
                 let deep = if *depth > 0.02 { *depth } else { 0.02 };
                 let wild = (fast / (GRAVITY * deep).sqrt() - 0.9).clamp(0.0, 1.5);
+                // A film of water on the shore has none.
+                let film = ((*depth - 0.03) * 8.0).clamp(0.0, 1.0);
                 let made = together * 0.4 + 0.3 * wild * if fast < 2.0 { fast } else { 2.0 };
-                let more = *foam * left + made * time;
+                let more = *foam * left + made * film * time;
                 let more = if more < 1.0 { more } else { 1.0 };
                 *foam = if *depth > DRY { more } else { 0.0 };
             }
@@ -802,16 +886,20 @@ impl Pool {
         if inside.abs().cmpgt(self.frame.half).any() {
             return None;
         }
-        let at = self.at(inside);
         let level = self.frame.level(inside);
+        let calm = Found {
+            surface: level,
+            depth: DEEPEST,
+            way: self.frame.in_world(self.current),
+        };
+        if !self.has_grid() {
+            return Some(calm);
+        }
+        let at = self.at(inside);
         let [width, height] = self.size;
         let most = vec2((width - 1) as f32, (height - 1) as f32);
         if at.cmplt(Vec2::splat(-0.5)).any() || at.cmpgt(most + 0.5).any() {
-            return Some(Found {
-                surface: level,
-                depth: DEEPEST,
-                way: self.frame.in_world(self.current),
-            });
+            return Some(calm);
         }
         let at = at.clamp(Vec2::ZERO, most - 0.001);
         let (x, y) = (at.x as usize, at.y as usize);
@@ -859,6 +947,9 @@ fn around(x: usize, y: usize, size: [usize; 2]) -> impl Iterator<Item = (usize, 
 #[derive(Default)]
 pub struct Waters {
     pools: Vec<Pool>,
+    has_grown: bool,
+    /// Of what was shown last.
+    number: u64,
     wind: Vec2,
     /// Where the camera is, for waters that are too large for one grid.
     pub camera: Vec3,
@@ -868,12 +959,11 @@ pub struct Waters {
     steps: u32,
 }
 
-/// Returns whether a water moves, and lets things float.
+/// Returns whether things float in an object, if it isn't hidden.
 pub fn reacts(object: &Object) -> bool {
     object.shape == Shape::Water
         && object.mesh.is_none()
         && object.floating
-        && !object.hidden
         && object.motion().is_none()
         && object.tracks.is_empty()
         && object.attached.is_none()
@@ -885,16 +975,47 @@ impl Waters {
         let waters = document.objects.iter().enumerate();
         let waters = waters.filter(|(_, object)| reacts(object));
         let pools = waters.filter_map(|(index, object)| Pool::new(index, object));
-        let mut pools: Vec<_> = pools.take(MOST_WATERS).collect();
-        for pool in &mut pools {
-            let all = IVec2::new(pool.size[0] as i32, pool.size[1] as i32);
-            pool.find_ground(world, [IVec2::ZERO, all], true);
-            pool.fixed = pool.all_fixed(world);
-        }
-        Self {
-            pools,
+        let mut waters = Self {
+            pools: pools.collect(),
             wind: document.world.weather.wind(),
             ..Self::default()
+        };
+        if waters.seen().count() <= MOST_WATERS {
+            waters.grow(world);
+        }
+        waters
+    }
+
+    /// Those that are there.
+    fn seen(&self) -> impl Iterator<Item = &Pool> {
+        self.pools.iter().filter(|pool| !pool.is_hidden)
+    }
+
+    /// Gives those a grid that are closest to the camera.
+    fn grow(&mut self, world: &PhysicsWorld) {
+        self.has_grown = true;
+        let camera = self.camera;
+        let pools = self.pools.iter_mut().filter(|pool| !pool.is_hidden);
+        let mut pools: Vec<_> = pools.collect();
+        pools.sort_by(|a, b| a.far(camera).total_cmp(&b.far(camera)));
+        for pool in pools.into_iter().take(MOST_WATERS) {
+            pool.grow(world);
+        }
+    }
+
+    fn pool(&mut self, object: usize) -> Option<&mut Pool> {
+        self.pools.iter_mut().find(|pool| pool.object == object)
+    }
+
+    pub fn set_hidden(&mut self, object: usize, is_hidden: bool) {
+        if let Some(pool) = self.pool(object) {
+            pool.is_hidden = is_hidden;
+        }
+    }
+
+    pub fn put(&mut self, object: usize, (position, turn): (Vec3, Quat), scale: Vec3) {
+        if let Some(pool) = self.pool(object) {
+            pool.put(position, turn, scale);
         }
     }
 
@@ -904,13 +1025,13 @@ impl Waters {
 
     /// The water at a place with its waves, whether the place is in it or above. The highest one counts.
     pub fn find(&self, place: Vec3, time: f32) -> Option<Found> {
-        let found = self.pools.iter().filter_map(|pool| {
+        let found = self.seen().filter_map(|pool| {
             let mut found = pool.find(place)?;
             let strength = pool.sway * (self.wind.length() / 3.0).powf(0.8);
             let level = vec2(place.x, place.z);
             // Shallow water has lower waves.
             let calm = (found.depth / 0.6).clamp(0.0, 1.0);
-            found.surface += calm * wind_waves(level, time, strength, self.wind, pool.square);
+            found.surface += calm * wind_waves(level, time, strength, self.wind, 2.0 * pool.square);
             // What is far below the ground isn't in it.
             (place.y > found.surface - found.depth - 1.0).then_some(found)
         });
@@ -960,12 +1081,15 @@ impl Waters {
             return;
         }
         self.steps += 1;
+        if !self.has_grown {
+            self.grow(world);
+        }
         let camera = self.camera;
-        for pool in &mut self.pools {
-            pool.follow_camera(world, camera);
-            if self.steps.is_multiple_of(3) {
+        for pool in self.pools.iter_mut().filter(|pool| pool.has_grid()) {
+            if self.steps.is_multiple_of(3) || !pool.changed.is_empty() {
                 pool.follow_ground(world);
             }
+            pool.follow_camera(world, camera);
         }
         for handle in std::mem::take(&mut self.lifted) {
             if let Some(body) = world.bodies.get_mut(handle) {
@@ -982,12 +1106,29 @@ impl Waters {
             self.touch(world, handle, time, &mut pushes);
         }
         for (place, strength) in std::mem::take(&mut self.splashes) {
-            for pool in &mut self.pools {
-                pool.splash(place, strength);
+            for pool in self
+                .pools
+                .iter_mut()
+                .filter(|pool| pool.has_grid() && !pool.is_hidden)
+            {
+                // Not in a river far below a bridge.
+                let found = pool.find(place);
+                if found.is_some_and(|found| (found.surface - place.y).abs() < 1.5) {
+                    pool.splash(place, strength);
+                }
             }
         }
+        let is_time = self.steps.is_multiple_of(30);
         for (pool, pushes) in self.pools.iter_mut().zip(&pushes) {
+            if !pool.has_grid() || pool.is_hidden || pool.is_asleep && pushes.is_empty() {
+                continue;
+            }
+            pool.is_asleep = false;
+            pool.asleep.clear();
             pool.step(pushes);
+            if is_time && pushes.is_empty() {
+                pool.rest();
+            }
         }
     }
 
@@ -1015,7 +1156,7 @@ impl Waters {
             let center = corner + size * 0.5;
             // Most things are far away from any water.
             let reach = vec2(size.x, size.z).length() * 0.5;
-            let is_near = self.pools.iter().any(|pool| {
+            let is_near = self.seen().any(|pool| {
                 let inside = pool.frame.inside(center);
                 let level = pool.frame.level(inside) + 3.0;
                 inside.abs().cmplt(pool.frame.half + reach).all()
@@ -1064,7 +1205,8 @@ impl Waters {
                 middle += Vec3::new(place.x, (top + bottom) * 0.5, place.z) * part * deep;
                 way += around.way * part * deep;
                 let speed = body.linvel();
-                for (pool, pushes) in self.pools.iter().zip(pushes.iter_mut()) {
+                let pools = self.pools.iter().zip(pushes.iter_mut());
+                for (pool, pushes) in pools.filter(|(pool, _)| pool.has_grid() && !pool.is_hidden) {
                     let way = pool.frame.turned(vec2(speed.x, speed.z));
                     pool.press(place, each, deep, way, pushes);
                 }
@@ -1105,7 +1247,8 @@ impl Waters {
     /// What a picture at a moment in the last step shows.
     pub fn show(&mut self, part: f32) -> Shown {
         let mut shown = Shown::default();
-        for pool in &mut self.pools {
+        let pools = self.pools.iter_mut();
+        for pool in pools.filter(|pool| pool.has_grid() && !pool.is_hidden) {
             let corner = pool.inside(0, 0);
             shown.headers.push((
                 pool.object,
@@ -1120,6 +1263,16 @@ impl Waters {
                     is_all: u32::from(pool.is_all()),
                 },
             ));
+            if pool.is_asleep && !pool.asleep.is_empty() {
+                shown.columns.extend_from_slice(&pool.asleep);
+                continue;
+            }
+            // What stays now was there in the last picture too.
+            let is_last = pool.is_asleep
+                && (0..pool.depth.len()).all(|at| pool.shown[at] == pool.offset(at, 1.0));
+            self.number = SHOWN.fetch_add(1, Ordering::Relaxed);
+            let first = shown.columns.len();
+            pool.asleep.clear();
             let pack = |low: i16, high: i16| u32::from(low as u16) | u32::from(high as u16) << 16;
             for at in 0..pool.depth.len() {
                 let offset = pool.offset(at, part);
@@ -1137,7 +1290,11 @@ impl Waters {
                     pack(small(pool.along[at]), small(pool.across[at])),
                 ]);
             }
+            if is_last {
+                pool.asleep = shown.columns[first..].to_vec();
+            }
         }
+        shown.number = self.number;
         shown
     }
 }
@@ -1171,8 +1328,29 @@ impl Pool {
         }
     }
 
+    /// Stops working it out if nothing in it moves any more.
+    fn rest(&mut self) {
+        let is_slow = |way: &f32| way.abs() < 0.004;
+        let is_calm = self.current == Vec2::ZERO
+            && self.along.iter().chain(&self.across).all(is_slow)
+            && self.foam.iter().all(|foam| *foam < 0.01);
+        if is_calm {
+            self.along.fill(0.0);
+            self.across.fill(0.0);
+            self.foam.fill(0.0);
+            for at in 0..self.depth.len() {
+                self.before[at] = self.ground[at] + self.depth[at];
+            }
+            self.is_asleep = true;
+        }
+    }
+
     /// Presses the water down at a place, as wide as the push is strong, and up around it.
     fn splash(&mut self, place: Vec3, strength: f32) {
+        if strength == 0.0 {
+            return;
+        }
+        self.is_asleep = false;
         let middle = self.at(self.frame.inside(place));
         let wide = (strength.abs() / WATER).cbrt().clamp(0.1, 3.0);
         let reach = (wide * 2.0 / self.square).ceil();
@@ -1331,6 +1509,113 @@ mod tests {
         assert!(physics.water(vec3(6.4, 0.0, 0.0)).is_none());
         assert!(physics.water(vec3(0.0, -4.0, 0.0)).is_none());
         assert!(physics.water(vec3(20.0, 0.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn terrains_and_models_are_shores() {
+        let mut document = Document::default();
+        let water = Vec3::Y * -0.5;
+        let size = vec3(60.0, 1.0, 60.0);
+        let floating = cube(600.0, vec3(0.0, 90.0, 0.0));
+        document.objects = vec![
+            thing(Shape::Water, water, size, Body::Fixed),
+            Object::new(Shape::Terrain),
+            floating,
+        ];
+        document.objects[0].sway = 0.0;
+        // A rock made of triangles that goes through the surface.
+        let rock = thing(Shape::Cube, Vec3::ZERO, Vec3::splat(4.0), Body::Fixed);
+        let solid = Library::new().solid(Shape::Cube).unwrap();
+        document.objects.push(Object {
+            mesh: Some(crate::solid::SharedSolid::new(solid)),
+            ..rock
+        });
+        // As high as the middle of the ground that is there.
+        let physics = start(&document);
+        let places = (-20..20).map(|at| vec3(at as f32, 90.0, at as f32 * 0.7));
+        let ground = places.map(|place| physics.ground(place, 200.0, 2).unwrap().0);
+        let mut ground: Vec<_> = ground.collect();
+        ground.sort_by(f32::total_cmp);
+        let level = ground[20];
+        document.objects[0].position.y = level;
+        document.objects[3].position.y = level + 0.5;
+        let physics = start(&document);
+        let (mut wet, mut dry) = (0, 0);
+        for x in -14..14 {
+            for z in -14..14 {
+                let place = vec3(x as f32 * 2.0 + 0.3, 89.0, z as f32 * 2.0 + 0.3);
+                let (high, _) = physics.ground(place, 200.0, 2).unwrap();
+                let deep = level - high;
+                let found = physics.water(place.with_y(level));
+                if deep > 0.3 {
+                    wet += 1;
+                    let depth = found.map_or(0.0, |found| found.depth);
+                    assert!((depth - deep).abs() < 0.3, "{place}: {depth} {deep}");
+                } else if deep < -0.3 {
+                    dry += 1;
+                    assert!(found.is_none(), "{place}: {found:?} {deep}");
+                }
+            }
+        }
+        assert!(wet > 20 && dry > 20, "{wet} {dry}");
+        assert!(physics.water(vec3(1.0, level, 1.0)).is_none());
+    }
+
+    #[test]
+    fn hidden_and_moved_waters_hold_nothing_there() {
+        let mut document = pool(vec![cube(600.0, vec3(0.0, 0.0, 0.0))]);
+        document.objects[1].soft = 0.01;
+        let mut physics = start(&document);
+        physics.advance(1.0);
+        assert!(physics.water(Vec3::X * 3.0).is_some());
+        physics.set_hidden(0, true);
+        assert!(physics.water(Vec3::X * 3.0).is_none());
+        physics.advance(4.0);
+        assert!(physics.place_now(6).unwrap().0.y < -1.4);
+        physics.set_hidden(0, false);
+        // It rises with the water that a script lifts.
+        physics.put(0, (Vec3::Y * 0.5, Quat::IDENTITY));
+        physics.advance(12.0);
+        let high = physics.place_now(6).unwrap().0.y;
+        assert!((high - 0.4).abs() < 0.1, "{high}");
+        assert!(physics.show_waters(12.0).headers.is_empty());
+    }
+
+    #[test]
+    fn things_float_in_every_water_and_calm_ones_rest() {
+        let mut document = pool(Vec::new());
+        let water = document.objects[0].clone();
+        document.objects.clear();
+        for index in 0..8 {
+            let place = vec3(index as f32 * 40.0, 0.0, 0.0);
+            document.objects.push(Object {
+                position: place,
+                ..water.clone()
+            });
+            document.objects.push(cube(600.0, place + Vec3::Y));
+        }
+        // The camera is at the last ones.
+        let mut physics = start(&document);
+        physics.see(vec3(300.0, 0.0, 0.0));
+        physics.advance(12.0);
+        for index in 0..8 {
+            let high = physics.place_now(index * 2 + 1).unwrap().0.y;
+            assert!((high + 0.1).abs() < 0.06, "{index}: {high}");
+        }
+        let shown = physics.show_waters(12.0);
+        let mut moving: Vec<_> = shown.headers.iter().map(|(object, _)| *object).collect();
+        moving.sort_unstable();
+        assert_eq!(moving, [8, 10, 12, 14]);
+
+        let mut calm = start(&pool(vec![cube(1.0, vec3(30.0, 9000.0, 0.0))]));
+        calm.advance(1.0);
+        calm.show_waters(1.0);
+        let first = calm.show_waters(1.0).number;
+        calm.advance(2.0);
+        assert_eq!(calm.show_waters(2.0).number, first);
+        calm.splash(Vec3::X, 100.0);
+        calm.advance(2.1);
+        assert_ne!(calm.show_waters(2.1).number, first);
     }
 
     #[test]

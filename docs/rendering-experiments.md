@@ -883,12 +883,12 @@ or with `--with high+autoexposure`.
 
 ### Water
 
-Water is a level surface with waves. Add it from the Add menu and scale it to the size of the pond or the sea.
+Water is a surface with waves. Add it from the Add menu and scale it to the size of the pond or the sea.
 What stands in it is seen through it, bent by the waves and in the color of the water the deeper it is, and it mirrors
 the sky and what is in the picture. **Visibility Depth** in the Inspector is about how many meters one can see into it,
 and **Waves** how high its waves are. The wind of the World tab makes them, so they are gone without wind.
 
-It is drawn after the light and before fog, clouds and the lens, on a grid of 160 × 160 squares. Short waves that
+It is drawn after the light and before fog, clouds and the lens, on a grid of 160 × 160 squares (while it moves in a game, on a finer one). Short waves that
 the grid can't show only turn the light, and ones smaller than a pixel make the mirror rough instead. Copies of
 the picture and of its depths take 12 bytes a pixel, so 25 MB at 1920×1080. Without water in the scene it costs
 nothing, so there is no technique for it to switch on.
@@ -906,7 +906,8 @@ things float. With **Current** it is a river: downhill if it is turned, or along
 
 - **It is a level grid of columns** (the shallow water equations, as in Chentanez and Müller 2010), up to 65,536 for each
   water, 8 to 25 cm wide. A step takes about 1.2 ms of one processor core in the cloud, for a lake with 30 crates in it,
-  and sending it to the graphics card about 1.3 ms a frame. At most the first four waters of a scene move.
+  and getting it ready for the graphics card about 1.3 ms a frame. Calm water without a current costs nothing. The four waters
+  closest to the camera at the start have such a grid. In the others things float too, without rings.
 - **It runs on the processor, in the steps of the physics**, so that what floats and scripts know it at once and every
   computer gets the same. Waters of more than 4,096 m² only move around the camera.
 - **The ground is found by rays** down to what doesn't move, and again where that changes. What moves pushes water away.
@@ -915,8 +916,11 @@ things float. With **Current** it is a river: downhill if it is turned, or along
 - **Who walks is slower in water**, and swims where it is deeper than about three quarters of their height.
 - **Foam** comes where water runs into water or gets faster than its waves. Small ripples and foam drift with it.
 
-Not in it: waves that break or splash as drops, water that fills something from above, a water that scripts or keys
-move (it stays as it was), sounds, and rings of a different speed for each length.
+A water that a script moves takes along what floats, and has no rings from then on. Nothing floats in one that turns,
+circles, has keys, is attached to something or stands steeper than 60°.
+
+Not in it: waves that break or splash as drops, water that fills something from above, rivers with bends, sounds, diving,
+and rings of a different speed for each length.
 
 ### Particles: smoke, fire, sparks, dust, rain and snow
 

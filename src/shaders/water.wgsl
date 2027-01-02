@@ -195,7 +195,10 @@ fn moving(vertex: u32, instance: u32) -> VertexOutput {
     let way = thousandths(columns[first + 2u]);
     let level = pool.level + dot(pool.slope, inside);
     let strength = wave_strength(water) * calmed(deep.x);
-    let smallest = 2.0 * pool.square;
+    // At the edge of a grid that is only a part of it, as in the rest.
+    let from_edge = min(at, last - at);
+    let coarse = f32(pool.is_all == 0u) * saturate(1.0 - f32(min(from_edge.x, from_edge.y)) / 24.0);
+    let smallest = mix(2.0 * pool.square, 2.0 * largest_scale(water.model) / f32(SIDE), coarse);
     var position = vec3f(place.x, level + high.x, place.y);
     position.y += waves(place, frame.jitter.z, strength, smallest).z;
     var previous = vec3f(place.x, level + high.y, place.y);
@@ -232,7 +235,7 @@ struct Stream {
 fn stream(place: vec2f, way: vec2f, foam: f32, pixel: f32) -> Stream {
     var found: Stream;
     let fast = length(way);
-    let rough = 0.16 * saturate(fast * 0.5) + 0.1 * foam;
+    let rough = 0.3 * saturate(fast * 0.5) + 0.1 * foam;
     if rough < 0.002 && foam < 0.004 {
         return found;
     }
