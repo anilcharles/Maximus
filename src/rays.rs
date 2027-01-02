@@ -33,7 +33,7 @@ const MOST_RESTING: usize = 8_000_000;
 const TURN_TRIANGLES: usize = 200_000;
 const MESH_COST: usize = 2_000;
 /// How near characters are that always have a turn, in meters. Otherwise one could see that the shadows
-/// on them lag behind.
+/// on them lag behind. On a Mac they still do by a few frames, see `turn_aside`.
 const ALWAYS_WITHIN: f32 = 6.0;
 
 pub struct World {

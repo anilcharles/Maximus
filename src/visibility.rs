@@ -114,6 +114,16 @@ struct Ball {
     scale: f32,
 }
 
+impl Ball {
+    /// The least and the most that the graphics card can find for the distance to it. Inside it, that
+    /// has to be 0, because then only the whole mesh is good enough.
+    fn distances(&self, eye: Vec3) -> [f32; 2] {
+        let distance = self.center.distance(eye) - self.radius;
+        let doubt = 0.01 + self.radius * 0.005;
+        [distance - doubt, distance + doubt].map(|distance| distance.max(0.0))
+    }
+}
+
 /// What `Visibility::update` needs to know to leave out draws.
 pub struct Foresight<'a> {
     pub scene: &'a Scene,
@@ -125,12 +135,13 @@ pub struct Foresight<'a> {
     pub is_drawn: &'a dyn Fn(usize) -> bool,
 }
 
-/// The versions that could be chosen if an error of `allowed` can't be seen. The graphics card can come to
-/// a slightly different number.
-fn versions(data: &SceneData, batch: usize, allowed: f32) -> u16 {
+/// The versions that could be chosen if an error between these can't be seen. The graphics card can come
+/// to slightly different numbers.
+fn versions(data: &SceneData, batch: usize, allowed: [f32; 2]) -> u16 {
     let lods = &data.meshes[data.batches[batch].mesh].lods;
     let simplest = |allowed: f32| lods.iter().rposition(|(_, error)| *error <= allowed);
-    let [first, last] = [0.98, 1.02].map(|part| simplest(allowed * part).unwrap_or(0));
+    let first = simplest(allowed[0] * 0.98).unwrap_or(0);
+    let last = simplest(allowed[1] * 1.02).unwrap_or(0);
     (first..=last).fold(0, |bits, lod| bits | 1 << lod)
 }
 
@@ -189,10 +200,11 @@ impl Foreseen {
                 if given.culls && planes.iter().any(is_outside) {
                     continue;
                 }
-                let distance = (ball.center.distance(given.camera) - ball.radius).max(0.0);
-                let allowed = (per_meter * (distance + 0.01) + always) / ball.scale;
+                let errors = ball
+                    .distances(given.camera)
+                    .map(|distance| (per_meter * distance + always) / ball.scale);
                 wanted[first + ball.batch] |= match given.simplifies {
-                    true => versions(data, ball.batch, allowed),
+                    true => versions(data, ball.batch, errors),
                     false => 1,
                 };
             }
@@ -673,7 +685,7 @@ impl Visibility {
         for ball in &self.foreseen.balls {
             find(ball.center, ball.radius, &mut |allowed| {
                 wanted[ball.batch] |= match self.foreseen.simplifies {
-                    true => versions(data, ball.batch, allowed / ball.scale),
+                    true => versions(data, ball.batch, [allowed / ball.scale; 2]),
                     false => 1,
                 };
             });
@@ -727,7 +739,29 @@ impl Visibility {
 mod tests {
     use super::*;
     use crate::camera::Camera;
-    use glam::{Vec3, vec3};
+    use glam::vec3;
+
+    /// Also right at a small object, inside a large one and far from a huge one.
+    #[test]
+    fn distances_are_never_mistaken() {
+        for still in [0.05_f32, 1.0, 7.0, 700.0] {
+            let ball = Ball {
+                batch: 0,
+                center: vec3(3.0, 1.0, -2.0),
+                radius: still * 1.001 + 0.001,
+                scale: 1.0,
+            };
+            for step in 0..2000 {
+                let far = (step as f32 / 500.0).powi(3) * still;
+                let eye = ball.center + Vec3::X * far;
+                // As in cull.wgsl.
+                let found = (ball.center.distance(eye) - still).max(0.0);
+                let [least, most] = ball.distances(eye);
+                assert!(least <= found && found <= most, "{still}, {far}");
+                assert!(far > still || least == 0.0, "{still}, {far}");
+            }
+        }
+    }
 
     #[test]
     fn planes_keep_what_the_camera_sees() {

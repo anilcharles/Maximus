@@ -38,8 +38,8 @@ pub const FILMBACKS: [(Filmback, &str, [f32; 2]); 5] = [
     (Filmback::Square, "Square", [24.0, 24.0]),
 ];
 
-/// How long it is remembered which cameras are behind something.
-const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// How long it is at least and at most remembered which cameras are behind something.
+const LOOK_AGAIN: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(2)];
 
 /// The focal lengths that a camera can have, in millimeters.
 pub const LENSES: RangeInclusive<f32> = 12.0..=200.0;
@@ -375,7 +375,7 @@ impl Editor {
         let covered = self.covered(painter, &cameras);
         for (index, transform, object) in cameras {
             let selected = self.selected.contains(&index);
-            // Behind something else, it is only hinted at.
+            // Behind something else than a character, it is only hinted at.
             let hidden = !selected && covered.contains(&index);
             self.paint_body(painter, &transform, if hidden { 0.3 } else { 1.0 });
             let color = if selected {
@@ -410,14 +410,14 @@ impl Editor {
             !self.selected.contains(index) && self.is_covered(middle(transform))
         });
         let covered: Vec<usize> = covered.map(|(index, ..)| *index).collect();
-        let pause = LOOK_AGAIN.max(start.elapsed() * 50);
+        let pause = (start.elapsed() * 50).clamp(LOOK_AGAIN[0], LOOK_AGAIN[1]);
         let found = (Instant::now(), pause, cameras.len(), covered.clone());
         painter.ctx().data_mut(|data| data.insert_temp(id, found));
         covered
     }
 
-    /// If something that is not a camera is in front of a place. Not characters: they walk on, and where
-    /// their animation bends them takes long to find out.
+    /// If something that is not a camera is in front of a place. Characters don't count: finding out
+    /// where their animation bends them takes long in a crowd.
     fn is_covered(&self, place: Vec3) -> bool {
         let along = place - self.camera.position;
         self.hit_along(along, |object| {

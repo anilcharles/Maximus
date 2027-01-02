@@ -5827,8 +5827,14 @@ mod tests {
                 };
                 let way =
                     Vec3::from_array([[1.0, 0.0, 0.3], [-0.4, 0.0, 1.0], [0.0, -1.0, 0.1]][turn]);
-                frame.camera =
-                    Camera::new(Vec3::new(2.0, 3.0, 2.0), Vec3::new(2.0, 3.0, 2.0) + way);
+                // Somewhere, right at one of the objects, and inside one.
+                let one = renderer.scene.objects.last().unwrap();
+                let (size, _, middle) = one.transform.to_scale_rotation_translation();
+                let place = match turn {
+                    0 => Vec3::new(2.0, 3.0, 2.0),
+                    turn => middle - way.normalize() * size.x * [0.0, 1.05, 0.1][turn],
+                };
+                frame.camera = Camera::new(place, place + way);
                 renderer.draw(&canvas.view, &frame, None);
                 let lamps = (0..lamp_shadows::VIEWS)
                     .filter(|side| renderer.lamp_sides >> side & 1 == 1)
