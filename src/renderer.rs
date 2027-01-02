@@ -373,6 +373,9 @@ pub struct Renderer {
     shown_at: Option<std::time::Instant>,
     targets: Targets,
     output_size: UVec2,
+    /// In place of `detail_of_images`.
+    #[cfg(test)]
+    image_pixel: Option<f32>,
     previous: Option<Previous>,
     number: u32,
     /// What the scene has for techniques to work on.
@@ -547,6 +550,8 @@ impl Renderer {
             shown_at: None,
             gbuffer_pipelines,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, extra),
+            #[cfg(test)]
+            image_pixel: None,
             output_size: size,
             shared,
             previous: None,
@@ -1211,7 +1216,7 @@ impl Renderer {
                 sky.weather.cloud_height,
                 0.0,
             ),
-            wind: sky.weather.wind().extend(previous.time).extend(0.0),
+            wind: (sky.weather.wind().extend(previous.time)).extend(self.detail_of_images()),
             look: self.look(&sky, film_tone, frame),
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
@@ -1747,7 +1752,7 @@ impl Renderer {
             if upscaling.is_none() {
                 // From the next picture on, the upscaler of Maximus does it.
                 self.shared.dlss = None;
-                self.targets.settings.dlss = false;
+                self.targets.settings.dlss = dlss::Use::Off;
             }
             let next = self.device.create_command_encoder(&Default::default());
             commands.push(std::mem::replace(encoder, next).finish());
@@ -1819,6 +1824,26 @@ impl Renderer {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bindings, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// The size of a pixel for reading the images of materials, in pixels. DLSS makes a picture as sharp
+    /// as a large one only from images that are as fine as there, and half a pixel more, because it sees
+    /// each place many times.
+    fn detail_of_images(&self) -> f32 {
+        #[cfg(test)]
+        if let Some(pixel) = self.image_pixel {
+            return pixel;
+        }
+        match &self.targets.upscaler {
+            Some((Upscales::Dlss(_), _)) => {
+                self.targets.size.x as f32 / self.output_size.x as f32 * 0.5
+            }
+            _ => 1.0,
+        }
+    }
+
+    pub fn output_size(&self) -> UVec2 {
+        self.output_size
     }
 
     pub fn has_dlss(&self) -> bool {
@@ -2180,8 +2205,15 @@ impl Targets {
     ) -> Self {
         // It decides itself how large it wants the picture.
         let scaler = (shared.dlss.as_ref())
-            .filter(|_| settings.dlss && settings.has("upscaling"))
-            .and_then(|dlss| dlss.scaler(queue, output, settings.scale));
+            .filter(|_| settings.has("upscaling"))
+            .and_then(|dlss| {
+                let place = match settings.dlss {
+                    dlss::Use::Off => return None,
+                    dlss::Use::Chosen => dlss::mode(settings.scale),
+                    dlss::Use::Auto => dlss::automatic(output),
+                };
+                dlss.scaler(queue, output, place)
+            });
         let size = (scaler.as_ref())
             .map_or(output * settings.scale / 100, dlss::Scaler::size)
             .max(UVec2::ONE);
@@ -6488,6 +6520,40 @@ mod tests {
             canvas.read(&gpu).unwrap()
         });
         assert!(tiled.difference(&whole) < 0.1);
+    }
+
+    /// What DLSS gets, here with the upscaler of Maximus.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upscaling_keeps_more_of_finer_images() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = UVec2::new(640, 360);
+        let camera = Camera::new(Vec3::new(1.1, 0.5, 1.3), Vec3::new(0.0, 0.3, 0.0));
+        let draw = |size: UVec2, settings: &str, pixel: f32, frames: u32| {
+            let scene = detailed_scene(9, 1024);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            renderer.image_pixel = Some(pixel);
+            let canvas = Canvas::new(&gpu, size);
+            for _ in 0..frames {
+                let frame = Frame {
+                    camera,
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let plain = "none+sun+sky";
+        let fine = draw(size * 4, plain, 1.0, 1).smaller(4);
+        for way in ["", "+virtualtexturing"] {
+            let small = format!("{plain}+upscaling+scale50{way}");
+            let [usual, finer] =
+                [1.0, 0.25].map(|pixel| draw(size, &small, pixel, 40).difference(&fine));
+            println!("{small}: {usual} with the usual images, {finer} with finer ones");
+            assert!(finer < usual);
+        }
     }
 
     #[test]

@@ -516,6 +516,7 @@ impl App {
         self.editor.idle.clone_from(&target.renderer.idle);
         // It is gone after it failed.
         self.editor.can_dlss = target.renderer.has_dlss();
+        self.editor.automatic_dlss = dlss::automatic(target.renderer.output_size());
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
         if let Some(text) = self.editor.updates.go_on(works) {
@@ -1070,6 +1071,10 @@ impl Arguments {
                 );
                 if dlss::IS_BUILT_IN {
                     println!("  {:<20} let NVIDIA DLSS do the upscaling", "dlss");
+                    println!(
+                        "  {:<20} the same, in the mode that fits the picture",
+                        "dlssauto"
+                    );
                 }
             }
             // Also how an update checks that a new version runs: see install.rs.

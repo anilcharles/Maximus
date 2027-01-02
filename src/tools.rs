@@ -2064,8 +2064,8 @@ impl Drawing {
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
-    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss only
-    /// does something in programs built with NVIDIA DLSS, on graphics cards that have it. A
+    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss and dlssauto only
+    /// do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
     /// preset alone leaves it as it is.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
@@ -4052,6 +4052,7 @@ pub mod tests {
         for (wanted, expected) in [
             ("high+dlss", "high+dlss"),
             ("low", "low+dlss"),
+            ("high+dlssauto", "high+dlssauto"),
             ("low-dlss", "low"),
         ] {
             let given = json!({ "quality": wanted });

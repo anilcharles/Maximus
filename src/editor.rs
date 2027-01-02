@@ -512,6 +512,8 @@ pub struct Editor {
     pub can_bounce_light: bool,
     /// Whether DLSS can do the upscaling.
     pub can_dlss: bool,
+    /// The mode of DLSS that fits the viewport, as its place in `dlss::MODES`.
+    pub automatic_dlss: usize,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
     /// The techniques that do nothing in this scene, and why.
@@ -695,6 +697,7 @@ impl Editor {
             devices: Devices::default(),
             can_bounce_light: false,
             can_dlss: false,
+            automatic_dlss: 0,
             can_page_shadows: false,
             idle: Vec::new(),
             costs: Costs::default(),

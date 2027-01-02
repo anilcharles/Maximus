@@ -223,7 +223,8 @@ Ghosting, flicker and light leaking have not been measured yet.
 ### NVIDIA DLSS
 
 `cargo run --release --features dlss` after `./get-dlss.sh`, on a GeForce RTX graphics card with Vulkan. The Render tab then has a menu
-with the modes of DLSS. While one is on, it sets the resolution. `--with high+dlss+scale67` does the same.
+with the modes of DLSS. While one is on, it sets the resolution. `--with high+dlss+scale67` does the same. Auto, or `dlssauto`, takes
+the mode that NVIDIA advises for the size of the picture: Quality up to 2560×1440, Performance up to 4K, and Ultra Performance above.
 
 - **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
 
@@ -248,7 +249,13 @@ The same test as for our own shader, drawn at 67%. Lower is closer to the truth:
 | DLSS | **5.1** | **9.8** | **1.7** | **3.5** |
 
 Verdict: DLSS looks better than our own shader and costs more time. In scenes as light as `outdoor`, its Quality mode is slower than no upscaling at all.
-Why Performance was slower than Balanced there at 4K is not known. The time of DLSS alone was not measured, and neither were Windows and the real window.
+Performance was slower than Balanced there at 4K, probably because NVIDIA uses a larger network for it: its guide gives 2.98 ms instead of 2.11 on an
+RTX 5070. DLSS itself was not timed, but DLAA took about 0.9 ms longer than no upscaling at 1440p and 1.6 to 1.8 at 4K. Windows and the real window
+were not tested.
+
+Since these measurements, the images of materials are read as finely as for the full size, and a little finer, as NVIDIA asks. Otherwise they are
+blurry. That was not measured with DLSS. With our own shader at 50%, it brought a floor and a cube with detailed images from 25.3 to 13.9 away from
+the truth, where nothing moved. Our own shader and MetalFX don't do it yet, because it was not checked for flicker.
 
 Not built:
 

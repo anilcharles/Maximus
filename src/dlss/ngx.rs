@@ -14,7 +14,6 @@ use dlss_wgpu::{
 use glam::UVec2;
 use uuid::Uuid;
 
-use super::mode;
 use crate::upscaler::Input;
 
 /// Tells NVIDIA's library which program this is. Random, and always the same.
@@ -77,16 +76,16 @@ impl Dlss {
         Some((device, queue, dlss))
     }
 
-    /// Makes pictures of the size `output` out of smaller ones, about as large as `scale` percent.
-    pub fn scaler(&self, queue: &wgpu::Queue, output: UVec2, scale: u32) -> Option<Scaler> {
+    /// Makes pictures of the size `output` out of smaller ones, in the mode at `place` in `MODES`.
+    pub fn scaler(&self, queue: &wgpu::Queue, output: UVec2, place: usize) -> Option<Scaler> {
         use dlss_wgpu::DlssFeatureFlags as Flags;
         let quality = [
-            Quality::Dlaa,
             Quality::Quality,
             Quality::Balanced,
             Quality::Performance,
             Quality::UltraPerformance,
-        ][mode(scale)];
+            Quality::Dlaa,
+        ][place];
         // The exposure of Maximus comes later, so DLSS has to find out itself how bright it is.
         let flags = Flags::HighDynamicRange
             | Flags::LowResolutionMotionVectors

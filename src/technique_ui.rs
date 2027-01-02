@@ -414,34 +414,54 @@ impl Editor {
 
     /// True if DLSS makes the picture larger.
     pub fn uses_dlss(&self) -> bool {
-        self.can_dlss && self.settings.dlss && self.settings.has("upscaling")
+        self.can_dlss && self.settings.dlss != dlss::Use::Off && self.settings.has("upscaling")
     }
 
     /// How large the picture is drawn, in percent of its final width and height.
     pub fn drawn_scale(&self) -> u32 {
-        match self.uses_dlss() {
-            true => MODES[dlss::mode(self.settings.scale)].scale,
-            false => self.settings.scale,
-        }
+        self.dlss_mode()
+            .map_or(self.settings.scale, |place| MODES[place].scale)
+    }
+
+    /// What DLSS draws in now, as its place in `MODES`.
+    fn dlss_mode(&self) -> Option<usize> {
+        let is_auto = self.settings.dlss == dlss::Use::Auto;
+        self.uses_dlss().then(|| match is_auto {
+            true => self.automatic_dlss,
+            false => dlss::mode(self.settings.scale),
+        })
     }
 
     /// Only in programs that have it. What this graphics card can't do is grayed out.
     fn dlss_rows(&mut self, ui: &mut Ui, used: bool) {
         let is_on = self.uses_dlss();
-        let current = is_on.then(|| dlss::mode(self.settings.scale));
+        let current = self.dlss_mode();
+        let is_auto = is_on && self.settings.dlss == dlss::Use::Auto;
         let enabled = used && self.can_dlss;
         let row = ui.scope(|ui| {
             property_if(ui, enabled, "DLSS", is_on, |ui| {
-                let name = current.map_or("Off", |mode| MODES[mode].name);
-                Popup::menu(&drop_button(ui, name)).show(|ui| {
+                let mut name = current.map_or("Off", |mode| MODES[mode].name).to_string();
+                if is_auto {
+                    name = format!("Auto ({name})");
+                }
+                Popup::menu(&drop_button(ui, &name)).show(|ui| {
                     if ui.selectable_label(!is_on, "Off").clicked() {
                         self.leave_dlss();
                     }
+                    let about = "The mode that NVIDIA advises for the size of the picture.";
+                    let label = ui.selectable_label(is_auto, "Auto");
+                    if label.on_hover_text(about).clicked() {
+                        self.leave_dlss();
+                        self.settings.switch("upscaling", true);
+                        self.settings.dlss = dlss::Use::Auto;
+                    }
                     for (place, mode) in MODES.iter().enumerate() {
-                        let label = ui.selectable_label(current == Some(place), mode.name);
+                        let label =
+                            ui.selectable_label(!is_auto && current == Some(place), mode.name);
                         if label.on_hover_text(mode.about).clicked() {
                             self.settings.switch("upscaling", true);
-                            (self.settings.dlss, self.settings.scale) = (true, mode.scale);
+                            (self.settings.dlss, self.settings.scale) =
+                                (dlss::Use::Chosen, mode.scale);
                         }
                     }
                 });
@@ -462,7 +482,7 @@ impl Editor {
     }
 
     fn leave_dlss(&mut self) {
-        self.settings.dlss = false;
+        self.settings.dlss = dlss::Use::Off;
         self.settings.scale = self.base().scale;
     }
 
@@ -629,6 +649,9 @@ mod tests {
         assert!(editor.uses_dlss());
         editor.settings.scale = 80;
         assert_eq!(editor.drawn_scale(), 67, "the closest mode");
+        editor.settings.dlss = dlss::Use::Auto;
+        editor.automatic_dlss = dlss::mode(50);
+        assert_eq!(editor.drawn_scale(), 50);
         editor.leave_dlss();
         assert_eq!(editor.drawn_scale(), editor.settings.scale);
         assert_eq!(editor.settings, Settings::parse("high").unwrap());

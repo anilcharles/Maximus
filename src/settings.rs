@@ -1,5 +1,7 @@
 //! Which rendering techniques are on. They can be changed while the engine runs.
 
+use crate::dlss;
+
 /// Every technique that can be switched, with the name used on the command line.
 /// A technique's bit in `Settings` is its place in this list.
 pub const TECHNIQUES: &[(&str, &str)] = &[
@@ -139,14 +141,14 @@ pub struct Settings {
     pub scale: u32,
     /// Lets NVIDIA's DLSS do the upscaling, where it can. No technique, because it changes how
     /// one is done, and belongs to no preset.
-    pub dlss: bool,
+    pub dlss: dlss::Use,
 }
 
 impl Settings {
     pub const NONE: Self = Self {
         techniques: 0,
         scale: 100,
-        dlss: false,
+        dlss: dlss::Use::Off,
     };
 
     pub fn bit(name: &str) -> Option<u32> {
@@ -155,7 +157,8 @@ impl Settings {
     }
 
     /// Reads a list such as `high+gtao-sky`. The first name may be a preset, `default` or `none`,
-    /// and `scale67` draws at 67% of the final size. `dlss` upscales with DLSS.
+    /// and `scale67` draws at 67% of the final size. `dlss` upscales with
+    /// DLSS, in the mode that is closest to that size, and `dlssauto` in the one that fits the picture.
     pub fn parse(text: &str) -> Result<Self, String> {
         let preset = |name| PRESETS.iter().find(|(known, _)| *known == name);
         let mut settings = Self::NONE;
@@ -169,8 +172,12 @@ impl Settings {
                 .and_then(|text| text.parse().ok());
             let bits = match name {
                 "none" => 0,
-                "dlss" => {
-                    settings.dlss = add;
+                "dlss" | "dlssauto" => {
+                    settings.dlss = match name {
+                        _ if !add => dlss::Use::Off,
+                        "dlss" => dlss::Use::Chosen,
+                        _ => dlss::Use::Auto,
+                    };
                     0
                 }
                 "default" => {
@@ -193,7 +200,7 @@ impl Settings {
                     };
                     format!(
                         "unknown preset or technique: {name:?} (presets: {}, default, none; \
-                         techniques: {}, scale33 to scale100, dlss)",
+                         techniques: {}, scale33 to scale100, dlss, dlssauto)",
                         names(PRESETS),
                         names(TECHNIQUES)
                     )
@@ -255,7 +262,7 @@ impl Settings {
     /// The name of the preset that these settings are, if any. DLSS goes with all of them.
     pub fn preset(self) -> Option<&'static str> {
         let plain = Self {
-            dlss: false,
+            dlss: dlss::Use::Off,
             ..self
         };
         let mut names = PRESETS.iter().map(|(name, _)| *name);
@@ -318,10 +325,11 @@ impl std::fmt::Display for Settings {
             }
             write!(f, "+scale{}", self.scale)?;
         }
-        if self.dlss {
-            write!(f, "+dlss")?;
+        match self.dlss {
+            dlss::Use::Off => Ok(()),
+            dlss::Use::Chosen => write!(f, "+dlss"),
+            dlss::Use::Auto => write!(f, "+dlssauto"),
         }
-        Ok(())
     }
 }
 
@@ -382,9 +390,9 @@ mod tests {
     #[test]
     fn dlss_goes_with_every_preset() {
         let mut settings = Settings::parse("high+dlss").unwrap();
-        assert!(settings.dlss);
+        assert_eq!(settings.dlss, dlss::Use::Chosen);
         assert_eq!(settings.preset(), Some("high"));
-        for text in ["high+dlss", "low-sun+dlss+scale50"] {
+        for text in ["high+dlss", "low-sun+dlss+scale50", "ultra+dlssauto"] {
             let settings = Settings::parse(text).unwrap();
             assert_eq!(Settings::remembered(&settings.to_string()), Some(settings));
         }
