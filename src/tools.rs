@@ -2074,9 +2074,10 @@ impl Drawing {
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
-    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss and dlssauto only
-    /// do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
-    /// preset alone leaves it as it is.
+    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss, dlssauto
+    /// and frames2 to frames6 only do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
+    /// preset alone leaves them as they are. With `vsync`, fewer frames are made up where the screen
+    /// shows too few for them: 60 Hz allow 2, and 120 Hz allow 4.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
@@ -2092,7 +2093,8 @@ struct ViewSettings {
     snapping: Option<bool>,
     /// Whether the frame rate is shown over the scene, with the times that the processor (CPU, its
     /// main thread without waiting) and the graphics card (GPU) work on a picture, and the memory that
-    /// is used. Only these times tell what a setting costs while `vsync` is on. Path Traced always
+    /// is used. Only these times tell what a setting costs while `vsync` is on. With frames2 or more, the
+    /// frame rate counts made-up pictures, "drawn" those without, and GPU leaves out making them up. Path Traced always
     /// shows the samples of the picture instead of the frame rate.
     show_frame_rate: Option<bool>,
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of

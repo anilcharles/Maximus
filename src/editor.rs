@@ -356,9 +356,13 @@ pub struct Drag {
 #[derive(Default)]
 pub struct FrameRate {
     frames: u32,
+    /// Those of them that were not made up.
+    drawn: u32,
     seconds: f32,
     /// How long a frame took, in seconds. 0 until it is known.
     each: f32,
+    /// How many of the frames were shown for each one that was drawn. The others are made up.
+    shown: f32,
     /// How long the scene has not been drawn, in seconds.
     rested: f32,
     /// How long the graphics card worked on some of these frames, in seconds, and how many.
@@ -384,28 +388,30 @@ impl FrameRate {
         }
     }
 
-    /// Counts a frame that came `seconds` after the one before. The main thread worked for
-    /// `processor` seconds of them, and waited for the rest.
-    pub fn count(&mut self, seconds: f32, processor: Option<f32>) {
+    /// Counts a frame that came `seconds` after the one before, or as many as were shown for it. The
+    /// main thread worked for `processor` seconds of them, and waited for the rest.
+    pub fn count(&mut self, seconds: f32, processor: Option<f32>, shown: u32) {
         // The window was minimized or the computer asleep.
         if seconds > 2.0 {
             *self = Self::default();
             return;
         }
         self.rested = 0.0;
-        self.frames += 1;
+        self.frames += shown;
+        self.drawn += 1;
         self.seconds += seconds;
         self.computed += processor.unwrap_or(0.0);
         if self.seconds >= 0.5 {
             self.each = self.seconds / self.frames as f32;
             let computed = std::mem::take(&mut self.computed);
-            self.processor = processor.map(|_| computed / self.frames as f32);
+            self.processor = processor.map(|_| computed / self.drawn as f32);
             let (seconds, frames) = std::mem::take(&mut self.timed);
             // A slow frame can take longer than this until its time is known.
             if frames > 0 {
                 self.work = seconds / frames as f32;
             }
-            (self.frames, self.seconds) = (0, 0.0);
+            self.shown = self.frames as f32 / self.drawn as f32;
+            (self.frames, self.drawn, self.seconds) = (0, 0, 0.0);
         }
     }
 
@@ -424,6 +430,9 @@ impl FrameRate {
     /// longer of the two times mostly tells what slows the scene down.
     pub fn text(&self) -> Option<String> {
         let mut text = (self.each > 0.0).then(|| format!("{:.0} fps", 1.0 / self.each))?;
+        if self.shown > 1.0 {
+            text += &format!("  {:.0} drawn", 1.0 / (self.each * self.shown));
+        }
         if let Some(processor) = self.processor {
             text += &format!("  CPU {:.1} ms", processor * 1000.0);
         }
@@ -529,6 +538,10 @@ pub struct Editor {
     pub can_dlss: bool,
     /// The mode of DLSS that fits the viewport, as its place in `dlss::MODES`.
     pub automatic_dlss: usize,
+    /// How many pictures DLSS can show for each that is drawn.
+    pub most_frames: u32,
+    /// How many pictures the screen shows in a second, if that is known.
+    pub refresh_rate: Option<u32>,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
     /// The techniques that do nothing in this scene, and why.
@@ -719,6 +732,8 @@ impl Editor {
             can_bounce_light: false,
             can_dlss: false,
             automatic_dlss: 0,
+            most_frames: 1,
+            refresh_rate: None,
             can_page_shadows: false,
             idle: Vec::new(),
             costs: Costs::default(),
@@ -823,6 +838,19 @@ impl Editor {
             editor.say(Level::Warning, text);
         }
         editor
+    }
+
+    /// How many pictures are shown for each drawn one. Waiting for the screen, each takes one of its
+    /// turns, and with more of them too few would be left to draw.
+    pub fn shown_frames(&self) -> u32 {
+        /// Fewer drawn ones a second feel slow, whatever is shown in between.
+        const LEAST_DRAWN: u32 = 30;
+        let fitting = match self.refresh_rate {
+            // Windows says 59 where it is 59.94.
+            Some(rate) if self.vsync => ((rate + 1) / LEAST_DRAWN).max(1),
+            _ => u32::MAX,
+        };
+        self.settings.frames.min(self.most_frames).min(fitting)
     }
 
     /// Adds a line to the console.
@@ -2928,6 +2956,24 @@ mod tests {
         editor.commands.push(command);
         editor.run_commands();
         editor.finish_frame(false);
+    }
+
+    #[test]
+    fn made_up_pictures_leave_the_screen_enough_drawn_ones() {
+        let mut editor = editor();
+        (editor.settings.frames, editor.most_frames) = (4, 6);
+        let mut shown = |rate, vsync| {
+            (editor.refresh_rate, editor.vsync) = (rate, vsync);
+            editor.shown_frames()
+        };
+        assert_eq!(shown(Some(60), true), 2);
+        assert_eq!(shown(Some(59), true), 2);
+        assert_eq!(shown(Some(24), true), 1);
+        assert_eq!(shown(Some(144), true), 4);
+        assert_eq!(shown(Some(60), false), 4);
+        assert_eq!(shown(None, true), 4);
+        editor.most_frames = 1;
+        assert_eq!(editor.shown_frames(), 1);
     }
 
     #[test]
