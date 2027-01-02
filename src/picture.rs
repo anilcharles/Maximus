@@ -60,6 +60,25 @@ impl Picture {
             .count()
     }
 
+    /// The average of every `times` x `times` pixels, as light and not as it is stored.
+    pub fn smaller(&self, times: u32) -> Self {
+        let size = self.size / times;
+        let light = |value: u8| (f32::from(value) / 255.0).powf(2.2);
+        let mut rgb = Vec::new();
+        for (y, x) in (0..size.y).flat_map(|y| (0..size.x).map(move |x| (y, x))) {
+            for part in 0..3 {
+                let places =
+                    (0..times * times).map(|i| (x * times + i % times, y * times + i / times));
+                let sum: f32 = places
+                    .map(|(x, y)| light(self.rgb[((y * self.size.x + x) * 3 + part) as usize]))
+                    .sum();
+                let average = (sum / (times * times) as f32).powf(1.0 / 2.2);
+                rgb.push((average * 255.0).round() as u8);
+            }
+        }
+        Self { size, rgb }
+    }
+
     /// The usual difference between the colors of two pictures, from 0 to 255.
     pub fn difference(&self, other: &Self) -> f32 {
         let squares = (self.rgb.iter().zip(&other.rgb))
@@ -223,7 +242,13 @@ impl Picture {
     }
 
     /// Saves it as a new file in a folder, whatever is there already. Returns where it is.
-    pub fn save_new(&self, folder: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    /// `is_around` says that it shows everything around the camera.
+    pub fn save_new(
+        &self,
+        folder: &Path,
+        name: &str,
+        is_around: bool,
+    ) -> Result<PathBuf, Box<dyn Error>> {
         fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let create = |path: &Path| match fs::File::create_new(path) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
@@ -231,7 +256,7 @@ impl Picture {
         };
         let (path, file) = free_file(folder, name, create);
         let file = file.map_err(|error| format!("{}: {error}", path.display()))?;
-        self.write(file).inspect_err(|_| {
+        self.write_as(file, is_around).inspect_err(|_| {
             // Half a picture is of no use.
             let _ = fs::remove_file(&path);
         })?;
@@ -240,11 +265,23 @@ impl Picture {
 
     /// Writes it as a PNG file.
     pub fn write(&self, to: impl Write) -> Result<(), Box<dyn Error>> {
+        self.write_as(to, false)
+    }
+
+    fn write_as(&self, to: impl Write, is_around: bool) -> Result<(), Box<dyn Error>> {
         let mut png = png::Encoder::new(BufWriter::new(to), self.size.x, self.size.y);
         png.set_color(png::ColorType::Rgb);
         png.set_depth(png::BitDepth::Eight);
         // The colors are for this kind of screen.
         png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        if is_around {
+            // Google's Photo Sphere XMP, by which viewers know that one can look around in it.
+            let UVec2 { x, y } = self.size;
+            let about = format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GPano="http://ns.google.com/photos/1.0/panorama/" GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True" GPano:FullPanoWidthPixels="{x}" GPano:FullPanoHeightPixels="{y}" GPano:CroppedAreaImageWidthPixels="{x}" GPano:CroppedAreaImageHeightPixels="{y}" GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>"#
+            );
+            png.add_itxt_chunk("XML:com.adobe.xmp".into(), about)?;
+        }
         let mut writer = png.write_header()?;
         writer.write_image_data(&self.rgb)?;
         writer.finish()?;

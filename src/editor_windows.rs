@@ -28,6 +28,10 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         "Editing",
         &[
             ("Q / W / E / R", "Select / move / rotate / scale"),
+            (
+                "T",
+                "Measure: click two points, or drag from one to the other",
+            ),
             ("Click", "Select"),
             ("Shift or ⌘ + click", "Add to what is selected, or take out"),
             ("Shift + drag", "Select what has its middle in a box"),
@@ -47,7 +51,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Put back what is dragged, end a box, stop piloting, or select nothing",
+                "Put back what is dragged, clear what is measured, end a box, stop piloting, or select nothing",
             ),
             (
                 "Click the right mouse button",
@@ -996,7 +1000,7 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         2 => (
             "Resolution",
             "The size the picture is rendered at, in percent of the final width and height.",
-            "With Upscaling on, a lower size still gives a sharp picture. That needs MetalFX.",
+            "With Upscaling on, a lower size still gives a sharp picture.",
         ),
         _ => {
             let technique = &EXPLAINED[index - 3];

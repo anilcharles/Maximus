@@ -450,8 +450,9 @@ impl WindowTarget {
         let picture = picture.map_err(|error| error.to_string())?;
         let (sender, receiver) = mpsc::channel();
         let (folder, name) = (still.folder.clone(), still.name.clone());
+        let is_around = still.frame.camera.is_panorama();
         thread::spawn(move || {
-            let path = picture.save_new(&folder, &name);
+            let path = picture.save_new(&folder, &name, is_around);
             let saved = path.map(|path| Saved {
                 path,
                 size,
@@ -628,7 +629,7 @@ impl WindowTarget {
         } else {
             renderer.stream(frame.settings.has("streaming"));
             // Upscaling gets sharper with every frame.
-            let upscales = frame.settings.has("upscaling") && renderer.can_upscale();
+            let upscales = frame.settings.has("upscaling");
             for _ in 1..if upscales { 32 } else { 1 } {
                 renderer.draw(&canvas.view, frame, None);
                 gpu.device.poll(wgpu::PollType::wait_indefinitely())?;

@@ -2,8 +2,8 @@
 // graph.wgsl, which calls `read_virtual`.
 
 // Must match `Table` in virtual_textures.rs. First how much coarser everything is, in levels, how
-// many tiles are next to each other in `tile_colors`, and how many samples a slanted surface gets in a
-// row. Then two numbers for each image: where its tiles
+// many tiles are next to each other in `tile_colors`, how many samples a slanted surface gets in a
+// row, and 1 if `footprint` is the exact one. Then two numbers for each image: where its tiles
 // start in here, and how many of its levels have tiles. Then for each tile, its place counted from
 // 1, or 0 if it isn't there.
 @group(0) @binding(30) var<storage, read> tiles: array<u32>;
@@ -76,13 +76,27 @@ fn read_level(
     return read_whole(is_color, image, uv, uv_x, uv_y);
 }
 
+// How many texels a pixel covers the long and the short way. Graphics cards choose the level by these, so
+// it has to be done as the card does it. Some take the ellipse that the pixel really covers, and others
+// the longer and the shorter of its two sides, which is less exact where they are not at a right angle.
+fn footprint(x: vec2f, y: vec2f) -> vec2f {
+    let a = length(x);
+    let b = length(y);
+    if tiles[3] == 0u {
+        return vec2f(max(a, b), min(a, b));
+    }
+    let sum = a * a + b * b;
+    let area = abs(x.x * y.y - x.y * y.x);
+    let long = sqrt(0.5 * (sum + sqrt(max(sum * sum - 4.0 * area * area, 0.0))));
+    return vec2f(long, area / max(long, 1e-9));
+}
+
 // Like `textureSampleGrad` of the whole image.
 fn read_virtual(is_color: bool, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) -> vec4f {
     let levels = tiles[TILES_HEADER + image * 2u + 1u];
     let size = TILE * f32(1u << levels);
-    let a = length(uv_x) * size;
-    let b = length(uv_y) * size;
-    let pixel = max(max(min(a, b), max(a, b) / bitcast<f32>(tiles[2])), 1e-6);
+    let sides = footprint(uv_x, uv_y) * size;
+    let pixel = max(max(sides.y, sides.x / bitcast<f32>(tiles[2])), 1e-6);
     let level = max(log2(pixel) + bitcast<f32>(tiles[0]), 0.0);
     if level >= f32(levels) {
         return read_whole(is_color, image, uv, uv_x, uv_y);

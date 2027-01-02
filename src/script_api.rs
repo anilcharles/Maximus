@@ -287,12 +287,66 @@ pub struct Body {
     look: f32,
     wait: f32,
     joined: bool,
+    route: Route,
     /// Characters in files look the other way than everything else.
     is_character: bool,
 }
 
-/// How long an enemy still follows someone that it no longer sees.
+/// How long an enemy still follows someone that it no longer sees, in seconds. Up to four times as long
+/// while it goes around something.
 const MEMORY: f32 = 3.0;
+/// What is known about the way to a place.
+enum Way {
+    Next(Vec3),
+    Looking,
+    Missing,
+}
+
+/// The way that someone goes.
+#[derive(Clone, PartialEq, Debug)]
+struct Route {
+    next: Option<Vec3>,
+    /// Seconds until it asks again.
+    ask: f32,
+    is_missing: bool,
+}
+
+impl Route {
+    fn new() -> Self {
+        Self {
+            next: None,
+            ask: 0.0,
+            is_missing: false,
+        }
+    }
+
+    /// If it can't go straight to this place.
+    fn is_around(&self, to: Vec3) -> bool {
+        self.next.is_some_and(|next| next != to)
+    }
+
+    /// The direction to go in, which is straight ahead while no way is known.
+    fn follow(&mut self, me: Object, at: Vec3, to: Vec3, dt: f32) -> Vec3 {
+        self.ask -= dt;
+        let flat = |place: Vec3| (place - at).with_y(0.0);
+        if self.ask <= 0.0 || self.next.is_some_and(|next| flat(next).length() < 0.25) {
+            match me.find_way(to) {
+                Way::Next(next) => {
+                    (self.next, self.is_missing) = (Some(next), false);
+                    // Not all of them in the same moment.
+                    self.ask = random(0.2, 0.3);
+                }
+                Way::Looking => self.ask = 0.0,
+                Way::Missing => {
+                    (self.next, self.is_missing) = (None, true);
+                    self.ask = random(0.5, 1.0);
+                }
+            }
+        }
+        flat(self.next.unwrap_or(to)).normalize()
+    }
+}
+
 /// How much room enemies leave each other, in meters.
 const ROOM: f32 = 1.2;
 
@@ -318,6 +372,7 @@ impl Body {
             look: 0.0,
             wait: 0.0,
             joined: false,
+            route: Route::new(),
             is_character: false,
         }
     }
@@ -359,7 +414,11 @@ impl Body {
     pub fn hunt(&mut self, me: Object, dt: f32) -> Option<Object> {
         self.wait -= dt;
         self.look -= dt;
-        self.knows -= dt;
+        // A way around a house is longer than one straight ahead.
+        self.knows -= match self.route.is_around(self.last) {
+            true => dt * 0.25,
+            false => dt,
+        };
         if self.found.is_none_or(|target| !target.exists()) {
             self.found = match self.look <= 0.0 {
                 true => Object::find(&self.target),
@@ -389,13 +448,20 @@ impl Body {
         }
         // Behind a wall, it goes to where the target was.
         let to = self.last - at;
-        let hunts = self.found.is_some() && self.knows > 0.0 && to.with_y(0.0).length() > 0.3;
-        let way = match hunts && !is_close {
-            true => to.with_y(0.0).normalize() * self.speed,
-            false => Vec3::ZERO,
+        let is_there = to.with_y(0.0).length() <= 0.3 && to.y.abs() < 1.5;
+        let hunts = self.found.is_some() && self.knows > 0.0 && !is_there;
+        let way = match (hunts && !is_close, self.flies) {
+            (true, true) => to.with_y(0.0).normalize() * self.speed,
+            (true, false) => self.route.follow(me, at, self.last, dt) * self.speed,
+            (false, _) => {
+                self.route = Route::new();
+                Vec3::ZERO
+            }
         };
         self.go(me, way, dt);
-        if hunts && way == Vec3::ZERO || self.sees {
+        // On a way around something it looks where it goes.
+        let turns = way.dot(to.with_y(0.0)) < 0.5 * way.length() * to.with_y(0.0).length();
+        if hunts && way == Vec3::ZERO || self.sees && !turns {
             self.look_to(me, at + to);
         } else if way != Vec3::ZERO {
             self.look_to(me, at + way);
@@ -660,12 +726,23 @@ impl Walk {
         if arrived && self.rest <= 0.0 {
             let (angle, far) = (random(0.0, 360.0), random(0.3, 1.0) * self.roams);
             self.goal = home + Vec3::from_angle(angle) * far;
+            self.body.route = Route::new();
             self.left = self.goal.distance(at) / self.speed.max(0.1) + 1.0;
             self.rest = self.left + random(0.5, 1.5) * self.pause;
-        } else if !arrived && self.is_safe(at, way.normalize()) {
-            self.body.go(me, way.normalize() * self.speed, dt);
-            self.body.look_to(me, at + way);
-            return None;
+        } else if !arrived && !self.body.route.is_missing {
+            let way = match self.flies {
+                true => way.normalize(),
+                false => self.body.route.follow(me, at, self.goal, dt),
+            };
+            if self.is_safe(at, way) {
+                if self.body.route.is_around(self.goal) {
+                    self.left += dt * 0.75;
+                }
+                self.body.go(me, way * self.speed, dt);
+                self.body.look_to(me, at + way);
+                return None;
+            }
+            self.left = 0.0;
         } else {
             self.left = 0.0;
         }
@@ -1850,6 +1927,32 @@ impl Object {
         unsafe { host::walk(self.0, velocity.x, velocity.y, velocity.z) != 0 }
     }
 
+    /// Where it has to go next to get to a place: around walls, through doors that are open, up stairs and
+    /// down from low ledges. That is a corner on the way, or the place itself when nothing is in between.
+    /// `None` if there is no way, or while it is still looking for one, so ask again a little later.
+    ///
+    /// ```
+    /// if let Some(next) = me.way_to(goal) {
+    ///     let way = (next - me.position()).with_y(0.0).normalize();
+    ///     me.walk(way * 3.0 - Vec3::Y * 2.0);
+    /// }
+    /// ```
+    pub fn way_to(self, place: Vec3) -> Option<Vec3> {
+        match self.find_way(place) {
+            Way::Next(next) => Some(next),
+            _ => None,
+        }
+    }
+
+    fn find_way(self, place: Vec3) -> Way {
+        let mut out = [0.0; 3];
+        match unsafe { host::way(self.0, place.x, place.y, place.z, out.as_mut_ptr()) } {
+            0 => Way::Missing,
+            1 => Way::Next(vec3(out[0], out[1], out[2])),
+            _ => Way::Looking,
+        }
+    }
+
     /// The names of its animations. Only a model with a skeleton or with moving parts has some. More of
     /// them can be added from other files under Animation in the Inspector.
     pub fn animations(self) -> Vec<String> {
@@ -2521,6 +2624,7 @@ mod host {
         /// 0 for something with a script, and 1 for what stays apart from others.
         pub fn join(object: u32, what: u32);
         pub fn apart(object: u32, room: f32, out: *mut f32);
+        pub fn way(object: u32, x: f32, y: f32, z: f32, out: *mut f32) -> u32;
         pub fn nearby(object: u32, far: f32) -> u32;
         pub fn take_nearby(out: *mut u32, count: u32);
         /// Whose script is next, for when it goes wrong.
