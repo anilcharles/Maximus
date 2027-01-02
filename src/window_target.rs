@@ -907,11 +907,16 @@ impl WindowTarget {
         }
         let wanted = self.renderer.shown_for_each(frame.settings);
         let mut output = Some(output);
-        if moves && wanted > 1 && !self.renderer.stands_still() {
+        if moves && wanted > 1 {
             let (start, each) = {
                 let now = Instant::now();
                 let worked = processor_time::of_this_thread();
                 (now, self.pace.drawn(now, worked, wanted))
+            };
+            // Without an event of the mouse since the last frame, that one already shows this.
+            let wanted = match self.renderer.stands_still() {
+                true => 1,
+                false => wanted,
             };
             for index in 1..wanted {
                 let made_up = self.renderer.make_up(&self.viewport, index, wanted - 1);

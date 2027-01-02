@@ -509,10 +509,15 @@ impl Drop for Parameters {
 fn raw(view: &wgpu::TextureView, format: vk::Format) -> Resource {
     let texture = view.texture();
     // SAFETY: the handles are only passed on, and the caller keeps the texture alive.
-    let (image, raw_view) = unsafe {
+    // Each of them holds a lock of the device that can't be taken twice, so one goes first.
+    let image = unsafe {
         let image = texture.as_hal::<Vulkan>().expect("DLSS runs on Vulkan");
+        image.raw_handle()
+    };
+    // SAFETY: as above.
+    let raw_view = unsafe {
         let view = view.as_hal::<Vulkan>().expect("DLSS runs on Vulkan");
-        (image.raw_handle(), view.raw_handle())
+        view.raw_handle()
     };
     Resource {
         view: raw_view,

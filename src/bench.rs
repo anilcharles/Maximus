@@ -283,10 +283,8 @@ impl Bench<'_> {
             let scene = &self.name;
             picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
             let size = self.renderer.output_size();
-            let between = self.renderer.shown_for_each(settings) - 1;
-            if let Some(made_up) = (between > 0)
-                .then(|| (self.renderer).make_up(&self.canvas.view, between, between))
-                .flatten()
+            if self.renderer.shown_for_each(settings) > 1
+                && let Some(made_up) = self.renderer.made_up()
             {
                 let made_up = Picture::read(self.gpu, made_up.texture(), UVec2::ZERO, size)?;
                 made_up.save(&dir.join(format!("{scene}-{number}-{name}-made-up.png")))?;

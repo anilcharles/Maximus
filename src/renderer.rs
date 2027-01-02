@@ -147,12 +147,15 @@ pub struct Frame {
 }
 
 /// True if the camera was put somewhere else instead of moving there. What it saw before is no help then,
-/// and blending from it would smear.
-fn is_cut(before: &Camera, now: &Camera) -> bool {
+/// and blending from it would smear. `step` is how far it moved for the frame before.
+fn is_cut(before: &Camera, now: &Camera, step: f32) -> bool {
     const FAR: f32 = 10.0;
+    /// One that already flies fast over a landscape can go on, and get faster.
+    const FASTER: f32 = 4.0;
     /// The cosine of 45 degrees.
     const TURNED: f32 = 0.707;
-    before.position.distance(now.position) > FAR || before.film().dot(now.film()) < TURNED
+    before.position.distance(now.position) > FAR.max(step * FASTER)
+        || before.film().dot(now.film()) < TURNED
 }
 
 /// What the previous frame looked like, to know how far everything moved.
@@ -387,6 +390,8 @@ pub struct Renderer {
     #[cfg(test)]
     image_pixel: Option<f32>,
     previous: Option<Previous>,
+    /// How far the camera moved for the last frame, in meters.
+    step: f32,
     /// True once making up pictures went wrong.
     cant_make_up: bool,
     /// How the camera moved to the last picture, for making up some in between.
@@ -576,6 +581,7 @@ impl Renderer {
             output_size: size,
             shared,
             previous: None,
+            step: 0.0,
             cant_make_up: false,
             moved: None,
             generator: None,
@@ -1480,8 +1486,12 @@ impl Renderer {
     ) {
         let uses_tiles = frame.settings.has("virtualtexturing");
         self.update_tiles(false);
-        if (self.previous).is_some_and(|last| is_cut(&last.camera, &frame.camera)) {
-            self.previous = None;
+        if let Some(last) = self.previous {
+            let step = last.camera.position.distance(frame.camera.position);
+            if is_cut(&last.camera, &frame.camera, self.step) {
+                self.previous = None;
+            }
+            self.step = step;
         }
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         let still = (self.previous)
@@ -1919,6 +1929,12 @@ impl Renderer {
             self.made_up_at = Some(self.number);
         }
         still
+    }
+
+    /// The picture that was made up last.
+    pub fn made_up(&self) -> Option<&wgpu::TextureView> {
+        let (_, generator) = self.generator.as_ref()?;
+        Some(generator.as_ref()?.picture())
     }
 
     /// Makes up a picture between the last drawn one and `shown`, which was drawn just now: number
@@ -4541,10 +4557,12 @@ mod tests {
         };
         let before = at(0.0, Vec3::NEG_Z);
         // A fast car, and a fast turn of the mouse.
-        assert!(!is_cut(&before, &at(3.0, Vec3::NEG_Z)));
-        assert!(!is_cut(&before, &at(0.0, Vec3::new(0.5, 0.0, -1.0))));
-        assert!(is_cut(&before, &at(50.0, Vec3::NEG_Z)));
-        assert!(is_cut(&before, &at(0.0, Vec3::X)));
+        assert!(!is_cut(&before, &at(3.0, Vec3::NEG_Z), 0.0));
+        assert!(!is_cut(&before, &at(0.0, Vec3::new(0.5, 0.0, -1.0)), 0.0));
+        assert!(is_cut(&before, &at(50.0, Vec3::NEG_Z), 0.0));
+        // Flying over a landscape at 1000 m/s.
+        assert!(!is_cut(&before, &at(17.0, Vec3::NEG_Z), 16.0));
+        assert!(is_cut(&before, &at(0.0, Vec3::X), 0.0));
     }
 
     /// Compares what DLSS makes up with what is there at that moment.

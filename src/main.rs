@@ -524,7 +524,10 @@ impl App {
             self.editor.say(Level::Warning, text);
         }
         self.editor.most_frames = most_frames;
-        self.editor.refresh_rate = target.refresh_rate();
+        // It takes a while to ask.
+        if most_frames > 1 && self.editor.settings.frames > 1 {
+            self.editor.refresh_rate = target.refresh_rate();
+        }
         self.editor.automatic_dlss = dlss::automatic(target.renderer.output_size());
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;

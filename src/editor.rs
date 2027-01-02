@@ -341,11 +341,13 @@ pub struct Drag {
 #[derive(Default)]
 pub struct FrameRate {
     frames: u32,
+    /// Those of them that were not made up.
+    drawn: u32,
     seconds: f32,
     /// How long a frame took, in seconds. 0 until it is known.
     each: f32,
     /// How many of the frames were shown for each one that was drawn. The others are made up.
-    shown: u32,
+    shown: f32,
     /// How long the scene has not been drawn, in seconds.
     rested: f32,
     /// How long the graphics card worked on some of these frames, in seconds, and how many.
@@ -380,22 +382,21 @@ impl FrameRate {
             return;
         }
         self.rested = 0.0;
-        if self.shown != shown {
-            (self.frames, self.seconds, self.computed, self.shown) = (0, 0.0, 0.0, shown);
-        }
         self.frames += shown;
+        self.drawn += 1;
         self.seconds += seconds;
         self.computed += processor.unwrap_or(0.0);
         if self.seconds >= 0.5 {
             self.each = self.seconds / self.frames as f32;
             let computed = std::mem::take(&mut self.computed);
-            self.processor = processor.map(|_| computed * shown as f32 / self.frames as f32);
+            self.processor = processor.map(|_| computed / self.drawn as f32);
             let (seconds, frames) = std::mem::take(&mut self.timed);
             // A slow frame can take longer than this until its time is known.
             if frames > 0 {
                 self.work = seconds / frames as f32;
             }
-            (self.frames, self.seconds) = (0, 0.0);
+            self.shown = self.frames as f32 / self.drawn as f32;
+            (self.frames, self.drawn, self.seconds) = (0, 0, 0.0);
         }
     }
 
@@ -414,8 +415,8 @@ impl FrameRate {
     /// longer of the two times mostly tells what slows the scene down.
     pub fn text(&self) -> Option<String> {
         let mut text = (self.each > 0.0).then(|| format!("{:.0} fps", 1.0 / self.each))?;
-        if self.shown > 1 {
-            text += &format!("  {:.0} drawn", 1.0 / (self.each * self.shown as f32));
+        if self.shown > 1.0 {
+            text += &format!("  {:.0} drawn", 1.0 / (self.each * self.shown));
         }
         if let Some(processor) = self.processor {
             text += &format!("  CPU {:.1} ms", processor * 1000.0);
@@ -820,7 +821,8 @@ impl Editor {
         /// Fewer drawn ones a second feel slow, whatever is shown in between.
         const LEAST_DRAWN: u32 = 30;
         let fitting = match self.refresh_rate {
-            Some(rate) if self.vsync => (rate / LEAST_DRAWN).max(1),
+            // Windows says 59 where it is 59.94.
+            Some(rate) if self.vsync => ((rate + 1) / LEAST_DRAWN).max(1),
             _ => u32::MAX,
         };
         self.settings.frames.min(self.most_frames).min(fitting)
@@ -2926,6 +2928,7 @@ mod tests {
             editor.shown_frames()
         };
         assert_eq!(shown(Some(60), true), 2);
+        assert_eq!(shown(Some(59), true), 2);
         assert_eq!(shown(Some(24), true), 1);
         assert_eq!(shown(Some(144), true), 4);
         assert_eq!(shown(Some(60), false), 4);
