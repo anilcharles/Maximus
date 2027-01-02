@@ -1213,15 +1213,21 @@ impl Document {
         }
     }
 
-    /// How large the edited meshes are that another version of the scene doesn't share.
+    /// How large the edited meshes and the shaped ground are that another version of the scene doesn't share.
     pub fn points_changed_in(&self, other: &Self) -> usize {
         let mut others = other.objects.iter();
         let own = self.objects.iter().map(|object| {
-            let other = others.next().and_then(|other| other.mesh.as_ref());
-            let mesh = object.mesh.as_ref()?;
-            (!other.is_some_and(|other| other.is(mesh))).then(|| mesh.points.len())
+            let other = others.next();
+            let ground = object.terrain.as_ref().map_or(0, |ground| {
+                let other = other.and_then(|other| other.terrain.as_ref());
+                ground.points_changed_in(other)
+            });
+            let other = other.and_then(|other| other.mesh.as_ref());
+            let mesh = object.mesh.as_ref();
+            let mesh = mesh.filter(|mesh| !other.is_some_and(|other| other.is(mesh)));
+            ground + mesh.map_or(0, |mesh| mesh.points.len())
         });
-        own.flatten().sum()
+        own.sum()
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {

@@ -7,7 +7,12 @@
 //! it, like the plants in "Realistic Modeling and Rendering of Plant Ecosystems" (Deussen et al.,
 //! 1998). The grid belongs to the world, so points stay where they are when the box grows.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::Arc,
+    time::Instant,
+};
 
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
@@ -262,12 +267,20 @@ struct Known {
 
 /// The latest results. The last one was used last.
 #[derive(Default)]
-pub struct Cache(RefCell<Vec<Known>>);
+pub struct Cache {
+    known: RefCell<Vec<Known>>,
+    rests: Cell<bool>,
+}
 
 impl Cache {
     /// For when models are read again.
     pub fn clear(&self) {
-        self.0.borrow_mut().clear();
+        self.known.borrow_mut().clear();
+    }
+
+    /// While it rests, things stay where they are, even if the ground below them changes.
+    pub fn rest(&self, rests: bool) {
+        self.rests.set(rests);
     }
 }
 
@@ -310,8 +323,14 @@ impl Library {
         let Some(generation) = &generator.generation else {
             return Arc::default();
         };
+        let mut known = self.made.known.borrow_mut();
+        if self.made.rests.get() {
+            let same = |known: &&Known| makes_the_same(&known.generator, generator);
+            if let Some(known) = known.iter().rev().find(same) {
+                return known.made.clone();
+            }
+        }
         let surfaces = self.surfaces(document, generator);
-        let mut known = self.made.0.borrow_mut();
         let found = known.iter().position(|known| {
             makes_the_same(&known.generator, generator)
                 && known.surfaces.len() == surfaces.len()

@@ -411,9 +411,7 @@ impl Editor {
         self.end_play();
         self.played_from = None;
         self.stop_piloting();
-        if self.drag.is_some() {
-            self.end_drag(false);
-        }
+        self.end_drag(false);
         self.keep_step();
         let mut next = self.scenes.others.remove(index);
         next.take_shared(&self.document);

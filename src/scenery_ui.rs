@@ -5,6 +5,7 @@ use egui::{DragValue, Id, Popup, Ui};
 use crate::{
     document::Object,
     editor::Editor,
+    sculpt::Sculpted,
     sky::{LOOKS, Look},
     sound_ui::echo_rows,
     terrain::{self, Terrain},
@@ -25,7 +26,7 @@ fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
 impl Editor {
     /// The inspector's section for a terrain. `index` is its place among the objects.
     pub fn terrain_section(&mut self, ui: &mut Ui, index: usize, object: &mut Object) {
-        let Some(known) = object.ground().map(|terrain| **terrain) else {
+        let Some(known) = object.ground().map(|terrain| (**terrain).clone()) else {
             return;
         };
         let usual = Terrain::default();
@@ -33,7 +34,7 @@ impl Editor {
         let id = Id::unique(("terrain", index));
         let mut new = ui
             .data(|data| data.get_temp::<Terrain>(id))
-            .unwrap_or(known);
+            .unwrap_or_else(|| known.clone());
         section(ui, "Terrain", |ui| {
             let reset = property(ui, "Seed", new.seed != usual.seed, |ui| {
                 let width = ui.available_width() - 50.0;
@@ -108,6 +109,9 @@ impl Editor {
                     "So large, its points are {spacing:.1} m apart."
                 )));
             }
+            if self.sculpt_rows(ui, !new.sculpted.is_empty()) {
+                new.sculpted = Sculpted::default();
+            }
             if object.material.is_none() {
                 ui.label(soft(
                     "It has one color. Give it a material with the nodes Slope and World Aligned \
@@ -118,13 +122,21 @@ impl Editor {
         let is_held = ui.input(|input| input.pointer.any_down());
         ui.data_mut(|data| {
             if is_held && new != known {
-                data.insert_temp(id, new);
+                data.insert_temp(id, new.clone());
             } else {
                 data.remove::<Terrain>(id);
             }
         });
         if !is_held && new != known {
-            object.terrain = Some(new.into());
+            // Without what was shaped, the hills don't have to be made again.
+            let ground = object
+                .terrain
+                .as_ref()
+                .map(|known| known.without_sculpting());
+            object.terrain = match ground {
+                Some(ground) if *ground == new => Some(ground),
+                _ => Some(new.into()),
+            };
         }
     }
 }
