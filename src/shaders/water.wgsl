@@ -13,6 +13,24 @@
 @group(0) @binding(7) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(8) var shadow_sampler: sampler_comparison;
 
+// How waters move while a game plays, for currents.rs. Three numbers for each column, with two of 16 bits in
+// each: how much higher than at the start it is now and was before, then how deep and how much foam, then how
+// fast along itself and across. In thousandths.
+struct Pool {
+    corner: vec2f,
+    along: vec2f,
+    slope: vec2f,
+    level: f32,
+    square: f32,
+    count: vec2u,
+    first: u32,
+    is_all: u32,
+}
+@group(0) @binding(9) var<storage, read> pools: array<Pool>;
+@group(0) @binding(10) var<storage, read> columns: array<u32>;
+
+// Must match `GRIDS` in water.rs.
+const GRIDS = 65536u;
 // Must match `SIDE` in water.rs.
 const SIDE = 160u;
 const WAVES = 9u;
@@ -24,6 +42,56 @@ struct VertexOutput {
     @location(1) position: vec3f,
     @location(2) now: vec3f,
     @location(3) before: vec3f,
+    // How steep it is without the waves of the wind, and which way it goes.
+    @location(4) steep: vec2f,
+    @location(5) way: vec2f,
+    // x: how deep, y: how much foam
+    @location(6) deep: vec2f,
+}
+
+fn column(pool: Pool, at: vec2i) -> u32 {
+    let inside = vec2u(clamp(at, vec2i(0), vec2i(pool.count) - 1));
+    return (pool.first + inside.y * pool.count.x + inside.x) * 3u;
+}
+
+fn thousandths(pair: u32) -> vec2f {
+    return vec2f(f32(i32(pair << 16u) >> 16u), f32(i32(pair) >> 16u)) / 1000.0;
+}
+
+fn higher(pool: Pool, at: vec2i) -> f32 {
+    return thousandths(columns[column(pool, at)]).x;
+}
+
+// Shallow water has lower waves. Must match `Waters::find` in currents.rs.
+fn calmed(deep: f32) -> f32 {
+    return saturate(deep / 0.6);
+}
+
+// Small, uneven bumps: how steep they are.
+fn bumps(place: vec2f) -> vec2f {
+    let low = floor(place);
+    let part = place - low;
+    let smooth_part = part * part * part * (part * (part * 6.0 - 15.0) + 10.0);
+    let slope = 30.0 * part * part * (part * (part - 2.0) + 1.0);
+    let a = scattered(low);
+    let b = scattered(low + vec2f(1.0, 0.0));
+    let c = scattered(low + vec2f(0.0, 1.0));
+    let d = scattered(low + 1.0);
+    return slope * vec2f(mix(b - a, d - c, smooth_part.y), mix(c - a, d - b, smooth_part.x));
+}
+
+fn bump(place: vec2f) -> f32 {
+    let low = floor(place);
+    let part = smoothstep(vec2f(0.0), vec2f(1.0), place - low);
+    return mix(mix(scattered(low), scattered(low + vec2f(1.0, 0.0)), part.x),
+        mix(scattered(low + vec2f(0.0, 1.0)), scattered(low + 1.0), part.x), part.y);
+}
+
+fn scattered(place: vec2f) -> f32 {
+    let wrapped = vec2u(vec2i(place));
+    var mixed = wrapped.x * 1597334677u ^ wrapped.y * 3812015801u;
+    mixed = (mixed ^ (mixed >> 15u)) * 2246822519u;
+    return f32((mixed ^ (mixed >> 13u)) >> 8u) / 16777216.0;
 }
 
 struct Wave {
@@ -76,6 +144,9 @@ fn vs_main(
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
+    if instance >= GRIDS {
+        return moving(vertex, instance - GRIDS);
+    }
     let water = waters[instance];
     let cell = vertex / 6u;
     let corner = array(vec2u(0u, 0u), vec2u(0u, 1u), vec2u(1u, 0u), vec2u(1u, 0u), vec2u(0u, 1u),
@@ -96,7 +167,91 @@ fn vs_main(
     out.position = position;
     out.now = clip.xyw;
     out.before = (frame.previous_view_projection * vec4f(previous, 1.0)).xyw;
+    let up = cross(vec3f(water.model[0].z, water.model[1].z, water.model[2].z),
+        vec3f(water.model[0].x, water.model[1].x, water.model[2].x));
+    out.steep = -up.xz / max(abs(up.y), 1e-6) * sign(up.y);
+    out.deep = vec2f(1000.0, 0.0);
     return out;
+}
+
+// The part of a water that moves.
+fn moving(vertex: u32, instance: u32) -> VertexOutput {
+    let water = waters[instance];
+    let pool = pools[instance];
+    let cell = vertex / 6u;
+    let wide = pool.count.x - 1u;
+    let corner = array(vec2u(0u, 0u), vec2u(0u, 1u), vec2u(1u, 0u), vec2u(1u, 0u), vec2u(0u, 1u),
+        vec2u(1u, 1u))[vertex % 6u];
+    let at = vec2i(vec2u(cell % wide, cell / wide) + corner);
+    let last = vec2i(pool.count) - 1;
+    // Up to the edge of the outermost columns.
+    let inside = (vec2f(at) + select(vec2f(0.0), vec2f(0.5), at == last)
+        - select(vec2f(0.0), vec2f(0.5), at == vec2i(0))) * pool.square;
+    let across = vec2f(-pool.along.y, pool.along.x);
+    let place = pool.corner + pool.along * inside.x + across * inside.y;
+    let first = column(pool, at);
+    let high = thousandths(columns[first]);
+    let deep = thousandths(columns[first + 1u]);
+    let way = thousandths(columns[first + 2u]);
+    let level = pool.level + dot(pool.slope, inside);
+    let strength = wave_strength(water) * calmed(deep.x);
+    let smallest = 2.0 * pool.square;
+    var position = vec3f(place.x, level + high.x, place.y);
+    position.y += waves(place, frame.jitter.z, strength, smallest).z;
+    var previous = vec3f(place.x, level + high.y, place.y);
+    previous.y += waves(place, frame.wind.z, strength, smallest).z;
+    let steep = vec2f(higher(pool, at + vec2i(1, 0)) - higher(pool, at - vec2i(1, 0)),
+        higher(pool, at + vec2i(0, 1)) - higher(pool, at - vec2i(0, 1))) / (2.0 * pool.square) + pool.slope;
+    let clip = frame.view_projection * vec4f(position, 1.0);
+    var out: VertexOutput;
+    out.clip_position = clip;
+    out.water = instance;
+    out.position = position;
+    out.now = clip.xyw;
+    out.before = (frame.previous_view_projection * vec4f(previous, 1.0)).xyw;
+    out.steep = pool.along * steep.x + across * steep.y;
+    out.way = pool.along * way.x + across * way.y;
+    out.deep = deep;
+    return out;
+}
+
+// Whether the grid of a water covers a place, which then isn't drawn twice.
+fn is_moving(pool: Pool, place: vec2f) -> bool {
+    let away = place - pool.corner;
+    let inside = vec2f(dot(away, pool.along), dot(away, vec2f(-pool.along.y, pool.along.x))) / pool.square;
+    return all(inside > vec2f(0.0)) && all(inside < vec2f(pool.count) - 1.0);
+}
+
+struct Stream {
+    steep: vec2f,
+    foam: f32,
+}
+
+// What is small goes with the water. So that it isn't drawn out more and more, it starts again all the time, and
+// another one is seen while it does.
+fn stream(place: vec2f, way: vec2f, foam: f32, pixel: f32) -> Stream {
+    var found: Stream;
+    let fast = length(way);
+    let rough = 0.16 * saturate(fast * 0.5) + 0.1 * foam;
+    if rough < 0.002 && foam < 0.004 {
+        return found;
+    }
+    for (var i = 0u; i < 2u; i++) {
+        let turn = frame.jitter.z / 1.6 + f32(i) * 0.5;
+        let part = fract(turn);
+        let weight = 1.0 - abs(2.0 * part - 1.0);
+        let moved = place - way * (part - 0.5) * 1.6 + vec2f(37.3, 17.1) * f32(i)
+            + vec2f(3.7, 9.2) * (floor(turn) % 64.0);
+        // Longer along the way that it goes.
+        let coarse = saturate(0.4 / pixel - 1.0);
+        let fine = saturate(0.14 / pixel - 1.0);
+        found.steep += weight * rough * (bumps(moved * 2.5) * coarse + bumps(moved * 7.0 + 5.0) * 0.7 * fine);
+        let bubbles = bump(moved * 3.0) * 0.5 + bump(moved * 8.0) * 0.3 + bump(moved * 22.0) * 0.2;
+        found.foam += weight * mix(0.5, bubbles, saturate(0.5 / pixel));
+    }
+    // More foam fills more of the gaps.
+    found.foam = smoothstep(0.0, 0.3, foam * 1.5 - 1.1 + found.foam) * saturate(foam * 5.0);
+    return found;
 }
 
 struct FragmentOutput {
@@ -147,8 +302,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
     let distance = length(from_camera);
     let direction = from_camera / distance;
 
+    if in.deep.x < 0.002 || in.deep.x > 999.0 && pools[in.water].count.x > 0u && is_moving(pools[in.water], in.position.xz) {
+        discard;
+    }
     let pixel = 2.0 * frame.slopes.y * frame.size.w * distance / max(abs(direction.y), 0.03);
-    let steep = waves(in.position.xz, frame.jitter.z, wave_strength(water), pixel);
+    var steep = waves(in.position.xz, frame.jitter.z, wave_strength(water) * calmed(in.deep.x), pixel);
+    let small = stream(in.position.xz, in.way, in.deep.y, pixel);
+    steep += vec4f(in.steep + small.steep, 0.0, 0.0);
     var normal = normalize(vec3f(-steep.x, 1.0, -steep.y));
     // Waves that are seen from behind would mirror what is below.
     let toward = -direction * sign(-direction.y);
@@ -213,6 +373,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         surface.view = -direction;
         surface.roughness = max(roughness, 0.06);
         own += brdf(surface, frame.sun_direction.xyz) * sun;
+        // Foam is white from all sides and hides what is below.
+        own = mix(own, vec3f(0.85) / PI * arrives, small.foam);
+        light *= 1.0 - small.foam;
         // It gets thin at the shore.
         let shore = smoothstep(0.0, 0.04, thick);
         light = mix(textureSampleLevel(below, linear_sampler, uv, 0.0).rgb, light, shore);

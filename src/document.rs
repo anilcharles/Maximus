@@ -345,6 +345,12 @@ pub struct Object {
     /// How deep feet and things are pressed into it, in meters, as into snow, sand or mud. See tracks.rs.
     #[serde(skip_serializing_if = "is_zero")]
     pub soft: f32,
+    /// How fast water flows, in meters per second: downhill, or along its own x axis if it is level. And whether
+    /// things float in it and make waves. See currents.rs.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub current: f32,
+    #[serde(skip_serializing_if = "is_true")]
+    pub floating: bool,
     /// Half the width and depth of a level ellipse that it goes around while the scene plays.
     pub circle: [f32; 2],
     /// How fast it goes around that, in degrees per second, and where on it `position` is.
@@ -433,6 +439,10 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// For files from before there was wind. `Document::parse` puts what is usual in its place.
 fn unknown_sway() -> f32 {
     f32::NAN
@@ -465,6 +475,8 @@ impl Default for Object {
             tumbling: 0.0,
             sway: 0.0,
             soft: 0.0,
+            current: 0.0,
+            floating: true,
             circle: [0.0; 2],
             circling: 0.0,
             circle_start: 0.0,
@@ -705,6 +717,9 @@ impl Object {
         if !CONE_ANGLES.contains(&self.cone_angle) || !(0.0..=1.0).contains(&self.cone_softness) {
             return Err(format!("{:?} has an impossible cone", self.name));
         }
+        if !crate::currents::CURRENT.contains(&self.current) {
+            return Err(format!("{:?} has an impossible current", self.name));
+        }
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
@@ -829,7 +844,7 @@ impl Object {
             cone_softness,
             lamp_visible
         );
-        take!(translucent, subsurface, soft);
+        take!(translucent, subsurface, soft, current, floating);
         if self.shape == Shape::Terrain {
             // It has no motion of its own and never falls.
             return;
@@ -2719,6 +2734,9 @@ impl Library {
                 continue;
             }
             if object.shape == Shape::Water && object.mesh.is_none() {
+                scene
+                    .water_places
+                    .push(if is_own { place } else { usize::MAX });
                 scene.waters.push(crate::scene::Object {
                     mesh: 0,
                     material,

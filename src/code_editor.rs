@@ -496,6 +496,9 @@ impl Editor {
         if let Some(game) = &mut self.game {
             game.see(self.camera);
         }
+        if let Some(physics) = &mut self.physics {
+            physics.see(self.camera.position);
+        }
         physics::advance(&mut self.physics, &mut self.game, self.time);
         let Some(game) = &mut self.game else { return };
         self.changed |= game.take_changed();

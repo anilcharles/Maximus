@@ -1141,6 +1141,18 @@ const OBJECT: &[Field] = &[
         "Which part of that cone gets darker toward the edge. 0 is a sharp edge.",
     ),
     field(
+        "floating",
+        Kind::Flag,
+        "Water only: whether things float in it or sink in the game, by their mass and size, characters swim, and both \
+         make waves. A cubic meter of wood has a mass of about 600, and of stone 2500.",
+    ),
+    field(
+        "current",
+        Kind::Number(0.0, 5.0),
+        "Water only: how fast it flows in the game, in meters per second. Downhill if it is turned, as a river, and along \
+         its own x axis if it is level. Needs floating.",
+    ),
+    field(
         "lamp_visible",
         Kind::Flag,
         "Whether the lamp itself is seen, as a glowing ball or panel. Without it, there is only its light.",
@@ -1354,6 +1366,13 @@ const NOT_FOR_TERRAIN: [&str; 18] = [
 
 /// Refuses what does nothing for a decal, water, particles or a terrain.
 fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
+    if shape != Shape::Water
+        && let Some(name) = ["current", "floating"]
+            .iter()
+            .find(|name| set.contains_key(**name))
+    {
+        return Err(format!("{name} is only for water"));
+    }
     let useless: &[&str] = match shape {
         Shape::Decal => &NOT_FOR_DECALS,
         Shape::Water => &NOT_FOR_WATER,
@@ -4687,6 +4706,8 @@ pub mod tests {
         object["straight"] = json!(false);
         object["panorama"] = json!(false);
         object["soft"] = json!(0.0);
+        object["current"] = json!(0.0);
+        object["floating"] = json!(true);
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
@@ -4755,6 +4776,8 @@ pub mod tests {
             attached: _,
             // For change_sounds.
             sound: _,
+            current: _,
+            floating: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));

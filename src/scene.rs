@@ -551,6 +551,8 @@ pub struct Scene {
     pub decals: Vec<Object>,
     /// Level surfaces of water. `sway` is how high its waves are. They have no mesh either.
     pub waters: Vec<Object>,
+    /// Which objects of the document those are.
+    pub water_places: Vec<usize>,
     pub emitters: Vec<crate::particles::Emitter>,
     pub lights: Vec<Light>,
     /// In order of their priority.
@@ -653,6 +655,7 @@ impl Scene {
             characters: Vec::new(),
             decals: Vec::new(),
             waters: Vec::new(),
+            water_places: Vec::new(),
             emitters: Vec::new(),
             lights: Vec::new(),
             volumes: Vec::new(),

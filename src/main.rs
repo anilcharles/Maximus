@@ -27,6 +27,7 @@ mod cue_graph;
 mod cue_player;
 mod cue_ui;
 mod cues;
+mod currents;
 mod daylight;
 mod decals;
 mod demo_ui;
@@ -538,6 +539,7 @@ impl App {
         target.wait_for_screen(self.editor.vsync);
         self.editor.leave_tracks();
         target.renderer.marks.follow(&self.editor.marks);
+        target.renderer.waters = self.editor.shown_waters();
         self.editor.can_hdr = target.show_brighter(self.editor.hdr, self.editor.hdr_limit);
         let is_measured = self.editor.measured_since.is_some();
         let times = self.editor.show_frame_rate || self.editor.shows_costs() || is_measured;

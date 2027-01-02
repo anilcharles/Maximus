@@ -2184,8 +2184,7 @@ impl Object {
         names.map(String::from).collect()
     }
 
-    /// Makes a shape of its face this strong in `fade` seconds, on top of its animations. 1 is as it was
-    /// modelled.
+    /// Makes a shape of its face this strong in `fade` seconds, on top of its animations.
     pub fn set_face(self, shape: &str, strength: f32, fade: f32) -> bool {
         self.animate(5, shape, fade, strength)
     }
@@ -2301,8 +2300,8 @@ impl Object {
         unsafe { host::particles(self.0, 2, 0.0) };
     }
 
-    /// Remembers something about this object, such as a door that is open. It finds it again after
-    /// `load_game`, or when the player comes back to the scene. What was made while the game runs remembers nothing.
+    /// Remembers something about this object, such as an open door, for `load_game` or when the player comes
+    /// back. Not for what was made while the game runs.
     ///
     /// ```
     /// me.remember("open", true);
@@ -2489,8 +2488,19 @@ pub fn ray(from: Vec3, direction: Vec3, far: f32, without: Option<Object>) -> Op
     })
 }
 
-/// Presses a round hollow or a track into soft ground below, from one place to another, `width` meters wide.
-/// A `depth` of 1 is as deep as its Soft Ground. For craters, `from` is `to`.
+/// How many meters a place is under water, below 0 if it is above it.
+pub fn water(place: Vec3) -> Option<f32> {
+    let deep = unsafe { host::water(place.x, place.y, place.z, f32::NAN) };
+    deep.is_finite().then_some(deep)
+}
+
+/// Makes rings in water, as from so many kilograms that fall in.
+pub fn splash(place: Vec3, strength: f32) {
+    unsafe { host::water(place.x, place.y, place.z, strength) };
+}
+
+/// Presses a track into soft ground below, `width` meters wide. A `depth` of 1 is as deep as its Soft
+/// Ground. For craters, `from` is `to`.
 pub fn press(from: Vec3, to: Vec3, width: f32, depth: f32) {
     unsafe { host::press(from.x, from.y, from.z, to.x, to.y, to.z, width, depth) }
 }
@@ -2968,6 +2978,7 @@ mod host {
             to_y: f32,
             to_z: f32,
         ) -> u32;
+        pub fn water(x: f32, y: f32, z: f32, strength: f32) -> f32;
         pub fn press(
             x: f32,
             y: f32,

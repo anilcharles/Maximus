@@ -94,6 +94,7 @@ parts! {
     "motion" "Motion" turning tumbling circle circling circle_start;
     "sway" "Wind" sway;
     "soft" "Soft Ground" soft;
+    "water" "Water" current floating;
     "body" "Body" body;
     "mass" "Mass" mass;
     "bounce" "Bounce" bounce;
