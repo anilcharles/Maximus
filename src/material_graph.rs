@@ -4707,6 +4707,8 @@ pub mod tests {
 
     #[test]
     fn the_shaders_of_finished_ground_can_be_read() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+
         let mut graphs = crate::materials::Graphs::default();
         let mut still = Graph::default();
         let color = still.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
