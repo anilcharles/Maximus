@@ -7953,6 +7953,42 @@ mod tests {
         }
     }
 
+    /// Fog behind what is drawn gets no light, because nobody sees it.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn fog_behind_things_is_not_missed() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE * 4);
+        for (name, extra) in [
+            ("night", ""),
+            ("outdoor", ""),
+            ("night", "+occlusion+virtualshadows"),
+        ] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE * 4);
+            let settings = format!(
+                "none+sun+sky+lights+clusters+culling+lod+shadows+lampshadows+volumetrics{extra}"
+            );
+            for time in [0.0, 3.0, 7.0] {
+                let frame = Frame {
+                    settings: Settings::parse(&settings).unwrap(),
+                    ..frame(&renderer, time)
+                };
+                let [all, seen] = [true, false].map(|all| {
+                    renderer.draw(&canvas.view, &frame, None);
+                    let air = renderer.targets.air.as_mut().unwrap();
+                    air.lights_all(&gpu.device, all);
+                    renderer.previous = None;
+                    renderer.draw(&canvas.view, &frame, None);
+                    canvas.read(&gpu).unwrap()
+                });
+                let difference = seen.difference(&all);
+                println!("{name}{extra}, {time}: {difference}");
+                assert!(difference < 0.02, "{name}{extra}, {time}: {difference}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn rough_glass_shows_what_is_far_away() {

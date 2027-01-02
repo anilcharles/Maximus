@@ -222,7 +222,10 @@ const PASSES: [(&str, &[&str]); 14] = [
         &["closest depth", "reflections", "keep picture"],
     ),
     ("subsurface", &["subsurface"]),
-    ("volumetrics", &["light fog", "add up fog", "clouds", "fog"]),
+    (
+        "volumetrics",
+        &["find fog", "light fog", "add up fog", "clouds", "fog"],
+    ),
     ("autoexposure", &["brightness", "exposure"]),
     ("film", &["glow"]),
     ("depthoffield", &["focus", "depth of field", "smooth focus"]),

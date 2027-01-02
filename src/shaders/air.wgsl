@@ -17,6 +17,8 @@
 @group(0) @binding(11) var picture: texture_2d<f32>;
 @group(0) @binding(12) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(13) var clouds: texture_2d<f32>;
+@group(0) @binding(14) var farthest_out: texture_storage_2d<r32float, write>;
+@group(0) @binding(15) var farthest: texture_2d<f32>;
 
 // Where the first cells start and the last ones end, in meters from the camera.
 const NEAREST = 0.5;
@@ -100,6 +102,46 @@ fn distance_to(a: vec3f, b: vec3f) -> f32 {
     return length(a - b);
 }
 
+// How far away the last thing is that is drawn in front of each column of cells.
+@compute @workgroup_size(8, 8)
+fn find_farthest(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(farthest_out);
+    if any(id.xy >= size) {
+        return;
+    }
+    let whole = min(vec2u(frame.size.xy), textureDimensions(depth_texture));
+    let first = id.xy * whole / size;
+    let end = min(((id.xy + 1u) * whole + size - 1u) / size, whole);
+    var least = 1.0;
+    for (var y = first.y; y < end.y && least > 0.0; y++) {
+        for (var x = first.x; x < end.x; x++) {
+            least = min(least, textureLoad(depth_texture, vec2u(x, y), 0));
+        }
+    }
+    var distance = 2.0 * FARTHEST;
+    if least > 0.0 {
+        distance = 0.0;
+        for (var i = 0u; i < 4u; i++) {
+            let uv = vec2f(id.xy + vec2u(i & 1u, i >> 1u)) / vec2f(size);
+            let place = world_position(uv, least);
+            distance = max(distance, length(place - frame.camera_position.xyz));
+        }
+    }
+    textureStore(farthest_out, id.xy, vec4f(distance));
+}
+
+// Whether a cell, or one beside it that is mixed with it, is before something that is drawn.
+fn is_seen(id: vec3u) -> bool {
+    let last = vec2i(textureDimensions(farthest)) - 1;
+    var distance = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let column = clamp(vec2i(id.xy) + vec2i(i % 3, i / 3) - 1, vec2i(0), last);
+        distance = max(distance, textureLoad(farthest, column, 0).x);
+    }
+    let slices = f32(textureDimensions(cells_out).z);
+    return cell_distance((f32(id.z) - 1.0) / slices) <= distance;
+}
+
 const SAMPLES = 4u;
 
 @compute @workgroup_size(4, 4, 4)
@@ -118,8 +160,10 @@ fn light_cells(@builtin(global_invocation_id) id: vec3u) {
     }
     // Neighbours look at other distances, which hides the steps between cells.
     let start = fract(52.9829189 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715))) + turn);
+    // Finding the light of the sun and of many lamps takes long.
+    let is_seen = is_seen(id);
     var sun = frame.sun_color.rgb;
-    if uses(USE_SUN) && has_clouds() {
+    if is_seen && uses(USE_SUN) && has_clouds() {
         let far = cell_distance((f32(id.z) + 0.5) / f32(size.z));
         sun *= cloud_shadow(from_camera + ray_direction(middle) * far);
     }
@@ -132,12 +176,13 @@ fn light_cells(@builtin(global_invocation_id) id: vec3u) {
         let position = from_camera + direction * distance;
         let thick = fog_density(position.y);
         var here = sky_light(direction);
-        if uses(USE_SUN) {
+        if is_seen && uses(USE_SUN) {
             here += sun * sun_reaches(position, 0.0)
                 * spread(dot(direction, frame.sun_direction.xyz), 0.6);
         }
-        if uses(USE_LIGHTS) {
-            here += lamps_light(uv, position, direction, distance);
+        // Each lamp takes as long as the sun, so they get half of the samples: two opposite corners.
+        if is_seen && uses(USE_LIGHTS) && (i == 0u || i == 3u) {
+            here += 2.0 * lamps_light(uv, position, direction, distance);
         }
         light += here * thick;
         density += thick;

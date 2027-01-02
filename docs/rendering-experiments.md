@@ -705,6 +705,8 @@ several cores. **The speed on the M1 Max is not measured yet.**
 The usual fog hides distant things in the color of the sky. With `volumetrics`, light shines through it: the air
 around the camera is cut into 160×90×80 cells up to 400 m away, and each collects light from the sun, the sky
 and the lamps, with their shadow maps. So there are beams of light behind trees and glows around lamps.
+Cells hidden behind what is drawn collect no light from the sun and the lamps, because nobody sees them. A lamp is
+looked at from two places in each cell, the sun and the sky from four.
 Fog can also lie low, with `Fog height` in the World tab.
 
 Clouds are drawn at half the width and height of the picture, with 40 steps through a layer 700 m thick. They

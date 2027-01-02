@@ -81,6 +81,7 @@ impl CloudNoise {
 }
 
 pub struct Pipelines {
+    farthest: wgpu::ComputePipeline,
     light: wgpu::ComputePipeline,
     add_up: wgpu::ComputePipeline,
     clouds: wgpu::ComputePipeline,
@@ -92,6 +93,7 @@ impl Pipelines {
         let module = gfx::shader(device, "air", include_str!("shaders/air.wgsl"));
         let pipeline = |name, entry| gfx::compute_pipeline(device, name, &module, entry);
         Self {
+            farthest: pipeline("find fog", "find_farthest"),
             light: pipeline("light fog", "light_cells"),
             add_up: pipeline("add up fog", "add_up"),
             clouds: pipeline("clouds", "draw_clouds"),
@@ -124,6 +126,11 @@ pub struct Air {
     pub lit: TextureView,
     cells: [TextureView; 2],
     clouds: TextureView,
+    /// How far away the last thing is in each column of cells.
+    farthest: TextureView,
+    /// Takes the place of the depth, so that cells behind things are lit too.
+    #[cfg(test)]
+    nothing: Option<TextureView>,
 }
 
 impl Air {
@@ -136,7 +143,24 @@ impl Air {
             lit: gfx::texture(device, "lit", size.into(), HDR_FORMAT, usage),
             cells: cells.map(|label| volume(device, label, CELLS, HDR_FORMAT)),
             clouds: gfx::texture(device, "clouds", half.into(), HDR_FORMAT, usage),
+            farthest: gfx::texture(
+                device,
+                "how far fog is seen",
+                (CELLS[0], CELLS[1]),
+                Format::R32Float,
+                Usage::STORAGE_BINDING,
+            ),
+            #[cfg(test)]
+            nothing: None,
         }
+    }
+
+    /// Whether cells behind things are lit too.
+    #[cfg(test)]
+    pub fn lights_all(&mut self, device: &wgpu::Device, all: bool) {
+        let format = crate::renderer::DEPTH_FORMAT;
+        let depth = || gfx::texture(device, "nothing", (1, 1), format, Usage::RENDER_ATTACHMENT);
+        self.nothing = all.then(depth);
     }
 
     /// The fog between the camera and each place.
@@ -162,6 +186,22 @@ impl Air {
         let bind = |pipeline: &wgpu::ComputePipeline, resources: &[_]| {
             gfx::bind(device, &pipeline.get_bind_group_layout(0), resources)
         };
+        let depth = inputs.depth;
+        #[cfg(test)]
+        let depth = self.nothing.as_ref().unwrap_or(depth);
+        let farthest = bind(
+            &pipelines.farthest,
+            &[frame(), (10, view(depth)), (14, view(&self.farthest))],
+        );
+        let [x, y, z] = CELLS;
+        gfx::compute(
+            encoder,
+            profiler,
+            "find fog",
+            &pipelines.farthest,
+            &farthest,
+            (x, y),
+        );
         let light = bind(
             &pipelines.light,
             &[
@@ -173,13 +213,13 @@ impl Air {
                 (5, inputs.clusters.as_entire_binding()),
                 (6, view(inputs.lamp_shadow_map)),
                 (7, view(&self.cells[0])),
+                (15, view(&self.farthest)),
                 around(),
                 around_sampler(),
                 noise(),
                 noise_sampler(),
             ],
         );
-        let [x, y, z] = CELLS;
         {
             let mut pass = gfx::compute_pass(encoder, profiler, "light fog");
             pass.set_pipeline(&pipelines.light);
