@@ -375,6 +375,13 @@ impl Editor {
             self.reuse_menu(ui, editable);
             menu_line(ui);
             self.movement(ui);
+            menu_line(ui);
+            let name = if self.sculpts() {
+                "Stop Sculpting"
+            } else {
+                "Sculpt Terrain"
+            };
+            self.item(ui, name, "", self.can_sculpt(), Command::Sculpt);
         });
         menu(ui, "Material", |ui| self.material_menu(ui));
         menu(ui, "Mesh", |ui| self.mesh_menu(ui));
@@ -951,7 +958,10 @@ impl Editor {
             self.paint_sun(&ui.painter_at(rect));
             self.paint_sounds(&ui.painter_at(rect));
             self.paint_lamps(&ui.painter_at(rect));
-            self.paint_selection(ui);
+            match self.sculpts() {
+                true => self.paint_brush(ui, &response),
+                false => self.paint_selection(ui),
+            }
             self.paint_measured(ui, &response);
         }
         self.viewport_menu(ui, &response);
@@ -1027,6 +1037,8 @@ impl Editor {
             && self.drag.is_none()
             && self.select_box.is_none()
             && !self.measures()
+            && (!self.sculpts() || ui.input(|input| input.modifiers.alt))
+            && !self.is_sculpting()
             && !self.is_following()
             && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
         {
@@ -1059,6 +1071,9 @@ impl Editor {
     }
 
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
+        if self.sculpt_with_mouse(ui, response) {
+            return self.drop_on_scene(ui, response);
+        }
         if self.model_with_mouse(ui, response) {
             return;
         }

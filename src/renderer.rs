@@ -4384,6 +4384,52 @@ mod tests {
         assert!(edited.edit(other, 0.0).is_err());
     }
 
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_stroke_on_terrain_looks_like_a_new_scene() {
+        use crate::{
+            sculpt::{Stroke, Tool},
+            terrain::{SharedTerrain, Terrain},
+        };
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let library = Library::new();
+        let ground = SharedTerrain::from(Terrain {
+            size: 100.0,
+            height: 15.0,
+            ..Terrain::default()
+        });
+        let with = |ground: &SharedTerrain| {
+            let mut document = Document::default();
+            let mut object = Object::new(Shape::Terrain);
+            object.position.y = -2.0;
+            object.terrain = Some(ground.clone());
+            document.objects.push(object);
+            document
+        };
+        let stroke = Stroke {
+            tool: Tool::Raise,
+            path: vec![Vec3::ZERO],
+            radius: 12.0,
+            softness: 0.8,
+            amount: 3.0,
+            seed: 0,
+        };
+        let (quick, changed) = ground.sculpt(&[stroke], true).unwrap();
+        let first = with(&ground);
+        let mut edited = fresh(&gpu, &library, &first, SIZE);
+        let mut last = draw(&gpu, &mut edited, 0.0);
+        for shaped in [&quick, &quick.finished(changed), &ground] {
+            let document = with(shaped);
+            let edit = edited.edit(library.scene(&document, Moves::Game), 0.0);
+            assert!(edit.is_ok_and(|edit| edit == Edit::ReplacedMeshes));
+            let picture = draw(&gpu, &mut edited, 0.0);
+            let mut new = fresh(&gpu, &library, &document, SIZE);
+            assert!(picture == draw(&gpu, &mut new, 0.0));
+            assert!(picture != last);
+            last = picture;
+        }
+    }
+
     /// Everything in it is warm: wood, plaster and a red rug. Its surfaces were green on a Mac.
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]

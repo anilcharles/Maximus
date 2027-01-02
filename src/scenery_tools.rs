@@ -1,5 +1,6 @@
 //! What AI tools can do with terrain and post process volumes.
 
+use glam::{vec2, vec3};
 use rmcp::model::JsonObject;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 use crate::{
     document::Object,
     editor::Editor,
+    sculpt::{RADIUS, Sculpted, Stroke, Tool},
     sky::LOOKS,
     sound_tools::read_echo,
     tools::{Outcome, find, needs_editing, shown},
@@ -35,13 +37,15 @@ pub struct ChangeTerrain {
     roughness: Option<f32>,
     /// How far its points are from each other, in meters, from 0.25 to 16. A side has at most 1024.
     detail: Option<f32>,
+    /// true takes away everything that was shaped with sculpt_terrain or by hand.
+    clear_sculpting: Option<bool>,
 }
 
 pub fn change_terrain(editor: &mut Editor, given: ChangeTerrain) -> Result<Outcome, String> {
     needs_editing(editor)?;
     let place = find(editor, &given.object)?;
     let mut object = editor.document.objects[place].clone();
-    let known = object.ground().map(|terrain| **terrain);
+    let known = object.ground().map(|terrain| (**terrain).clone());
     let mut terrain = known.ok_or_else(|| format!("{:?} is not a terrain.", given.object))?;
     terrain.seed = given.seed.unwrap_or(terrain.seed);
     for (value, new) in [
@@ -55,11 +59,120 @@ pub fn change_terrain(editor: &mut Editor, given: ChangeTerrain) -> Result<Outco
     ] {
         *value = new.unwrap_or(*value);
     }
+    if given.clear_sculpting == Some(true) {
+        terrain.sculpted = Sculpted::default();
+    }
     object.terrain = Some(terrain.into());
     object.check()?;
     let answer = shown_scenery(&object).unwrap_or_default();
     editor.document.objects[place] = object;
     Ok(Outcome::Done(format!("Changed {}", given.object), answer))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SculptTerrain {
+    /// The name of the terrain.
+    object: String,
+    /// flatten makes a level place such as for a house, ramp goes evenly from the height at the first point to
+    /// that at the last, such as a road, and noise adds bumps. erode lets rain carve gullies.
+    tool: Tool,
+    /// Where the stroke goes, as x and z in the scene, in meters. One point is a single dab.
+    points: Vec<[f32; 2]>,
+    /// How far it reaches to each side, in meters, from 1 to 500. 20 if left out.
+    radius: Option<f32>,
+    /// How much of the radius gets weaker towards the edge, from 0 to 1. 0.8 if left out.
+    softness: Option<f32>,
+    /// For raise, lower and noise how many meters, up to 1000. 5 if left out. For smooth, flatten, ramp and erode
+    /// how much of it is done, from 0 to 1. 1 if left out.
+    amount: Option<f32>,
+    /// Only for flatten: how high the ground gets in the scene, in meters. If left out, as high as it is at
+    /// the first point.
+    height: Option<f32>,
+}
+
+pub fn sculpt_terrain(editor: &mut Editor, given: SculptTerrain) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let index = find(editor, &given.object)?;
+    let seed = editor.sculpting.next_rain();
+    let object = &editor.document.objects[index];
+    let ground = object.ground();
+    let ground = ground.ok_or_else(|| format!("{:?} is not a terrain.", given.object))?;
+    let in_meters = matches!(given.tool, Tool::Raise | Tool::Lower | Tool::Noise);
+    let (usual, most) = if in_meters { (5.0, 1000.0) } else { (1.0, 1.0) };
+    let radius = given.radius.unwrap_or(20.0);
+    let softness = given.softness.unwrap_or(0.8);
+    let amount = given.amount.unwrap_or(usual);
+    for (name, value, [low, high]) in [
+        ("radius", radius, RADIUS),
+        ("softness", softness, [0.0, 1.0]),
+        ("amount", amount, [0.0, most]),
+    ] {
+        if !(low..=high).contains(&value) {
+            return Err(format!("{name} has to be from {low} to {high}."));
+        }
+    }
+    if !(1..=200).contains(&given.points.len()) {
+        return Err("A stroke needs 1 to 200 points.".into());
+    }
+    let is_near = |value: &f32| value.abs() <= 1e5;
+    if !given
+        .points
+        .iter()
+        .flatten()
+        .chain(&given.height)
+        .all(is_near)
+    {
+        return Err("A place has to be at most 100 km away.".into());
+    }
+    if given.height.is_some() && given.tool != Tool::Flatten {
+        return Err("Only flatten takes a height.".into());
+    }
+    let to_scene = editor.shown(object).transform();
+    let back = to_scene.inverse();
+    let [x, y, z] = [0, 1, 2].map(|axis| to_scene.col(axis).truncate().length().max(1e-6));
+    let places = given.points.iter().map(|[x, z]| {
+        let height = given.height.unwrap_or(0.0);
+        back.transform_point3(vec3(*x, height, *z))
+    });
+    let mut path: Vec<_> = places.collect();
+    let flat: Vec<_> = path.iter().map(|place| vec2(place.x, place.z)).collect();
+    if given.height.is_none() {
+        let ends = ground.heights_at(&[flat[0], flat[flat.len() - 1]]);
+        let ways = flat.windows(2).map(|ends| ends[0].distance(ends[1]));
+        let whole = ways.clone().sum::<f32>().max(1e-6);
+        path[0].y = ends[0];
+        let mut far = 0.0;
+        for (place, way) in path[1..].iter_mut().zip(ways) {
+            far += way;
+            let rise = if given.tool == Tool::Ramp {
+                ends[1] - ends[0]
+            } else {
+                0.0
+            };
+            place.y = ends[0] + rise * far / whole;
+        }
+    }
+    let stroke = Stroke {
+        tool: given.tool,
+        path,
+        radius: radius / (x * z).sqrt(),
+        softness,
+        amount: if in_meters { amount / y } else { amount },
+        seed,
+    };
+    let Some((new, _)) = ground.sculpt(&[stroke], false) else {
+        return Err(format!("The stroke is beside {:?}.", given.object));
+    };
+    new.check()?;
+    let heights = new.heights_at(&flat);
+    let heights = flat.iter().zip(heights).map(|(place, height)| {
+        let place = to_scene.transform_point3(vec3(place.x, height, place.y));
+        shown(&place.y)
+    });
+    let answer = json!({ "heights_at_points": heights.collect::<Vec<_>>() });
+    editor.document.objects[index].terrain = Some(new);
+    Ok(Outcome::Done(format!("Shaped {}", given.object), answer))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -133,6 +246,8 @@ pub fn shown_scenery(object: &Object) -> Option<Value> {
     if let Some(terrain) = object.ground() {
         let mut value = shown(terrain);
         value["points_apart"] = shown(&terrain.spacing());
+        // Its heights would fill pages.
+        value["sculpted"] = json!(!terrain.sculpted.is_empty());
         return Some(value);
     }
     let volume = object.volume.as_ref()?;
