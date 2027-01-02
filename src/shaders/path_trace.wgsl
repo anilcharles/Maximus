@@ -3,7 +3,7 @@
 // it is path tracing. Takes no shortcuts, unless `Paths` or the method asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
 // pictures comes from the engine's techniques. Only `volumetrics`, `wind`, `depthoffield`,
-// `motionblur`, decals, water and particles show something else than it does.
+// `motionblur`, decals and water show something else than it does.
 
 // The light of every pixel. If Open Image Denoise wants them, then come the colors of all surfaces,
 // and then their normals, one picture after the other.
@@ -172,8 +172,48 @@ fn went_in(hit: Hit, weight: ptr<function, vec3f>) -> Hit {
     return found;
 }
 
+// How likely `hair_bounce` is to pick a direction: half of them anywhere, and the others where strands mirror
+// light to, which is a band around them.
+fn hair_density(hit: Hit, direction: vec3f) -> f32 {
+    let surface = hit.surface;
+    if hit.only_matte {
+        return 1.0 / (4.0 * PI);
+    }
+    let sum = dot(surface.along, direction) + dot(surface.along, surface.view);
+    let lobes = hair_lobes(surface, 0.0);
+    let bands = hair_spread(sum, lobes[0]) + hair_spread(sum, lobes[1]) + hair_spread(sum, lobes[2]);
+    return 0.5 / (4.0 * PI) + 0.5 * bands / 3.0 / (2.0 * PI);
+}
+
+fn hair_bounce(hit: Hit) -> Bounce {
+    let surface = hit.surface;
+    var out: Bounce;
+    let pick = random();
+    out.glossy = !hit.only_matte && pick < 0.5;
+    var up = 1.0 - 2.0 * random();
+    if out.glossy {
+        let lobe = hair_lobes(surface, 0.0)[min(u32(pick * 6.0), 2u)];
+        // From the normal distribution, after Box and Muller.
+        let u = random2();
+        let away = sqrt(-2.0 * log(1.0 - u.x)) * cos(2.0 * PI * u.y);
+        up = lobe.x + lobe.y * away - dot(surface.along, surface.view);
+        if abs(up) >= 1.0 {
+            return out;
+        }
+    }
+    let angle = random() * 2.0 * PI;
+    let out_by = sqrt(max(1.0 - up * up, 0.0));
+    out.direction = basis(surface.along) * vec3f(out_by * cos(angle), out_by * sin(angle), up);
+    out.density = hair_density(hit, out.direction);
+    out.weight = reflected(hit, out.direction) / out.density;
+    return out;
+}
+
 // How likely `bounce` is to pick a direction.
 fn bounce_density(hit: Hit, direction: vec3f) -> f32 {
+    if HAS_HAIR && hit.surface.hair {
+        return hair_density(hit, direction);
+    }
     if HAS_TRAITS && hit.surface.special {
         return special_density(hit, direction);
     }
@@ -198,6 +238,9 @@ fn plain_density(hit: Hit, direction: vec3f) -> f32 {
 
 // Picks where the light came from, either as if the surface were matte or as if it were glossy.
 fn bounce(hit: Hit) -> Bounce {
+    if HAS_HAIR && hit.surface.hair {
+        return hair_bounce(hit);
+    }
     if HAS_TRAITS && hit.surface.special {
         return special_bounce(hit);
     }
@@ -240,10 +283,23 @@ fn limited(light: vec3f, bounces: u32) -> vec3f {
     return light;
 }
 
+// How much of a way from the camera goes where it faces. All around the camera, all of it.
+fn share_ahead(direction: vec3f) -> f32 {
+    let ahead = -(frame.view * vec4f(direction, 0.0)).z;
+    return max(ahead, frame.previous_jitter.w);
+}
+
 // How far away the see-through surface is that the camera sees first, or 0 if it sees none. For the
 // denoiser it is a mirror that shows all the light of the path, so that the picture behind it, which
 // the denoiser doesn't know, stays as it is.
 var<private> seen_pane: f32 = 0.0;
+// The light of fire and sparks right before the camera, and if a particle is the first thing that it sees. The
+// denoiser doesn't get those: particle_veil.wgsl draws them on what it made.
+var<private> veiled: vec3f = vec3f(0.0);
+var<private> is_veiled: bool = false;
+// The path still shows what the camera sees, straight or in mirrors, so that it finds the light of fire.
+// Anything rougher gets that from the fire's lamp.
+var<private> sees_fire: bool = true;
 
 // What is between a surface and where it is seen from.
 struct Seen {
@@ -261,7 +317,23 @@ fn look(origin: vec3f, direction: ptr<function, vec3f>, mask: u32, no_mirrors: b
     var seen = Seen(false, vec3f(1.0), vec3f(0.0), 0.0);
     var start = origin;
     for (var i = 0u; i < MOST_PANES * 2u; i++) {
-        if !trace(start, *direction, mask, hit) {
+        let is_there = trace(start, *direction, mask, hit);
+        if HAS_PARTICLES {
+            let far = select(1.0e5, (*hit).distance, is_there);
+            let from_camera = i == 0u && mask == EVERYTHING;
+            let met = meet(start, *direction, far, sees_fire, from_camera);
+            seen.added += seen.kept * met.glow;
+            if from_camera {
+                veiled = met.glow;
+                is_veiled = met.found;
+            }
+            if met.found {
+                *hit = particle_hit(met, start, *direction);
+                seen.distance += met.distance;
+                break;
+            }
+        }
+        if !is_there {
             return seen;
         }
         seen.distance += (*hit).distance;
@@ -270,7 +342,7 @@ fn look(origin: vec3f, direction: ptr<function, vec3f>, mask: u32, no_mirrors: b
         }
         let surface = (*hit).surface;
         if i == 0u && mask == EVERYTHING {
-            seen_pane = -(frame.view * vec4f(surface.position, 1.0)).z;
+            seen_pane = seen.distance;
         }
         var mirrors = vec3f(0.0);
         if !(*hit).inside {
@@ -552,13 +624,19 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
                 carried *= weight * factor;
             }
         }
+        if HAS_HAIR && hit.surface.hair {
+            // Paths find the light that shines through several strands by themselves. Without this it would
+            // count twice, and fair hair would send on more light than it gets.
+            let color = hit.surface.color;
+            hit.surface.messy *= 1.0 - 0.75 * hit.surface.backlit * sqrt(saturate(max(color.r, max(color.g, color.b))));
+        }
         // What the material itself says of how much light from all around gets here.
         let open = 1.0 - hit.surface.occluded;
         if i < KEPT {
             steps[i].position = hit.surface.position;
             steps[i].normal = hit.surface.normal;
             steps[i].color = hit.surface.color;
-            steps[i].is_rough = hit.surface.roughness > 0.3 && hit.surface.translucent == 0.0;
+            steps[i].is_rough = hit.surface.roughness > 0.3 && !lets_through(hit.surface);
             steps[i].carried = carried;
             steps[i].light = light;
         }
@@ -576,7 +654,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             if is_dark(found) {
                 continue;
             }
-            found *= glass_between(found_origin, found_way, found_distance);
+            found *= glass_between(found_origin, found_way, found_distance)
+                * particles_between(found_origin, found_way, found_distance);
             found = limited(carried * found, i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
@@ -613,6 +692,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         }
         lowest_density = min(lowest_density, next.density);
         is_last = i >= part.paths.bounces;
+        sees_fire = sees_fire && next.glossy && sharpest_roughness(hit.surface) < 0.2;
         if next.glossy {
             is_last = is_last || glossy >= part.paths.glossy;
             glossy++;
@@ -638,8 +718,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     }
     parts.matte = matte / matte_color(first.surface);
     // Glow has no noise, and may have a sharp pattern, so the denoiser adds it by itself.
-    parts.glossy = max(light - matte - first.glow, vec3f(0.0)) / glossy_color(first.surface);
-    parts.distance = -(frame.view * vec4f(first.surface.position, 1.0)).z;
+    parts.glossy = max(light - matte - first.glow - veiled, vec3f(0.0)) / glossy_color(first.surface);
+    parts.distance = first.distance * share_ahead(start_direction);
     return fog(light, start_direction, first.distance);
 }
 
@@ -681,12 +761,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     grid_place = pixel / part.block;
     var sum = vec4f(follow(frame.camera_position.xyz, direction), 1.0);
     if seen_pane > 0.0 {
+        seen_pane *= share_ahead(direction);
         // The denoiser adds the fog in front of it once more.
         let all = fog(vec3f(1.0), direction, seen_pane);
         let nothing = fog(vec3f(0.0), direction, seen_pane);
         parts.matte = vec3f(0.0);
-        parts.glossy = max(sum.rgb - nothing, vec3f(0.0)) / max(all - nothing, vec3f(1e-3));
+        parts.glossy = max(sum.rgb - veiled - nothing, vec3f(0.0)) / max(all - nothing, vec3f(1e-3));
         parts.distance = seen_pane;
+    }
+    if is_veiled {
+        parts.distance = 0.0;
     }
     // More doesn't fit into 16 bits.
     let place = pixel / part.block;

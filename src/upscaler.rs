@@ -1,8 +1,8 @@
 //! Makes a small picture large, using earlier frames to fill in the details.
 //!
 //! Every frame is drawn a fraction of a pixel to the side of the one before, so together they
-//! show more than one frame could. This uses MetalFX, so for now it only works on macOS. If MetalFX
-//! can't go on, `Own` takes over, which needs nothing but a graphics card.
+//! show more than one frame could. A Mac does this with MetalFX, and dlss.rs with DLSS. Everywhere
+//! else, and where those are missing or can't go on, `Own` does, which needs nothing but a graphics card.
 
 use glam::{UVec2, Vec2, vec2};
 use wgpu::{BufferUsages, TextureView};
@@ -14,8 +14,8 @@ use crate::{
 
 /// What is needed to upscale one frame.
 #[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "only MetalFX reads it")
+    not(any(target_os = "macos", feature = "dlss")),
+    expect(dead_code, reason = "only MetalFX and DLSS read it")
 )]
 pub struct Input<'a> {
     pub color: &'a wgpu::TextureView,
@@ -58,16 +58,21 @@ pub struct Own {
 }
 
 impl Own {
+    /// Takes a while, so it is only made once.
+    pub fn pipeline(device: &wgpu::Device) -> wgpu::ComputePipeline {
+        let module = gfx::shader(device, "upscale", include_str!("shaders/upscale.wgsl"));
+        gfx::compute_pipeline(device, "upscale", &module, "upscale")
+    }
+
     /// `output` has to be readable by shaders, writable by them and copyable.
     pub fn new(
         device: &wgpu::Device,
+        pipeline: &wgpu::ComputePipeline,
         frame_buffer: &wgpu::Buffer,
         sampler: &wgpu::Sampler,
         [color, depth, motion]: [&TextureView; 3],
         output: &TextureView,
     ) -> Self {
-        let module = gfx::shader(device, "upscale", include_str!("shaders/upscale.wgsl"));
-        let pipeline = gfx::compute_pipeline(device, "upscale", &module, "upscale");
         let large = output.texture();
         let size = (large.width(), large.height());
         let usage = wgpu::TextureUsages::COPY_DST;
@@ -89,7 +94,7 @@ impl Own {
             ],
         );
         Self {
-            pipeline,
+            pipeline: pipeline.clone(),
             bindings,
             start,
             history,
@@ -201,16 +206,6 @@ mod metal {
     unsafe impl Send for Upscaler {}
 
     impl Upscaler {
-        pub fn is_possible(device: &wgpu::Device) -> bool {
-            // SAFETY: the raw device is only asked what it can do.
-            unsafe {
-                let device = device.as_hal::<Metal>();
-                device.is_some_and(|device| {
-                    MTLFXTemporalScalerDescriptor::supportsDevice(device.raw_device())
-                })
-            }
-        }
-
         /// `None` if this computer can't do it.
         pub fn new(device: &wgpu::Device, input: UVec2, output: UVec2) -> Option<Self> {
             // SAFETY: the raw device is only used to create the scaler. The formats are those
@@ -294,10 +289,6 @@ pub struct Upscaler(std::convert::Infallible);
 
 #[cfg(not(target_os = "macos"))]
 impl Upscaler {
-    pub fn is_possible(_: &wgpu::Device) -> bool {
-        false
-    }
-
     pub fn new(_: &wgpu::Device, _: UVec2, _: UVec2) -> Option<Self> {
         None
     }

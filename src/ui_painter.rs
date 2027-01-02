@@ -55,8 +55,16 @@ struct Batch {
     indices: std::ops::Range<u32>,
 }
 
+/// Of windows and pictures that can be brighter than the white of a page. They are linear.
+pub const BRIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Draws what egui made. All of a frame is in one buffer for the vertices and one for the indices.
 pub struct UiPainter {
-    pipeline: wgpu::RenderPipeline,
+    /// For a usual window, then for one that gets brighter than the white of a page, and for pictures in
+    /// that which do, too.
+    pipelines: [wgpu::RenderPipeline; 3],
+    layout: wgpu::BindGroupLayout,
+    white: wgpu::Buffer,
     sampler: wgpu::Sampler,
     textures: HashMap<TextureId, (wgpu::Texture, wgpu::BindGroup)>,
     /// What the interface gave, which it does only once.
@@ -73,37 +81,23 @@ pub type Images = HashMap<TextureId, ColorImage>;
 impl UiPainter {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let module = &gfx::shader(device, "interface", include_str!("shaders/ui.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("interface"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4
-                    ],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let kinds = [
+            (
+                1,
+                gfx::texture_kind(wgpu::TextureSampleType::Float { filterable: true }),
+            ),
+            (
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+            (3, gfx::buffer_kind(wgpu::BufferBindingType::Uniform)),
+        ];
+        let layout = gfx::fragment_layout(device, &kinds);
+        let pipelines = [
+            pipeline(device, module, &layout, "fs_main", format),
+            pipeline(device, module, &layout, "fs_main", BRIGHT_FORMAT),
+            pipeline(device, module, &layout, "fs_bright", BRIGHT_FORMAT),
+        ];
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("interface"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -111,7 +105,14 @@ impl UiPainter {
             ..Default::default()
         });
         Self {
-            pipeline,
+            pipelines,
+            layout,
+            white: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("white of the interface"),
+                size: 16,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             sampler,
             textures: HashMap::new(),
             images: Images::new(),
@@ -169,10 +170,11 @@ impl UiPainter {
     fn bind(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
         gfx::bind(
             device,
-            &self.pipeline.get_bind_group_layout(0),
+            &self.layout,
             &[
                 (1, gfx::view(view)),
                 (2, wgpu::BindingResource::Sampler(&self.sampler)),
+                (3, self.white.as_entire_binding()),
             ],
         )
     }
@@ -231,7 +233,8 @@ impl UiPainter {
         );
     }
 
-    /// Draws the interface to `output`, over an empty window.
+    /// Draws the interface to `output`, over an empty window. `white` is what the window calls the white of
+    /// a page.
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -239,10 +242,13 @@ impl UiPainter {
         output: &wgpu::TextureView,
         size: UVec2,
         picture: &Picture,
+        white: f32,
     ) {
         let (vertices, indices, batches) = triangles(picture, size);
         upload(device, queue, &mut self.vertices, &vertices);
         upload(device, queue, &mut self.indices, &indices);
+        queue.write_buffer(&self.white, 0, bytemuck::bytes_of(&[white; 4]));
+        let is_bright = output.texture().format() == BRIGHT_FORMAT;
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("interface"),
@@ -257,13 +263,17 @@ impl UiPainter {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         for batch in batches {
-            let Some((_, bindings)) = self.textures.get(&batch.texture) else {
+            let Some((texture, bindings)) = self.textures.get(&batch.texture) else {
                 continue;
             };
+            pass.set_pipeline(match (is_bright, texture.format() == BRIGHT_FORMAT) {
+                (false, _) => &self.pipelines[0],
+                (true, false) => &self.pipelines[1],
+                (true, true) => &self.pipelines[2],
+            });
             let [x, y, width, height] = batch.clip;
             pass.set_scissor_rect(x, y, width, height);
             pass.set_bind_group(0, bindings, &[]);
@@ -286,6 +296,46 @@ fn put(whole: &mut ColorImage, [x, y]: [usize; 2], part: &ColorImage) {
         whole.pixels_mut()[from..from + width]
             .copy_from_slice(&part.pixels()[row * width..(row + 1) * width]);
     }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::BindGroupLayout,
+    entry: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("interface"),
+        layout: Some(&gfx::pipeline_layout(device, layout)),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4
+                ],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// Puts everything in one list of vertices and one of indices.
@@ -361,6 +411,71 @@ fn upload<T: Pod>(
 mod tests {
     use super::*;
     use egui::Color32;
+    use crate::gpu::Gpu;
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_bright_window_shows_the_interface_as_usual_and_pictures_brighter() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let mut painter = UiPainter::new(device, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
+        let texture = |format| gfx::texture(device, "test", (8, 8), format, usage);
+        let fill = |view: &wgpu::TextureView, value| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: value,
+                            g: value,
+                            b: value,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            queue.submit([encoder.finish()]);
+        };
+        let window = texture(BRIGHT_FORMAT);
+        let mut shown = |format, value, tint| {
+            let source = texture(format);
+            fill(&source, value);
+            let id = TextureId::User(1);
+            painter.show_texture(device, id, &source);
+            let mut mesh = egui::Mesh::with_texture(id);
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8.0, 8.0));
+            let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            mesh.add_rect_with_uv(rect, whole, tint);
+            let picture = Picture {
+                primitives: vec![ClippedPrimitive {
+                    clip_rect: rect,
+                    primitive: Primitive::Mesh(mesh),
+                }],
+                textures: Default::default(),
+                pixels_per_point: 1.0,
+            };
+            painter.draw(device, queue, &window, UVec2::splat(8), &picture, 2.5);
+            let size = UVec2::ONE;
+            let bytes =
+                crate::picture::Picture::read_rows(&gpu, window.texture(), UVec2::splat(4), size);
+            let bytes = bytes.unwrap().1;
+            half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32()
+        };
+        let white = egui::Color32::WHITE;
+        let plain = wgpu::TextureFormat::Rgba8Unorm;
+        // A page is as white as on every other window, and a middle gray as gray.
+        assert!((shown(plain, 1.0, white) - 2.5).abs() < 0.01);
+        assert!((shown(plain, 0.5, white) - 2.5 * 0.214).abs() < 0.01);
+        assert!((shown(BRIGHT_FORMAT, 4.0, white) - 10.0).abs() < 0.02);
+        let gray = egui::Color32::from_gray(128);
+        assert!((shown(BRIGHT_FORMAT, 4.0, gray) - 10.0 * 0.2158).abs() < 0.03);
+    }
 
     #[test]
     fn a_part_of_an_image_changes_only_that_part() {

@@ -4,8 +4,12 @@
 //! effect. The camera path and the scene depend only on the frame number. A frame starts when
 //! the graphics card has finished the one before it, so that their times never overlap. That
 //! also means that a very light scene may run the graphics card below its full clock speed.
+//!
+//! Frames per second are measured apart from that, with the next frame prepared while the graphics
+//! card still draws, as the window does it. Pictures that DLSS makes up count there too.
 
 use std::{
+    collections::VecDeque,
     error::Error,
     fmt::Write,
     fs,
@@ -18,12 +22,14 @@ use glam::{Quat, UVec2, uvec2};
 use crate::{
     animation::Moves,
     camera::Camera,
-    document::{Document, Library},
+    document::{Document, Library, Shape},
     gpu::Gpu,
     picture::{self, Canvas, Picture},
     profiler::{PassTime, Profiler},
+    project_file,
     reference::Reference,
     renderer::{Frame, Renderer},
+    scene_data::Keeping,
     scenes,
     settings::Settings,
     texture_cache::TextureCache,
@@ -49,6 +55,8 @@ const PICTURE_FRAMES: [u32; 3] = [90, 270, 450];
 const LEAD_IN: u32 = 60;
 /// The same without a graphics card, which takes seconds for each.
 const SOFTWARE_LEAD_IN: u32 = 3;
+/// How many frames can be on their way while the frames per second are counted.
+const IN_FLIGHT: usize = 2;
 const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
@@ -123,7 +131,10 @@ pub fn open(
         Some(view) => view.camera(),
         None => (scene.path)(0.0),
     };
-    Ok((Renderer::new(gpu, scene, picture::FORMAT, size), start))
+    let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+    // As in the window.
+    renderer.bends_in_turns = true;
+    Ok((renderer, start))
 }
 
 /// The camera in a saved scene: it starts at `start`, looks around and walks a little.
@@ -140,6 +151,8 @@ struct Run {
     gpu: Option<Stats>,
     /// The average time of each pass. Passes can overlap.
     passes: Vec<(&'static str, f64)>,
+    /// How many frames are drawn in a second, and how many are shown.
+    rates: [f64; 2],
 }
 
 impl Run {
@@ -180,11 +193,48 @@ impl Bench<'_> {
     fn draw(&mut self, frame: &Frame, timed: bool) -> Result<f64, Box<dyn Error>> {
         let start = Instant::now();
         let profiler = self.profiler.as_mut().filter(|_| timed);
-        self.renderer.stream(frame.settings.has("streaming"));
+        self.renderer.keep(Keeping::of(&frame.settings));
         self.renderer.draw(&self.canvas.view, frame, profiler);
         let cpu_time = start.elapsed().as_secs_f64() * 1000.0;
+        self.make_up(frame.settings)?;
         self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(cpu_time)
+    }
+
+    /// Lets DLSS make up the pictures before the one that was drawn last, if it should. Returns how
+    /// many pictures there are now.
+    fn make_up(&mut self, settings: Settings) -> Result<u32, Box<dyn Error>> {
+        let shown = self.renderer.shown_for_each(settings);
+        for index in 1..shown {
+            let made_up = (self.renderer).make_up(&self.canvas.view, index, shown - 1);
+            made_up.ok_or("DLSS could not make up a picture")?;
+        }
+        Ok(shown)
+    }
+
+    /// How many frames are drawn in a second, and how many are shown.
+    fn rates(&mut self, settings: Settings, frames: u32) -> Result<[f64; 2], Box<dyn Error>> {
+        let mut waiting = VecDeque::new();
+        let mut shown = 0;
+        let start = Instant::now();
+        for number in 0..frames {
+            let frame = self.frame(number, settings);
+            self.renderer.keep(Keeping::of(&settings));
+            self.renderer.draw(&self.canvas.view, &frame, None);
+            shown += self.make_up(settings)?;
+            // Only marks how far the graphics card is.
+            let encoder = self.gpu.device.create_command_encoder(&Default::default());
+            waiting.push_back(self.gpu.queue.submit([encoder.finish()]));
+            if waiting.len() > IN_FLIGHT {
+                self.gpu.device.poll(wgpu::PollType::Wait {
+                    submission_index: waiting.pop_front().flatten(),
+                    timeout: None,
+                })?;
+            }
+        }
+        self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let seconds = start.elapsed().as_secs_f64();
+        Ok([frames, shown].map(|count| f64::from(count) / seconds))
     }
 
     fn run(
@@ -198,11 +248,13 @@ impl Bench<'_> {
         let cpu = (0..frames)
             .map(|number| self.draw(&self.frame(number, settings), true))
             .collect::<Result<_, _>>()?;
+        let rates = self.rates(settings, if self.gpu.is_software() { 4 } else { frames })?;
         let frames = match &mut self.profiler {
             Some(profiler) => profiler.read(self.gpu)?,
             None => Vec::new(),
         };
         Ok(Run {
+            rates,
             cpu: Stats::new(cpu).ok_or("no frames were measured")?,
             gpu: Stats::new(frames.iter().map(|passes| frame_time(passes)).collect()),
             passes: average_passes(&frames),
@@ -222,6 +274,8 @@ impl Bench<'_> {
             false => LEAD_IN,
         };
         let mut scores = Vec::new();
+        // They should be as right as the techniques allow.
+        let turns = std::mem::replace(&mut self.renderer.bends_in_turns, false);
         for &number in frames {
             for number in number - lead_in..=number {
                 self.draw(&self.frame(number, settings), false)?;
@@ -229,12 +283,20 @@ impl Bench<'_> {
             let picture = self.canvas.read(self.gpu)?;
             let scene = &self.name;
             picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
+            let size = self.renderer.output_size();
+            if self.renderer.shown_for_each(settings) > 1
+                && let Some(made_up) = self.renderer.made_up()
+            {
+                let made_up = Picture::read(self.gpu, made_up.texture(), UVec2::ZERO, size)?;
+                made_up.save(&dir.join(format!("{scene}-{number}-{name}-made-up.png")))?;
+            }
             let reference = reference_path(scene, number);
             if let Some((score, map)) = compare(&picture, &reference)? {
                 map.save(&dir.join(format!("{scene}-{number}-{name}-difference.png")))?;
                 scores.push(score);
             }
         }
+        self.renderer.bends_in_turns = turns;
         Ok(scores)
     }
 }
@@ -320,9 +382,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         .collect::<Result<Vec<_>, String>>()?;
     fs::create_dir_all(&options.dir)?;
     // wgpu calls ray queries experimental, so what doesn't need them is measured without.
-    let trace_rays = configurations
-        .iter()
-        .any(|(_, settings)| settings.has("gi") || settings.has("manylights"));
+    let trace_rays = configurations.iter().any(|(_, settings)| {
+        ["gi", "manylights", "rayreflections"]
+            .iter()
+            .any(|name| settings.has(name))
+    });
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, trace_rays));
     let length = if gpu.is_software() {
         SOFTWARE_LENGTH
@@ -351,12 +415,13 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         "{}x{}. Runs of {} frames after {} warm-up frames, repeated until {RUNS} agree. Results\n\
          marked as unsteady never did. Times are in milliseconds: the middle run, with the\n\
          lowest and highest average in brackets. FLIP is the difference from the path-traced\n\
-         reference, where 0 is the same.\n",
+         reference, where 0 is the same. Frames a second are counted with the next frame prepared\n\
+         while the last is drawn, without a screen. Those shown include made-up ones.\n",
         options.size.x, options.size.y, length.1, length.0
     )?;
     for name in &options.scenes {
         // One that comes with the engine, or a file.
-        let (renderer, start, name) = if name.ends_with(".json") {
+        let (renderer, start, name) = if project_file::is_project(name.as_ref()) {
             let file = Path::new(name);
             let (renderer, start) = open(&gpu, file, Moves::Game, options.size)?;
             // Never the name of an example, whose reference it would be compared with.
@@ -378,8 +443,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         write!(
             report,
             "\n## {name}\n\n{} objects, {:.1} million triangles, {} lamps\n\n\
-             | Techniques | FLIP | GPU average | GPU 99% | CPU average | CPU 99% |\n\
-             |---|---|---|---|---|---|\n",
+             | Techniques | FLIP | GPU average | GPU 99% | CPU average | CPU 99% | Drawn a second | Shown a second |\n\
+             |---|---|---|---|---|---|---|---|\n",
             scene.objects.len(),
             scene.triangles() as f64 / 1.0e6,
             scene.lights.len(),
@@ -405,7 +470,14 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             } else {
                 " **unsteady**"
             };
-            writeln!(report, "| `{text}`{note} | {score} | {gpu} | {cpu} |")?;
+            let rates = match runs.get(runs.len() / 2) {
+                Some(run) => format!("{:.0} | {:.0}", run.rates[0], run.rates[1]),
+                None => "not measured | not measured".into(),
+            };
+            writeln!(
+                report,
+                "| `{text}`{note} | {score} | {gpu} | {cpu} | {rates} |"
+            )?;
             if let Some(run) = runs.first().filter(|run| !run.passes.is_empty()) {
                 let list: Vec<_> = run
                     .passes
@@ -429,24 +501,49 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Draws a path-traced picture of a saved scene, as it looks when the editor opens it.
+/// Draws a path-traced picture of a saved scene: what one of its cameras sees, or what the editor shows
+/// when it opens it.
 pub fn picture_of(
     gpu: &Gpu,
     file: &Path,
+    camera: Option<&str>,
     settings: Settings,
     samples: u32,
-    size: UVec2,
+    mut size: UVec2,
 ) -> Result<(), Box<dyn Error>> {
-    let (mut renderer, camera) = open(gpu, file, Moves::Nothing, size)?;
+    let taker = camera.map(|name| {
+        let mut objects = Document::open(file)?.objects.into_iter();
+        let found = objects.find(|object| object.shape == Shape::Camera && object.name == name);
+        found.ok_or(format!("The scene has no camera named {name:?}"))
+    });
+    let taker = taker.transpose()?;
+    if let Some(taker) = &taker {
+        // As in the Render Queue.
+        size.y = taker.picture_height(size.x);
+    }
+    let (mut renderer, view) = open(gpu, file, Moves::Nothing, size)?;
+    let view = taker.map_or(view, |taker| taker.as_picture());
     let mut reference = Reference::new(gpu, &renderer)?;
     let canvas = Canvas::new(gpu, size);
     let start = Instant::now();
     let frame = Frame {
-        camera,
+        camera: view,
         ..frame(&renderer, 0, settings)
     };
     reference.draw(gpu, &mut renderer, &canvas.view, &frame, samples)?;
-    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let mut name = file
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    if let Some(camera) = camera {
+        name += "_";
+        name.extend(
+            camera
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '-' }),
+        );
+    }
     let path = Path::new(REFERENCE_DIR).join(format!("{name}.png"));
     canvas.read(gpu)?.save(&path)?;
     println!("{} ({:.0?})", path.display(), start.elapsed());
@@ -459,11 +556,12 @@ pub fn make_references(
     scenes: &[String],
     settings: Settings,
     samples: u32,
+    size: UVec2,
 ) -> Result<(), Box<dyn Error>> {
     for name in scenes {
-        let mut renderer = renderer(gpu, name, SIZE)?;
+        let mut renderer = renderer(gpu, name, size)?;
         let mut reference = Reference::new(gpu, &renderer)?;
-        let canvas = Canvas::new(gpu, SIZE);
+        let canvas = Canvas::new(gpu, size);
         for number in PICTURE_FRAMES {
             let start = Instant::now();
             let frame = frame(&renderer, number, settings);

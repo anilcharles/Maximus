@@ -1,0 +1,8 @@
+# Otherwise the program only starts on computers that have Microsoft's Visual C++ runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Where ./get-dlss.sh puts what `--features dlss` needs. Nothing else reads these.
+[env]
+DLSS_SDK = { value = "target/dlss", relative = true }
+VULKAN_SDK = { value = "target/dlss/vulkan", relative = true }

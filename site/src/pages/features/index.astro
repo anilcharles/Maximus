@@ -1,0 +1,11 @@
+---
+import Site from '../../layouts/Site.astro';
+import Cards from '../../components/Cards.astro';
+import { FEATURES, GROUPS } from '../../features';
+---
+<Site title="Features: Maximus" description="What the Maximus game engine can do: the editor, models, landscapes, light, materials, effects, game code, physics, animation, sound and more.">
+  <header class="wrap feature-head"><h1>Features</h1><p>What Maximus can do, one page for each.</p></header>
+  {GROUPS.map((group, at) => (
+    <section class="wrap group"><h2>{group}</h2><Cards first={at === 0} features={FEATURES.filter((feature) => feature.group === group)} /></section>
+  ))}
+</Site>

@@ -1,23 +1,4 @@
-// The corners of clusters, for the G-buffer. Comes after gbuffer.wgsl and shared.wgsl.
-
-// Must match `ClusterVertex` in virtualized_geometry.rs.
-struct ClusterVertex {
-    x: f32,
-    y: f32,
-    z: f32,
-    // Three numbers from -1 to 1 in 10 bits each.
-    normal: u32,
-    u: f32,
-    v: f32,
-}
-
-fn unpack_direction(packed: u32) -> vec3f {
-    let signed = vec3i(
-        extractBits(bitcast<i32>(packed), 0u, 10u),
-        extractBits(bitcast<i32>(packed), 10u, 10u),
-        extractBits(bitcast<i32>(packed), 20u, 10u));
-    return vec3f(signed) / 511.0;
-}
+// The corners of clusters, for the G-buffer. Comes after gbuffer.wgsl, shared.wgsl and corners.wgsl.
 
 @group(0) @binding(9) var<storage, read> clusters: array<Cluster>;
 @group(0) @binding(10) var<storage, read> visible_clusters: array<VisibleCluster>;
@@ -28,9 +9,12 @@ fn unpack_direction(packed: u32) -> vec3f {
 @vertex
 fn vs_cluster(@builtin(vertex_index) index: u32) -> VertexOutput {
     // See `indices` in cull.wgsl.
-    let item = visible_clusters[index >> 8u];
+    return corner_of(visible_clusters[index >> 8u], index & 0xffu);
+}
+
+fn corner_of(item: VisibleCluster, number: u32) -> VertexOutput {
     let cluster = clusters[item.cluster];
-    let vertex = cluster_vertices[cluster_data[cluster.first + (index & 0xffu)]];
+    let vertex = cluster_vertices[cluster_data[cluster.first + number]];
     var out: VertexOutput;
     let object = &objects[item.object];
     let position = vec3f(vertex.x, vertex.y, vertex.z);

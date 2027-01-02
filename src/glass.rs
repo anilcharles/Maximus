@@ -1,17 +1,17 @@
 //! See-through objects, drawn on the lit picture one after another. See glass.wgsl.
 
 use glam::{Mat4, Vec3, Vec4};
-use wgpu::{TextureFormat as Format, TextureUsages as Usage, TextureView};
+use wgpu::{TextureFormat as Format, TextureView};
 
 use crate::{
     gfx::{self, view},
     materials::Graphs,
-    mesh::Vertex,
     probes,
     profiler::Profiler,
     renderer::{DEPTH_FORMAT, HDR_FORMAT, MOTION_FORMAT, with_extra},
     scene::Scene,
     scene_data::SceneData,
+    shadows,
     virtual_textures::WANTED_FORMAT,
 };
 
@@ -90,23 +90,13 @@ pub fn create_pipelines(device: &wgpu::Device, graphs: &Graphs, formats: &[Forma
                 module: &module,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                })],
+                buffers: &[Some(shadows::vertices())],
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode,
                 ..Default::default()
             },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
+            depth_stencil: Some(gfx::closest_wins(DEPTH_FORMAT)),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
@@ -157,9 +147,7 @@ fn boxes(scene: &Scene) -> Vec<MeshBox> {
         if last.replace(index) == Some(index) || mesh.two_sided {
             continue;
         }
-        let points = || mesh.vertices.iter().map(|v| Vec3::from(v.position));
-        let low = points().fold(Vec3::INFINITY, Vec3::min);
-        let high = points().fold(Vec3::NEG_INFINITY, Vec3::max);
+        let [low, high] = mesh.corners();
         if low.is_finite() && high.is_finite() {
             boxes[index] = MeshBox {
                 center: ((low + high) / 2.0).extend(0.0),
@@ -175,7 +163,7 @@ pub struct View {
     pub position: Vec3,
     /// From the world to the camera.
     pub view: Mat4,
-    /// How far the edges of the picture are from its center at a distance of 1.
+    /// How far the edges of the picture are at most from where the film faces, at a distance of 1.
     pub slopes: [f32; 2],
     pub time: f32,
 }
@@ -252,12 +240,6 @@ fn groups(count: usize) -> Vec<std::ops::Range<usize>> {
     groups
 }
 
-fn copy_of(device: &wgpu::Device, label: &str, texture: &TextureView) -> TextureView {
-    let texture = texture.texture();
-    let size = (texture.width(), texture.height());
-    gfx::texture(device, label, size, texture.format(), Usage::COPY_DST)
-}
-
 fn set_buffers(pass: &mut wgpu::RenderPass, data: &SceneData) {
     pass.set_vertex_buffer(0, data.vertices.slice(..));
     pass.set_index_buffer(data.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -282,8 +264,8 @@ impl Glass {
     }
 
     pub fn new(device: &wgpu::Device, pipelines: Pipelines, inputs: &Inputs) -> Self {
-        let below = copy_of(device, "below glass", inputs.lit);
-        let depth_below = copy_of(device, "depth below glass", inputs.depth);
+        let below = gfx::copy_of(device, "below glass", inputs.lit);
+        let depth_below = gfx::copy_of(device, "depth below glass", inputs.depth);
         let boxes = boxes(inputs.scene);
         let boxes = gfx::buffer(
             device,
@@ -377,36 +359,14 @@ impl Glass {
             Place::BeforeWater => "glass",
         };
         for (number, group) in groups.into_iter().enumerate() {
-            for (from, to) in [(inputs.lit, &self.below), (inputs.depth, &self.depth_below)] {
-                let (from, to) = (from.texture(), to.texture());
-                let (source, target) = (from.as_image_copy(), to.as_image_copy());
-                encoder.copy_texture_to_texture(source, target, from.size());
-            }
-            let ops = wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            };
-            let attachments = [inputs.lit, inputs.motion].map(|view| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops,
-                })
-            });
+            gfx::copy(encoder, inputs.lit, &self.below);
+            gfx::copy(encoder, inputs.depth, &self.depth_below);
             let (is_first, is_last) = (number == 0, number + 1 == count);
             let timed = profiler.as_mut();
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("glass"),
-                color_attachments: &attachments,
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: inputs.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
+                color_attachments: &[inputs.lit, inputs.motion].map(gfx::draw_on),
+                depth_stencil_attachment: gfx::draw_on_depth(inputs.depth),
                 timestamp_writes: timed
                     .and_then(|profiler| profiler.render_part(name, is_first, is_last)),
                 ..Default::default()

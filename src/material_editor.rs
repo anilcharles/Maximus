@@ -4,6 +4,7 @@
 //! graph_ui.rs draws the nodes, and material_ui.rs everything around them.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf, absolute},
     sync::Arc,
@@ -14,13 +15,19 @@ use egui::{Pos2, TextureHandle};
 use crate::{
     document::{Document, Shape},
     editor::{Below, Command, Editor, Level, Play},
-    editor_ui::CODE_FOLDER,
+    editor_ui::{
+        CODE_FOLDER, IMAGE_FOLDER, MATERIAL_FOLDER, MODEL_FOLDER, REUSABLE_FOLDER, SCREEN_FOLDER,
+        SKY_FOLDER, SOUND_FOLDER,
+    },
+    file_assets::FileKind,
     file_window::Purpose,
-    graph_ui::{Held, Menu, View},
-    material_graph::{Blend, Displacement, Graph, Kind, Pin, Shading, Value},
+    graph_canvas::View,
+    graph_ui::{Held, Menu},
+    material_graph::{Blend, Checked, Compiled, Displacement, Graph, Kind, Pin, Shading, Value},
     material_preview::Shown,
     materials::{ImageAsset, MaterialAsset, Source, by_id},
     model::Image,
+    read_files::ReadModel,
 };
 
 /// Everything that can be done with materials. Materials, images, nodes, inputs and outputs are
@@ -40,6 +47,8 @@ pub enum Act {
     Rename(u32, String),
     Duplicate(u32),
     Delete(u32),
+    /// Lets every scene of the project use it, or only this one.
+    Share(u32, bool),
     /// Gives objects a material, or their own simple color. Shapes without a material,
     /// such as lamps, stay as they are.
     Assign(Vec<usize>, Option<u32>),
@@ -124,14 +133,56 @@ pub enum Asset {
     Image(u32),
     /// A file with code.
     Code(u32),
-    /// The HDRI of the sky.
-    Hdri,
+    Sound(u32),
+    /// How sounds get quieter with the distance.
+    Attenuation(u32),
+    /// What players see over the game.
+    Screen(u32),
+    /// An object for all scenes.
+    Reusable(u32),
+    /// A group of the Mixer, which isn't in a folder.
+    Group(u32),
+    /// A 3D model or an HDRI.
+    File(u32),
 }
 
 /// A short message below the nodes.
 pub struct Note {
     pub text: String,
     pub is_error: bool,
+}
+
+/// What has to be worked out from the nodes of a graph to draw them and what is around them.
+pub struct Facts {
+    pub checked: Checked,
+    pub compiled: Compiled,
+    /// The ids of the images that it reads, each once.
+    pub images: Vec<u32>,
+    /// Some nodes change nothing.
+    pub has_unused: bool,
+    /// The names of the parameters, each with the node to go to for it: one in a function leads to the
+    /// node that uses that.
+    pub parameters: Vec<(u32, String)>,
+}
+
+impl Facts {
+    fn of(graph: &Graph) -> Self {
+        let mut images: Vec<_> = graph.images().collect();
+        images.sort_unstable();
+        images.dedup();
+        let owners = graph.flat().owners;
+        let parameters = graph.parameters().into_iter().map(|node| {
+            let shown = owners.get(&node.id).copied();
+            (shown.unwrap_or(node.id), node.title())
+        });
+        Self {
+            checked: graph.check(),
+            compiled: graph.compile(None),
+            images,
+            has_unused: !graph.unused().is_empty(),
+            parameters: parameters.collect(),
+        }
+    }
 }
 
 /// The open materials, and how they are looked at. What they are is in the document.
@@ -141,7 +192,7 @@ pub struct MaterialTabs {
     pub open: Vec<u32>,
     /// The one that is seen instead of the scene.
     pub shown: Option<u32>,
-    /// The material or image that was chosen in the assets.
+    /// What was chosen in the assets.
     pub asset: Option<Asset>,
     /// To be scrolled to when it is next drawn.
     pub reveal: Option<Asset>,
@@ -171,9 +222,15 @@ pub struct MaterialTabs {
     /// How far it was turned, in radians.
     pub turned: [f32; 2],
     pub pictures: HashMap<u32, (Arc<Image>, TextureHandle)>,
+    /// Each with what it was drawn of, by the file. None if there is nothing to see.
+    pub model_pictures: HashMap<PathBuf, (Arc<ReadModel>, Option<TextureHandle>)>,
+    /// The frame in which the last one was drawn.
+    pub drew_model: Option<u64>,
     pub previews: Shown,
+    /// See `Editor::shown_facts`. The material is what they were found out from.
+    facts: RefCell<Option<(Arc<MaterialAsset>, Arc<Facts>)>>,
     /// The person goes on with something else, so nothing opens and nothing is chosen.
-    quiet: bool,
+    pub quiet: bool,
 }
 
 impl MaterialTabs {
@@ -187,12 +244,22 @@ impl MaterialTabs {
             Asset::Material(id) => has(id),
             Asset::Image(id) => document.image(*id).is_some(),
             Asset::Code(id) => document.script(*id).is_some(),
-            Asset::Shape(_) | Asset::Hdri => true,
+            Asset::Sound(id) => document.sound(*id).is_some(),
+            Asset::Attenuation(id) => document.attenuation(*id).is_some(),
+            Asset::Screen(id) => document.screen(*id).is_some(),
+            Asset::Reusable(id) => document.reusable(*id).is_some(),
+            Asset::Group(id) => document.mixer.group(*id).is_some(),
+            Asset::File(id) => document.file(*id).is_some(),
+            Asset::Shape(_) => true,
         });
         let shown = self.shown.and_then(|id| document.material(id)?.draft());
         let has_node = |id: &u32| shown.is_some_and(|graph| graph.node(*id).is_some());
         self.nodes.retain(has_node);
         self.previewed = self.previewed.filter(has_node);
+        // Each picture of a model keeps the whole model in memory.
+        let has_file = |file: &PathBuf| document.files.iter().any(|known| known.file == *file);
+        self.model_pictures.retain(|file, _| has_file(file));
+        self.pictures.retain(|id, _| document.image(*id).is_some());
     }
 
     pub fn say(&mut self, text: impl Into<String>, is_error: bool) {
@@ -216,9 +283,9 @@ impl Document {
         self.images.iter().find(|image| image.id == id)
     }
 
-    /// How many objects have a material.
+    /// How many objects have a material. Reusable ones count too.
     pub fn users(&self, id: u32) -> usize {
-        let objects = self.objects.iter();
+        let objects = self.all_objects();
         objects.filter(|object| object.uses(id)).count()
     }
 
@@ -251,10 +318,14 @@ impl Document {
         nodes.filter_map(move |node| Some(values?.get(&node.title())?.number() as u32))
     }
 
+    fn free_material_id(&self) -> u32 {
+        let highest = self.materials.iter().map(|known| known.id).max();
+        highest.unwrap_or(0) + 1
+    }
+
     /// Adds a material under a name that no other has, and returns its id.
     pub fn add_material(&mut self, name: &str, source: Source) -> u32 {
-        let id = self.materials.iter().map(|known| known.id).max();
-        let id = id.unwrap_or(0) + 1;
+        let id = self.free_material_id();
         let taken = self.materials.iter().map(|known| known.name.as_str());
         let name = free_name(name, &taken.collect::<Vec<_>>());
         let material = MaterialAsset {
@@ -262,6 +333,7 @@ impl Document {
             name,
             source,
             folder: None,
+            shared: false,
         };
         self.materials.push(Arc::new(material));
         id
@@ -278,7 +350,7 @@ impl Document {
         let shapes = shapes.by_ref().collect::<Result<Vec<_>, String>>()?;
         if !objects.is_empty() && !shapes.iter().any(|shape| shape.has_material()) {
             return Err(
-                "Lamps, water, particles, cameras, generators and volumes have no material.".into(),
+                "Lamps, water, particles, cameras, generators, volumes and sounds have no material.".into(),
             );
         }
         for &index in objects {
@@ -346,9 +418,9 @@ fn known_folder(document: &Document, material: u32) -> Option<String> {
 }
 
 /// A name that is not taken yet, such as `Brick 2`.
-fn free_name(name: &str, taken: &[&str]) -> String {
+pub fn free_name(name: &str, taken: &[&str]) -> String {
     let name = name.trim();
-    let name = if name.is_empty() { "Material" } else { name };
+    let name = if name.is_empty() { "Unnamed" } else { name };
     if !taken.contains(&name) {
         return name.into();
     }
@@ -363,7 +435,7 @@ fn free_name(name: &str, taken: &[&str]) -> String {
 }
 
 /// What an image is called, going by its file: `brick_wall_diff_1k.jpg` becomes `Brick Wall Diff 1k`.
-fn image_name(file: &Path) -> String {
+pub fn image_name(file: &Path) -> String {
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let words = name.split(['_', '-', ' ', '.']);
     let words = words.filter(|word| !word.is_empty());
@@ -421,6 +493,23 @@ impl Editor {
         Some((id, self.document.material(id)?.draft()?))
     }
 
+    /// What is known about that graph. It is asked for several times in every frame, and only found out
+    /// again after a change.
+    pub fn shown_facts(&self) -> Option<Arc<Facts>> {
+        let material = self.document.material(self.materials.shown?)?;
+        let graph = material.draft()?;
+        let mut known = self.materials.facts.borrow_mut();
+        // As long as the material is kept here, every change makes another one.
+        if let Some((known, facts)) = &*known
+            && Arc::ptr_eq(known, material)
+        {
+            return Some(facts.clone());
+        }
+        let facts = Arc::new(Facts::of(graph));
+        *known = Some((material.clone(), facts.clone()));
+        Some(facts)
+    }
+
     pub fn act(&mut self, act: Act) {
         self.commands.push(Command::Material(act));
     }
@@ -438,8 +527,10 @@ impl Editor {
         if is_in_graph {
             self.materials.note = None;
         }
+        // Several files can go wrong at once, and there is only one note beside the nodes.
+        let imports = matches!(act, Act::ImportFile(_) | Act::ImportChosen(..));
         if let Err(error) = self.act_now(act) {
-            if self.materials.shown.is_some() {
+            if self.materials.shown.is_some() && !imports {
                 self.materials.say(error, true);
             } else {
                 self.fail(error);
@@ -476,11 +567,8 @@ impl Editor {
                 self.document.material_mut(id)?.folder = folder.clone();
                 self.give(&objects, id)?;
                 // Its tab opens when it is double clicked, as with any file.
-                if objects.is_empty() && !self.materials.quiet {
-                    self.choose(Asset::Material(id));
-                    // Nothing else says that it was made.
-                    self.open_below(Below::Assets);
-                    self.searches[1].clear();
+                if objects.is_empty() {
+                    self.reveal_new(id);
                 }
                 return Ok(Some(id));
             }
@@ -492,19 +580,14 @@ impl Editor {
                 let folder = self.seen_asset_folder().filter(|_| !self.materials.quiet);
                 let id = self.document.add_material("Function", source);
                 self.document.material_mut(id)?.folder = folder;
-                if !self.materials.quiet {
-                    self.choose(Asset::Material(id));
-                    self.open_below(Below::Assets);
-                    self.searches[1].clear();
-                }
+                self.reveal_new(id);
                 return Ok(Some(id));
             }
             Act::Collapse(id, nodes) => {
                 let known = self.document.material(id).ok_or_else(|| unknown(id))?;
                 let mut next = known.draft().ok_or("An instance has no nodes.")?.clone();
                 let folder = known.folder.clone();
-                let highest = self.document.materials.iter().map(|known| known.id).max();
-                let new = highest.unwrap_or(0) + 1;
+                let new = self.document.free_material_id();
                 if let Source::Nodes { graph, .. } = &known.source {
                     next.reserved = graph.highest_id();
                 }
@@ -612,6 +695,7 @@ impl Editor {
                 self.document.materials.retain(|known| known.id != id);
                 self.materials.check(&self.document);
             }
+            Act::Share(id, shared) => self.document.material_mut(id)?.shared = shared,
             Act::Assign(objects, material) => self.document.assign(&objects, material)?,
             Act::SetParent(id, parent) => {
                 let mut next = self.document.clone();
@@ -692,9 +776,10 @@ impl Editor {
             }
             Act::DeleteImage(id) => {
                 let known = self.document.image(id).ok_or("There is no such image.")?;
-                if let Some(material) = self.document.readers(id).first() {
+                let screen = self.document.screens_with_image(id).next();
+                if let Some(user) = self.document.readers(id).first().copied().or(screen) {
                     let name = &known.name;
-                    return Err(format!("{name} can't be deleted: {material} uses it."));
+                    return Err(format!("{name} can't be deleted: {user} uses it."));
                 }
                 self.document.images.retain(|image| image.id != id);
                 self.materials.check(&self.document);
@@ -729,13 +814,22 @@ impl Editor {
         Ok(None)
     }
 
+    /// Shows the person a material that was just made in the assets, because nothing else says so.
+    fn reveal_new(&mut self, id: u32) {
+        if !self.materials.quiet {
+            self.choose(Asset::Material(id));
+            self.open_below(Below::Assets);
+            self.searches[1].clear();
+        }
+    }
+
     /// Gives objects a material that was just made. It is gone again if they can't have one.
     fn give(&mut self, objects: &[usize], id: u32) -> Result<(), String> {
         let in_it = self.seen_asset_folder().is_some()
             && self.document.asset_folder(Asset::Material(id))
                 == self.seen_asset_folder().as_deref();
         if !self.materials.quiet && !in_it {
-            self.folder = 2;
+            self.folder = MATERIAL_FOLDER;
         }
         let given = self.document.assign(objects, Some(id));
         if given.is_err() {
@@ -888,7 +982,12 @@ impl Editor {
         // Nothing has to be applied if the scene looks the same. What the results of a function are
         // can't be seen in it.
         let is_function = graph.is_function() || next.is_function();
-        if graph.differs_only_in_layout(&next) || !is_function && graph.looks_like(&next) {
+        // While nodes are dragged, this is much quicker than to compare how both look in every frame.
+        if let Some(known) = draft
+            && known.differs_only_in_layout(&next)
+        {
+            *known = next;
+        } else if graph.differs_only_in_layout(&next) || !is_function && graph.looks_like(&next) {
             let renamed = next.renamed(graph);
             *graph = next;
             *draft = None;
@@ -991,6 +1090,8 @@ impl Editor {
         // From now on, the keys are for the nodes.
         self.editing = None;
         self.codes.shown = None;
+        self.cues.shown = None;
+        self.screens.shown = None;
         let tabs = &mut self.materials;
         if !tabs.open.contains(&id) {
             tabs.open.push(id);
@@ -1037,9 +1138,21 @@ impl Editor {
             // Its own folder shows it.
             _ if self.seen_asset_folder().as_deref() == self.document.asset_folder(asset)
                 && self.seen_asset_folder().is_some() => {}
-            Asset::Material(_) if self.folder != 0 => self.folder = 2,
-            Asset::Image(_) if self.folder != 0 => self.folder = 3,
+            Asset::Material(_) if self.folder != 0 => self.folder = MATERIAL_FOLDER,
+            Asset::Image(_) if self.folder != 0 => self.folder = IMAGE_FOLDER,
             Asset::Code(_) if self.folder != 0 => self.folder = CODE_FOLDER,
+            Asset::Sound(_) | Asset::Attenuation(_) if self.folder != 0 => {
+                self.folder = SOUND_FOLDER;
+            }
+            Asset::Screen(_) if self.folder != 0 => self.folder = SCREEN_FOLDER,
+            Asset::Reusable(_) if self.folder != 0 => self.folder = REUSABLE_FOLDER,
+            Asset::File(id) if self.folder != 0 => {
+                let kind = self.document.file(id).map(|file| file.kind);
+                self.folder = match kind {
+                    Some(FileKind::Hdri) => SKY_FOLDER,
+                    _ => MODEL_FOLDER,
+                };
+            }
             _ => {}
         }
     }
@@ -1077,7 +1190,7 @@ impl Editor {
         if !self.materials.quiet {
             self.choose(Asset::Image(id));
             if self.seen_asset_folder().is_none() {
-                self.folder = 3;
+                self.folder = IMAGE_FOLDER;
             }
         }
         Ok(id)
@@ -1129,6 +1242,29 @@ mod tests {
     }
 
     #[test]
+    fn what_is_known_about_a_graph_follows_its_changes() {
+        let (mut editor, id) = editor();
+        let first = editor.shown_facts().unwrap();
+        assert!(Arc::ptr_eq(&first, &editor.shown_facts().unwrap()));
+        assert!(!first.has_unused && first.parameters.is_empty());
+        let edit = Edit::Add {
+            kind: Kind::ScalarParameter,
+            place: [-300.0, 0.0],
+            settings: Vec::new(),
+            wire: None,
+        };
+        act(&mut editor, Act::Edit(id, edit));
+        assert!(editor.shown_facts().unwrap().has_unused);
+        let node = editor.shown_graph().unwrap().1.highest_id();
+        let wire = Edit::Connect(Pin::output(node, "out"), Pin::input(1, "roughness"));
+        act(&mut editor, Act::Edit(id, wire));
+        let facts = editor.shown_facts().unwrap();
+        assert!(!facts.has_unused && facts.parameters[0].0 == node);
+        run(&mut editor, Command::Undo);
+        assert!(editor.shown_facts().unwrap().has_unused);
+    }
+
+    #[test]
     fn a_new_material_is_chosen_but_not_opened() {
         let (mut editor, _) = editor();
         act(&mut editor, Act::ShowScene);
@@ -1138,7 +1274,7 @@ mod tests {
         let id = editor.document.materials.last().unwrap().id;
         assert_eq!(editor.materials.asset, Some(Asset::Material(id)));
         assert!(editor.is_scene_seen() && !editor.materials.open.contains(&id));
-        assert_eq!(editor.folder, 2);
+        assert_eq!(editor.folder, MATERIAL_FOLDER);
         // It is seen in the assets, whatever was there, and also from the nodes of another.
         run(&mut editor, Command::Select(Some(0)));
         act(&mut editor, Act::Open(id));

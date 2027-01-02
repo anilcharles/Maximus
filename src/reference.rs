@@ -4,11 +4,7 @@
 //! This uses ray queries. On a Mac without ray tracing hardware they run in software, which is
 //! slow but gives the same picture.
 
-use std::{
-    error::Error,
-    ops::Range,
-    sync::mpsc::{self, TryRecvError},
-};
+use std::{error::Error, ops::Range, task::Poll};
 
 use bytemuck::{Pod, Zeroable};
 use glam::UVec2;
@@ -19,8 +15,10 @@ use crate::{
     gfx::{self, view},
     gpu::Gpu,
     materials::Graphs,
+    particles::{Moment, Traced},
     path_methods::{self, Memory, Recalled},
     path_settings::{Guides, Method, PathSettings, PathUniform},
+    profiler::Reading,
     rays::{Detail, World},
     renderer::{Frame, FrameUniform, Renderer},
     scene_data::Edit,
@@ -60,6 +58,7 @@ impl Part {
     }
 }
 
+/// Makes one path traced picture at a time, with as many samples as it is told.
 pub struct Reference {
     pipeline: wgpu::ComputePipeline,
     /// The code of the materials that `pipeline` knows.
@@ -79,6 +78,8 @@ pub struct Reference {
     /// The images in `bindings`. They are loaded when a picture is drawn.
     images: wgpu::TextureView,
     world: World,
+    /// Only if the scene has any.
+    particles: Option<Traced>,
     paths: PathSettings,
     memory: Memory,
 }
@@ -100,12 +101,14 @@ impl Reference {
         );
         let paths = PathSettings::default();
         let memory = Memory::new(device, paths.method, renderer.size());
-        let pipeline = create_pipeline(device, &renderer.scene.graphs, paths.method);
+        let particles = traced_particles(gpu, renderer);
+        let has_particles = particles.is_some();
+        let pipeline = create_pipeline(device, &renderer.scene.graphs, paths.method, has_particles);
         let part = Usage::UNIFORM | Usage::COPY_DST;
         // The pictures to compare with always use these. Others change them.
         let usual = Part::everything(paths);
         let part = gfx::buffer(device, "part", &[usual], part);
-        let total = create_total(device, renderer, false);
+        let total = create_total(gpu, renderer, false);
         let spread = create_spread(device, renderer);
         let for_denoiser = denoiser::create_samples(device, (1, 1));
         Ok(Self {
@@ -114,6 +117,7 @@ impl Reference {
                 renderer,
                 &pipeline,
                 &world,
+                particles.as_ref(),
                 &part,
                 &total,
                 &spread,
@@ -130,17 +134,24 @@ impl Reference {
             graphs: renderer.scene.graphs.path_code(),
             part,
             world,
+            particles,
             paths,
             memory,
         })
     }
 
     /// Call when the renderer has new textures or buffers.
-    fn bind(&mut self, device: &wgpu::Device, renderer: &Renderer) {
+    fn bind(&mut self, gpu: &Gpu, renderer: &Renderer) {
+        let device = &gpu.device;
         let graphs = &renderer.scene.graphs;
-        if self.graphs != graphs.path_code() {
-            self.graphs = graphs.path_code();
-            self.pipeline = create_pipeline(device, graphs, self.memory.method());
+        let code = graphs.path_code();
+        let has_particles = !renderer.scene.emitters.is_empty();
+        if self.graphs != code || self.particles.is_some() != has_particles {
+            self.graphs = code;
+            if self.particles.is_some() != has_particles {
+                self.particles = traced_particles(gpu, renderer);
+            }
+            self.pipeline = create_pipeline(device, graphs, self.memory.method(), has_particles);
         }
         self.images = renderer.data().colors.clone();
         self.bindings = bind(
@@ -148,6 +159,7 @@ impl Reference {
             renderer,
             &self.pipeline,
             &self.world,
+            self.particles.as_ref(),
             &self.part,
             &self.total,
             &self.spread,
@@ -161,8 +173,38 @@ impl Reference {
         self.paths = paths;
         if paths.method != self.memory.method() {
             self.memory = Memory::new(&gpu.device, paths.method, renderer.size());
-            self.pipeline = create_pipeline(&gpu.device, &renderer.scene.graphs, paths.method);
-            self.bind(&gpu.device, renderer);
+            self.pipeline = create_pipeline(
+                &gpu.device,
+                &renderer.scene.graphs,
+                paths.method,
+                self.particles.is_some(),
+            );
+            self.bind(gpu, renderer);
+        }
+    }
+
+    /// Finds where all particles are. Call it once `world` is at the same time.
+    fn place_particles(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame,
+    ) {
+        let Some(particles) = &mut self.particles else {
+            return;
+        };
+        let known = (renderer.frame_buffer(), renderer.data());
+        let moment = Moment {
+            time: frame.time,
+            wind: (renderer.scene.sky)(frame.time).weather.wind(),
+            camera: frame.camera.position,
+            toward: frame.camera.forward(),
+        };
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let scene = &renderer.scene;
+        if particles.follow(device, queue, encoder, known, &self.world, scene, moment) {
+            self.bind(gpu, renderer);
         }
     }
 
@@ -177,7 +219,7 @@ impl Reference {
     ) -> Result<(), Box<dyn Error>> {
         renderer.load_images(frame.settings.path_traced());
         if self.images != renderer.data().colors {
-            self.bind(&gpu.device, renderer);
+            self.bind(gpu, renderer);
         }
         let mut uniform = renderer.prepare(frame);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -189,6 +231,8 @@ impl Reference {
             frame.time,
             false,
         );
+        renderer.write_frame(&uniform);
+        self.place_particles(gpu, renderer, &mut encoder, frame);
         gpu.queue.submit([encoder.finish()]);
 
         self.memory.forget();
@@ -214,39 +258,52 @@ impl Reference {
             self.memory.finish(1, uniform.screen());
             gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         }
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        renderer.tonemap(&mut encoder, output, &mut None);
-        gpu.queue.submit([encoder.finish()]);
+        show(gpu, renderer, output);
         Ok(())
     }
+}
+
+/// Shows the light that the renderer has, as it is.
+fn show(gpu: &Gpu, renderer: &Renderer, output: &wgpu::TextureView) {
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.tonemap(&mut encoder, output, &mut None);
+    gpu.queue.submit([encoder.finish()]);
+}
+
+fn traced_particles(gpu: &Gpu, renderer: &Renderer) -> Option<Traced> {
+    let is_needed = !renderer.scene.emitters.is_empty();
+    is_needed.then(|| Traced::new(&gpu.device, &gpu.queue))
 }
 
 fn create_pipeline(
     device: &wgpu::Device,
     graphs: &Graphs,
     method: Method,
+    has_particles: bool,
 ) -> wgpu::ComputePipeline {
     let source = include_str!("shaders/path_trace.wgsl");
+    let source = match graphs.soft {
+        true => &format!("//#use tracks\n{source}"),
+        false => source,
+    };
     let module = gfx::shader_with(
         device,
         "path trace",
-        &(graphs.path_code() + path_methods::code(method)),
+        &(graphs.path_code() + path_methods::code(method) + Traced::code(has_particles)),
         source,
     );
     gfx::compute_pipeline(device, "path trace", &module, "main")
 }
 
 /// With `guides`, there is also room for the color and the normal of every pixel, if so much fits.
-fn create_total(device: &wgpu::Device, renderer: &Renderer, guides: bool) -> wgpu::Buffer {
+fn create_total(gpu: &Gpu, renderer: &Renderer, guides: bool) -> wgpu::Buffer {
     let light = u64::from(renderer.size().element_product()) * 16;
-    let limits = device.limits();
-    let largest = (limits.max_buffer_size).min(limits.max_storage_buffer_binding_size);
-    let size = if guides && light * 3 <= largest {
+    let size = if guides && light * 3 <= gpu.largest_buffer() {
         light * 3
     } else {
         light
     };
-    device.create_buffer(&wgpu::BufferDescriptor {
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("total light"),
         size,
         usage: Usage::STORAGE,
@@ -270,10 +327,11 @@ fn bind(
     renderer: &Renderer,
     pipeline: &wgpu::ComputePipeline,
     world: &World,
+    particles: Option<&Traced>,
     part: &wgpu::Buffer,
     total: &wgpu::Buffer,
     spread: &wgpu::TextureView,
-    [matte, glossy]: &denoiser::Samples,
+    [matte, glossy, _]: &denoiser::Samples,
     memory: &Memory,
 ) -> wgpu::BindGroup {
     let data = renderer.data();
@@ -303,9 +361,13 @@ fn bind(
         (16, view(glossy)),
         (22, view(spread)),
     ];
+    if data.tracks.is_made() {
+        bindings.push((40, data.tracks.buffer.as_entire_binding()));
+    }
     if let Some(buffer) = &memory.buffer {
         bindings.push((28, buffer.as_entire_binding()));
     }
+    bindings.extend(particles.into_iter().flat_map(Traced::bindings));
     gfx::bind(device, &pipeline.get_bind_group_layout(0), &bindings)
 }
 
@@ -353,8 +415,6 @@ pub struct Live {
     timed: (Range<usize>, f32),
     /// What the picture shows. `None` if the scene itself changed.
     shown: Option<(Frame, FrameUniform)>,
-    /// What the objects were last placed for. `None` if the scene itself changed.
-    placed: Option<f32>,
     /// How the picture is made.
     paths: PathSettings,
     /// Which lights there are in it.
@@ -365,6 +425,7 @@ pub struct Live {
     is_denoiser_ready: bool,
     /// Cleans the picture up now and then, if it is a static one and that is turned on.
     still: Option<StillDenoiser>,
+    had_particles: bool,
     /// The samples also have what Open Image Denoise can know about the surfaces.
     has_guides: bool,
     /// What went wrong, for the person to know.
@@ -401,12 +462,12 @@ impl Live {
             full_costs: None,
             timed: (0..0, 0.0),
             shown: None,
-            placed: None,
             paths: PathSettings::default(),
             settings: None,
             denoiser: None,
             is_denoiser_ready: false,
             still: None,
+            had_particles: false,
             has_guides: false,
             problem: None,
             previews: 0,
@@ -424,11 +485,13 @@ impl Live {
     pub fn scene_changed(&mut self, gpu: &Gpu, renderer: &Renderer, edit: Edit) {
         let (scene, data) = (&renderer.scene, renderer.data());
         (self.reference.world).edit(&gpu.device, &gpu.queue, scene, data, edit);
-        if edit != Edit::Kept {
-            self.reference.bind(&gpu.device, renderer);
+        if let Some(particles) = &mut self.reference.particles {
+            particles.crowd.scene_changed();
+        }
+        if edit != Edit::Kept || self.reference.particles.is_some() == scene.emitters.is_empty() {
+            self.reference.bind(gpu, renderer);
         }
         self.shown = None;
-        self.placed = None;
         self.reference.memory.forget();
     }
 
@@ -488,7 +551,7 @@ impl Live {
         }
         renderer.fit(frame.settings);
         if self.reference.images != renderer.data().colors {
-            self.reference.bind(&gpu.device, renderer);
+            self.reference.bind(gpu, renderer);
             self.shown = None;
         }
         let known = &self.reference;
@@ -507,10 +570,13 @@ impl Live {
             let known = &mut self.reference;
             known.hdr = renderer.hdr().clone();
             known.glow = renderer.glow().clone();
-            known.total = create_total(&gpu.device, renderer, self.has_guides);
+            known.total = create_total(gpu, renderer, self.has_guides);
             known.spread = create_spread(&gpu.device, renderer);
             known.memory = Memory::new(&gpu.device, paths.method, renderer.size());
         }
+        // Nothing of them may be left in what the denoiser adds.
+        let has_particles = self.reference.particles.is_some();
+        resized |= std::mem::replace(&mut self.had_particles, has_particles) && !has_particles;
         if could_remember && !self.reference.memory.fits() {
             let text =
                 "The picture is too large to share light in it. It is made as with Brute Force.";
@@ -534,14 +600,7 @@ impl Live {
         {
             self.shown = None;
         }
-        if let Some(time) = self.timer.read(gpu) {
-            let (rows, expected) = self.timed.clone();
-            // Slow down at once, but don't trust one fast time.
-            let change = (time / expected).max(0.7);
-            for cost in &mut self.costs[rows] {
-                *cost *= change;
-            }
-        }
+        self.learn_costs(gpu);
         self.update_still(gpu, renderer, output, paths);
         // Work must not pile up, and `output` still has a whole picture, unless it is new.
         if self.timer.is_busy() && !resized {
@@ -557,7 +616,8 @@ impl Live {
         let mut objects_move = false;
         let frame = match self.shown {
             Some((known, _))
-                if (renderer.data()).is_same_at(&renderer.scene, known.time, frame.time) =>
+                if (renderer.data()).is_same_at(&renderer.scene, known.time, frame.time)
+                    && (known.time == frame.time || renderer.scene.emitters.is_empty()) =>
             {
                 longest = history * ONLY_CAMERA;
                 Frame {
@@ -596,22 +656,22 @@ impl Live {
             }
             None => {
                 let uniform = renderer.prepare(&frame);
-                let scene = &renderer.scene;
-                let moves = || !scene.changing_materials.is_empty() || renderer.data().has_moving();
-                let bends = (self.reference.world).bend(renderer.data());
-                if bends || self.placed.is_none_or(|time| time != frame.time && moves()) {
-                    let only_moving = self.placed.is_some();
-                    self.reference.world.place(
-                        &mut encoder,
-                        scene,
-                        renderer.data(),
-                        frame.time,
-                        only_moving,
-                    );
-                    self.placed = Some(frame.time);
-                }
+                self.reference.world.follow(
+                    &mut encoder,
+                    &renderer.scene,
+                    renderer.data(),
+                    frame.time,
+                    None,
+                );
+                renderer.write_frame(&uniform);
+                (self.reference).place_particles(gpu, renderer, &mut encoder, &frame);
                 if self.denoiser.is_some() {
                     renderer.draw_surfaces(&mut encoder);
+                    if let Some(particles) = &mut self.reference.particles {
+                        let veil = &self.reference.for_denoiser[2];
+                        let world = &self.reference.world;
+                        particles.draw_veil(gpu, &mut encoder, renderer, world, veil);
+                    }
                     self.is_denoiser_ready = true;
                 }
                 self.shown = Some((frame, uniform));
@@ -731,6 +791,42 @@ impl Live {
         }
     }
 
+    /// Shows what there is so far once more, after the screen got brighter or darker. Returns false if
+    /// there is nothing yet.
+    pub fn show_again(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        output: &wgpu::TextureView,
+    ) -> bool {
+        let Some((_, uniform)) = &mut self.shown else {
+            return false;
+        };
+        renderer.follow_screen(uniform);
+        renderer.write_frame(uniform);
+        match self.still.as_ref().and_then(StillDenoiser::shown) {
+            Some(picture) => {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                renderer.tonemap_from(picture, &mut encoder, output, &mut None);
+                gpu.queue.submit([encoder.finish()]);
+            }
+            None => show(gpu, renderer, output),
+        }
+        true
+    }
+
+    /// Corrects what paths are expected to cost, once the time of the last pass is known.
+    fn learn_costs(&mut self, gpu: &Gpu) {
+        if let Some(time) = self.timer.read(gpu) {
+            let (rows, expected) = self.timed.clone();
+            // Slow down at once, but don't trust one fast time.
+            let change = (time / expected).max(0.7);
+            for cost in &mut self.costs[rows] {
+                *cost *= change;
+            }
+        }
+    }
+
     /// Turns the denoiser for pictures that stand still on or off, and shows what it has done.
     fn update_still(
         &mut self,
@@ -745,9 +841,7 @@ impl Live {
                 .take()
                 .is_some_and(|still| still.shown().is_some());
             if was_shown && self.shown.is_some() {
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                renderer.tonemap(&mut encoder, output, &mut None);
-                gpu.queue.submit([encoder.finish()]);
+                show(gpu, renderer, output);
             }
             return;
         }
@@ -762,9 +856,7 @@ impl Live {
             && self.shown.is_some()
         {
             still.restart();
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            renderer.tonemap(&mut encoder, output, &mut None);
-            gpu.queue.submit([encoder.finish()]);
+            show(gpu, renderer, output);
         }
         match still.receive(gpu, renderer) {
             Ok(false) => {}
@@ -777,9 +869,7 @@ impl Live {
             }
             Err(error) => {
                 self.problem = Some(format!("The picture can't be cleaned up: {error}"));
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                renderer.tonemap(&mut encoder, output, &mut None);
-                gpu.queue.submit([encoder.finish()]);
+                show(gpu, renderer, output);
             }
         }
     }
@@ -794,7 +884,7 @@ impl Live {
             (1, 1)
         };
         known.for_denoiser = denoiser::create_samples(&gpu.device, size);
-        known.bind(&gpu.device, renderer);
+        known.bind(gpu, renderer);
         self.denoiser =
             wanted.then(|| Denoiser::new(&gpu.device, renderer, &known.for_denoiser, &known.total));
     }
@@ -866,8 +956,8 @@ struct Timer {
     queries: wgpu::QuerySet,
     resolved: wgpu::Buffer,
     readback: wgpu::Buffer,
-    /// Tells that the time of the last pass has arrived.
-    running: Option<mpsc::Receiver<bool>>,
+    /// The time of the last pass.
+    running: Option<Reading>,
 }
 
 impl Timer {
@@ -911,30 +1001,16 @@ impl Timer {
 
     /// Call after submitting the pass.
     fn start_reading(&mut self) {
-        let (sender, receiver) = mpsc::channel();
-        self.readback
-            .map_async(wgpu::MapMode::Read, .., move |result| {
-                let _ = sender.send(result.is_ok());
-            });
-        self.running = Some(receiver);
+        self.running = Some(Reading::start(&self.readback));
     }
 
     /// The time of the last pass in milliseconds, once it is done.
     fn read(&mut self, gpu: &Gpu) -> Option<f32> {
-        let receiver = self.running.as_ref()?;
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
-        let arrived = match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return None,
-            result => result == Ok(true),
+        let Poll::Ready(ticks) = self.running.as_ref()?.ticks(gpu) else {
+            return None;
         };
         self.running = None;
-        if !arrived {
-            return None;
-        }
-        let range = self.readback.get_mapped_range(..).ok()?;
-        let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&range);
-        drop(range);
-        self.readback.unmap();
+        let ticks = ticks?;
         // Some graphics cards now and then give times that make no sense.
         let ticks = ticks[1].checked_sub(ticks[0]).filter(|ticks| *ticks > 0)?;
         Some(ticks as f32 * gpu.queue.get_timestamp_period() / 1e6)
@@ -947,6 +1023,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        camera::Camera,
         environment::Environment,
         path_settings::Choice,
         picture::{self, Canvas, Picture},
@@ -1004,6 +1081,109 @@ mod tests {
                 .unwrap();
         }
         canvas.read(gpu).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_finished_picture_follows_the_screen() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let scene = scenes::by_name("night").unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let bright = gfx::texture(&gpu.device, "bright", SIZE.into(), format, usage);
+        let paths = PathSettings {
+            samples: 4,
+            denoise: false,
+            ..usual()
+        };
+        let frame = frame(&renderer, 0);
+        assert!(!live.show_again(&gpu, &renderer, &canvas.view));
+        while live.samples < paths.samples {
+            live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+            let waits = wgpu::PollType::wait_indefinitely();
+            gpu.device.poll(waits).unwrap();
+        }
+        let usual = canvas.read(&gpu).unwrap();
+        for white in [1.0, 2.0, 6.0] {
+            renderer.show_brighter(&canvas.view, Some(&bright), white);
+            live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+            assert!(live.show_again(&gpu, &renderer, &canvas.view));
+            let (row, bytes) =
+                Picture::read_rows(&gpu, bright.texture(), glam::UVec2::ZERO, SIZE).unwrap();
+            let rows = bytes.chunks(row as usize);
+            let most = rows
+                .flat_map(|row| row[..SIZE.x as usize * 8].as_chunks::<2>().0)
+                .map(|bytes| half::f16::from_le_bytes(*bytes).to_f32())
+                .fold(0.0, f32::max);
+            println!("white {white}: up to {most}");
+            assert!(
+                most > white * 0.7 && most <= white * 1.01,
+                "{most} for {white}"
+            );
+            let again = canvas.read(&gpu).unwrap();
+            assert!(again.difference(&usual) < 0.01, "the usual picture changed");
+        }
+    }
+
+    /// It only knows surfaces, so particles are drawn on what it made: see particle_veil.wgsl.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn the_denoiser_keeps_particles() {
+        use crate::{
+            animation::Moves,
+            document::{Document, Library, Object, Shape},
+        };
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        let draw = |shapes: &[Shape], denoise: bool| {
+            let mut document = Document::default();
+            document.objects.remove(1);
+            for (x, &shape) in [0.0, -1.5, 1.5].iter().zip(shapes) {
+                let mut object = Object::new(shape);
+                object.position = Vec3::new(*x, 0.3, 0.0);
+                document.objects.push(object);
+            }
+            let scene = Library::new().scene(&document, Moves::Game);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let paths = PathSettings { denoise, ..usual() };
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 1.2, 4.5), Vec3::new(0.0, 0.8, 0.0)),
+                ..frame(&renderer, 200)
+            };
+            let enough = if denoise { 0 } else { 64 };
+            for picture in 0.. {
+                let (block, budget) = if denoise {
+                    (4, MOVING_BUDGET)
+                } else {
+                    (1, BUDGET)
+                };
+                set_block(&gpu, &mut live, block, budget);
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                if picture > 6 && live.samples().0 >= enough {
+                    break;
+                }
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let shapes = [Shape::Fire, Shape::Smoke, Shape::Sparks];
+        let exact = draw(&shapes, false);
+        let clean = draw(&shapes, true);
+        let without = draw(&[], true);
+        if let Ok(dir) = std::env::var("MAXIMUS_TEST_PICTURES") {
+            let dir = std::path::Path::new(&dir);
+            exact.save(&dir.join("particles-traced.png")).unwrap();
+            clean.save(&dir.join("particles-denoised.png")).unwrap();
+        }
+        let (wrong, shown) = (clean.difference(&exact), without.difference(&exact));
+        println!("{wrong} from the exact picture, and {shown} without them");
+        assert!(wrong < 0.5 * shown, "{wrong} and {shown}");
     }
 
     /// Shows what the denoiser costs, with `--nocapture` and `--release`.

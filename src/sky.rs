@@ -95,6 +95,10 @@ pub struct Weather {
     pub wind: f32,
     /// Where it blows to, in degrees: 0 is +z, 90 is +x.
     pub wind_direction: f32,
+    /// How wet surfaces below the sky are, from 0 to 1. See weather.rs.
+    pub wet: f32,
+    /// How much snow lies on them, from 0 to 1.
+    pub snow: f32,
 }
 
 impl Default for Weather {
@@ -105,6 +109,8 @@ impl Default for Weather {
             cloud_height: 1200.0,
             wind: 3.0,
             wind_direction: 70.0,
+            wet: 0.0,
+            snow: 0.0,
         }
     }
 }
@@ -423,6 +429,7 @@ impl Document {
             let sun = &mut self.objects[index];
             if named("sun_height") || named("sun_direction") {
                 sun.set_sun(lighting.sun_height, lighting.sun_direction);
+                sun.daylight = None;
             }
             sun.color = lighting.sun_color;
             sun.power = lighting.sun_strength;

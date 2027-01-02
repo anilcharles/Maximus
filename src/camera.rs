@@ -7,7 +7,8 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
-const SENSITIVITY: f32 = 0.002;
+/// How far it turns for each step of the mouse, in radians.
+pub const SENSITIVITY: f32 = 0.002;
 /// From the bottom of the picture to the top.
 pub const FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_3;
 /// Anything closer than this is not drawn.
@@ -28,7 +29,15 @@ pub struct Camera {
     /// sharp. 0 is as far as what is in its middle. Only with the technique `depthoffield`.
     pub aperture: f32,
     pub focus: f32,
+    /// Keeps upright lines upright in the picture, also when it looks up or down. See `film`.
+    straight: bool,
+    /// Sees everything around it, in a picture twice as wide as high. Only the path tracer can.
+    panorama: bool,
 }
+
+/// The steepest that a camera can look with upright lines staying so. Beyond that, a picture would
+/// be stretched too much, so it becomes a usual one.
+pub const STEEPEST_STRAIGHT: f32 = std::f32::consts::FRAC_PI_4;
 
 /// f/2.8 on a lens that sees as much as `FIELD_OF_VIEW` in front of a film.
 const APERTURE: f32 = 0.0207 / 2.8;
@@ -44,6 +53,8 @@ impl Camera {
             slope: (FIELD_OF_VIEW / 2.0).tan(),
             aperture: APERTURE,
             focus: 0.0,
+            straight: false,
+            panorama: false,
         }
     }
 
@@ -58,6 +69,8 @@ impl Camera {
             slope: (FIELD_OF_VIEW / 2.0).tan(),
             aperture: APERTURE,
             focus: 0.0,
+            straight: false,
+            panorama: false,
         }
     }
 
@@ -80,10 +93,32 @@ impl Camera {
         }
     }
 
+    pub fn with_straight_lines(self, straight: bool) -> Self {
+        Self { straight, ..self }
+    }
+
+    /// A camera that sees everything around it. The middle of the picture is the
+    /// horizon in the direction where it looks.
+    pub fn with_panorama(self, panorama: bool) -> Self {
+        // For the shaders, which ask how large a pixel is: half the circle is as high as the picture.
+        let slope = if panorama { FRAC_PI_2 } else { self.slope };
+        Self {
+            panorama,
+            slope,
+            ..self
+        }
+    }
+
+    pub fn is_panorama(&self) -> bool {
+        self.panorama
+    }
+
     /// Standing upright, with the usual lens.
     pub fn upright(self) -> Self {
         Self {
             roll: 0.0,
+            straight: false,
+            panorama: false,
             ..self
                 .with_slope((FIELD_OF_VIEW / 2.0).tan())
                 .with_lens(APERTURE, 0.0)
@@ -97,7 +132,11 @@ impl Camera {
 
     /// If both are in the same place and look the same way, whatever their lenses.
     pub fn is_like(&self, other: &Self) -> bool {
-        let plain = |camera: &Self| camera.with_slope(1.0).with_lens(0.0, 0.0);
+        let plain = |camera: &Self| Self {
+            straight: false,
+            panorama: false,
+            ..camera.with_slope(1.0).with_lens(0.0, 0.0)
+        };
         plain(self) == plain(other)
     }
 
@@ -105,6 +144,50 @@ impl Camera {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         let (pitch_sin, pitch_cos) = self.pitch.sin_cos();
         Vec3::new(yaw_sin * pitch_cos, pitch_sin, -yaw_cos * pitch_cos)
+    }
+
+    /// Which way the film faces. Lines along it stay parallel in the picture, so to keep upright lines
+    /// so, a film stays upright and is moved up or down instead, as in a camera for buildings. What is
+    /// in the middle of the picture is the same: `forward`.
+    pub fn film(&self) -> Vec3 {
+        if self.panorama || self.keeps_straight() {
+            self.level().forward()
+        } else {
+            self.forward()
+        }
+    }
+
+    fn keeps_straight(&self) -> bool {
+        self.straight && !self.panorama && self.pitch.abs() <= STEEPEST_STRAIGHT
+    }
+
+    /// How far the middle of the picture is above where the film faces, at a distance of 1.
+    pub fn rise(&self) -> f32 {
+        if self.keeps_straight() {
+            self.pitch.tan()
+        } else {
+            0.0
+        }
+    }
+
+    /// To the right and up on the film.
+    pub fn film_sides(&self) -> [Vec3; 2] {
+        if self.panorama || self.keeps_straight() {
+            Self {
+                roll: 0.0,
+                ..self.level()
+            }
+            .sides()
+        } else {
+            self.sides()
+        }
+    }
+
+    /// The direction to a place in the picture, where -1 and 1 are its edges. As far along `film` as 1.
+    pub fn ray(&self, place: Vec2, aspect: f32) -> Vec3 {
+        let [right, up] = self.film_sides();
+        let slopes = self.slopes(aspect);
+        self.film() + right * place.x * slopes.x + up * (place.y * slopes.y + self.rise())
     }
 
     /// Turns the camera by a mouse movement (right and down are positive).
@@ -134,13 +217,13 @@ impl Camera {
         let forward = self.forward();
         let right = forward.cross(Vec3::Y).normalize();
         let direction = right * input.x + Vec3::Y * input.y + forward * input.z;
-        direction.normalize_or_zero()
+        direction.clamp_length_max(1.0)
     }
 
     /// From the world to the camera: x is right, y is up and z is towards the viewer.
     pub fn view(&self) -> Mat4 {
-        let [_, up] = self.sides();
-        view::look_to_mat4(self.position, self.forward(), up)
+        let [_, up] = self.film_sides();
+        view::look_to_mat4(self.position, self.film(), up)
     }
 
     /// How far the edges of the picture are from its center, at a distance of 1.
@@ -148,15 +231,27 @@ impl Camera {
         Vec2::new(self.slope * aspect, self.slope)
     }
 
-    /// How far the corners of the picture are from its center, at a distance of 1.
+    /// How far the corners of the picture are at most from where the film faces, at a distance of 1.
     pub fn corner_slope(&self, aspect: f32) -> f32 {
-        self.slopes(aspect).length()
+        self.reach(aspect).length()
+    }
+
+    /// The same for its sides.
+    pub fn reach(&self, aspect: f32) -> Vec2 {
+        self.slopes(aspect) + Vec2::new(0.0, self.rise().abs())
     }
 
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        self.projection(aspect) * self.view()
+    }
+
+    /// From the camera to the picture.
+    pub fn projection(&self, aspect: f32) -> Mat4 {
         // wgpu uses the same clip space as DirectX. Depth goes from 1 at the closest point to
         // 0 at infinity, which is precise at any distance.
-        directx::perspective_infinite_reverse(self.slope.atan() * 2.0, aspect, NEAR) * self.view()
+        let mut lens = directx::perspective_infinite_reverse(self.slope.atan() * 2.0, aspect, NEAR);
+        lens.z_axis.y += self.rise() / self.slope;
+        lens
     }
 }
 
@@ -189,6 +284,32 @@ mod tests {
         let mut camera = camera();
         camera.look(0.0, -1.0e6);
         assert!(camera.forward().y < 1.0 && camera.forward().z < 0.0);
+    }
+
+    #[test]
+    fn upright_lines_stay_upright() {
+        let usual = Camera::new(Vec3::new(1.0, 1.6, 9.0), Vec3::new(-2.0, 5.0, 0.0));
+        let straight = usual.with_slope(0.6).with_straight_lines(true);
+        let place = |camera: &Camera, point: Vec3| {
+            let clip = camera.view_projection(1.5) * point.extend(1.0);
+            Vec2::new(clip.x, clip.y) / clip.w
+        };
+        let (foot, top) = (Vec3::new(-4.0, 0.0, 1.0), Vec3::new(-4.0, 8.0, 1.0));
+        assert!((place(&usual, foot).x - place(&usual, top).x).abs() > 0.05);
+        assert!((place(&straight, foot).x - place(&straight, top).x).abs() < 1e-5);
+        // What it looks at is still in the middle.
+        let middle = place(&straight, straight.position + straight.forward() * 7.0);
+        assert!(middle.length() < 1e-5);
+        // A ray goes to what is drawn there.
+        for camera in [usual, straight] {
+            let seen = place(&camera, top);
+            let along = camera.ray(seen, 1.5).normalize();
+            assert!(along.distance((top - camera.position).normalize()) < 1e-5);
+        }
+        // Looking almost straight up, it would be stretched without end.
+        let steep = Camera::new(Vec3::ZERO, Vec3::new(0.0, 5.0, -1.0)).with_straight_lines(true);
+        assert_eq!(steep.rise(), 0.0);
+        assert!(steep.is_like(&steep.with_straight_lines(false)));
     }
 
     #[test]

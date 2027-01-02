@@ -37,7 +37,7 @@ impl Editor {
             return;
         };
         section(ui, "Generation", |ui| {
-            about(ui, "What things stand on, seen from above.", |ui| {
+            about(ui, "What the objects stand on, seen from above.", |ui| {
                 property(ui, "Surface", false, |ui| {
                     self.surface_menu(ui, generation);
                 });
@@ -177,12 +177,12 @@ impl Editor {
             layer.things.remove(gone);
         }
         if layer.things.is_empty() {
-            ui.label(soft("Add something for this layer to place."));
+            ui.label(soft("Add an object for this layer to place."));
         }
         if layer.things.len() >= MOST_THINGS {
             return;
         }
-        Popup::menu(&drop_button(ui, "Add Thing")).show(|ui| {
+        Popup::menu(&drop_button(ui, "Add Object")).show(|ui| {
             ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for (name, shape) in SHAPES {
                     let object = Object::new(shape);
@@ -196,6 +196,15 @@ impl Editor {
                 }
                 for object in objects {
                     if menu_item(ui, &object.name, "From the scene", false, true) {
+                        layer.things.extend(Thing::new(object));
+                    }
+                }
+                let models = self.models_to_place();
+                if !models.is_empty() {
+                    menu_line(ui);
+                }
+                for object in models.iter().take(LISTED) {
+                    if menu_item(ui, &object.name, "From Assets", false, true) {
                         layer.things.extend(Thing::new(object));
                     }
                 }
@@ -215,8 +224,8 @@ impl Editor {
         }
         if made.objects.len() > MOST_OBJECTS {
             return Err(format!(
-                "{} places {} things, and only {MOST_OBJECTS} can become objects. Make its layers \
-                 thinner or its box smaller.",
+                "{} places {} objects, and only {MOST_OBJECTS} can be added to the scene. Make its \
+                 layers thinner or its box smaller.",
                 generator.name,
                 made.objects.len()
             ));
@@ -290,7 +299,7 @@ fn summary(generation: &Generation, made: &Made, document: &Document) -> String 
     }
 }
 
-fn shortened(name: &str) -> String {
+pub fn shortened(name: &str) -> String {
     match name.chars().count() {
         ..=20 => name.into(),
         _ => name.chars().take(19).chain(['…']).collect(),
@@ -348,7 +357,7 @@ fn rules(ui: &mut Ui, layer: &mut Layer) {
     );
     about(
         ui,
-        "The least distance to things of the layers above this one, in meters",
+        "The least distance to objects of the layers above this one, in meters",
         |ui| {
             let (value, usual) = (&mut layer.clearance, usual.clearance);
             number(ui, "Clearance", value, usual, limits(DISTANCE), true);
@@ -356,7 +365,7 @@ fn rules(ui: &mut Ui, layer: &mut Layer) {
     );
     about(
         ui,
-        "The smallest and the largest, compared with the thing itself",
+        "The smallest and the largest, compared with the object itself",
         |ui| range(ui, "Size", &mut layer.size, usual.size, SIZE),
     );
     about(

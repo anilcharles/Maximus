@@ -9,7 +9,7 @@ use crate::{
     document::Shape,
     mesh,
     random::Random,
-    scene::{Light, Material, Motion, Scene, Sky},
+    scene::{Beam, Light, Material, Motion, Scene, Sky},
     sky::{Look, Weather},
 };
 
@@ -241,6 +241,9 @@ fn indoor() -> Scene {
         position,
         color: color * 5.0,
         range: 14.0,
+        size: 0.0,
+        beam: Beam::AllAround,
+        turn: Quat::IDENTITY,
         motion: circle,
         keys: None,
     });
@@ -442,6 +445,9 @@ fn night() -> Scene {
             position,
             color: colors[kind] * 7.0,
             range: 16.0,
+            size: 0.0,
+            beam: Beam::AllAround,
+            turn: Quat::IDENTITY,
             motion,
             keys: None,
         });

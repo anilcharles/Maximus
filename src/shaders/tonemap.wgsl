@@ -24,7 +24,9 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 // The Khronos PBR Neutral tone mapper, Apache-2.0:
 // https://github.com/KhronosGroup/ToneMapping
-fn tone_map(input: vec3f) -> vec3f {
+// `white` is how bright the screen gets, compared with a white page on it. What isn't bright looks the same
+// on all of them.
+fn tone_map(input: vec3f, white: f32) -> vec3f {
     let start = 0.8 - 0.04;
     let desaturation = 0.15;
     let low = min(input.r, min(input.g, input.b));
@@ -34,8 +36,8 @@ fn tone_map(input: vec3f) -> vec3f {
     if peak < start {
         return color;
     }
-    let d = 1.0 - start;
-    let new_peak = 1.0 - d * d / (peak + d - start);
+    let d = white - start;
+    let new_peak = white - d * d / (peak + d - start);
     let gray = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
     return mix(color * new_peak / peak, vec3f(new_peak), gray);
 }
@@ -71,14 +73,33 @@ fn film_tones(input: vec3f) -> vec3f {
     return saturate(from_wide * pow(max(outset * curve, vec3f(0.0)), vec3f(2.2)));
 }
 
+// The tones of film end at the white of a page. What was brighter than that gets brighter again, step by
+// step, up to what film has no room for.
+fn bright_film(input: vec3f, white: f32) -> vec3f {
+    let strength = log2(max(max(input.r, max(input.g, input.b)), 1e-4));
+    return film_tones(input) * pow(white, smoothstep(-0.5, 4.026069, strength));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    return shown(in, 1.0);
+}
+
+// For screens that get brighter than the white of a page.
+@fragment
+fn fs_bright(in: VertexOutput) -> @location(0) vec4f {
+    return shown(in, frame.look[2].y);
+}
+
+fn shown(in: VertexOutput, white: f32) -> vec4f {
     let light = textureSampleLevel(hdr, linear_sampler, in.uv, 0.0);
     // Only pictures of materials have nothing behind them. An upscaler doesn't have to keep alpha.
     let alpha = select(1.0, light.a, frame.jitter.w > 0.0);
     let look = frame.look;
     var color = light.rgb;
-    if look[0].x > 0.0 {
+    // The edges of a 360° picture meet, so nothing may be different there.
+    let has_edges = frame.previous_jitter.w == 0.0;
+    if look[0].x > 0.0 && has_edges {
         color = mix(color, textureSampleLevel(glow, linear_sampler, in.uv, 0.0).rgb, look[0].x * 0.2);
     }
     color *= frame.zenith.w;
@@ -86,8 +107,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         color *= exp2(stops);
     }
     color *= look[1].rgb;
-    let corner = (in.uv - 0.5) * 2.0;
-    color *= 1.0 - look[0].w * 0.5 * smoothstep(0.2, 2.0, dot(corner, corner));
+    if has_edges {
+        let corner = (in.uv - 0.5) * 2.0;
+        color *= 1.0 - look[0].w * 0.5 * smoothstep(0.2, 2.0, dot(corner, corner));
+    }
     if look[0].y != 1.0 {
         // Around a medium gray, which stays as it is.
         color = 0.18 * pow(max(color, vec3f(0.0)) / 0.18, vec3f(look[0].y));
@@ -98,19 +121,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     }
     // Between two volumes it is in between.
     if look[2].x >= 1.0 {
-        color = film_tones(color);
+        color = bright_film(color, white);
     } else if look[2].x > 0.0 {
-        color = mix(tone_map(color), film_tones(color), look[2].x);
+        color = mix(tone_map(color, white), bright_film(color, white), look[2].x);
     } else {
-        color = tone_map(color);
+        color = tone_map(color, white);
     }
     if look[1].a > 0.0 {
         // Two random numbers make values in the middle more likely. Least in black and white.
         seed_random(vec2u(in.clip_position.xy), frame.number);
         let noise = (random() + random() - 1.0) * look[1].a * 0.12;
-        let shown = sqrt(saturate(color));
-        let gray = dot(shown, vec3f(0.2126, 0.7152, 0.0722));
-        color = pow(saturate(shown + noise * (1.0 - abs(gray * 2.0 - 1.0) * 0.7)), vec3f(2.0));
+        let root = sqrt(clamp(color, vec3f(0.0), vec3f(white)));
+        let gray = min(dot(root, vec3f(0.2126, 0.7152, 0.0722)), 1.0);
+        let grainy = root + noise * (1.0 - abs(gray * 2.0 - 1.0) * 0.7);
+        color = pow(clamp(grainy, vec3f(0.0), vec3f(sqrt(white))), vec3f(2.0));
     }
     return vec4f(color, alpha);
 }

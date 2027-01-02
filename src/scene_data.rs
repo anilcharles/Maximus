@@ -1,18 +1,26 @@
 //! A scene's data on the graphics card.
 
-use std::{ops::Range, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4, vec3};
 use wgpu::{BufferUsages as Usage, TextureFormat as Format};
 
 use crate::{
-    gfx,
+    cloth::Breeze,
+    gfx, instancing,
     mesh::Mesh,
     model::{Image, decompress},
-    scene::{Images, Light, Material, Object, Scene},
+    scene::{Beam, Images, Light, Material, Object, Scene},
+    settings::Settings,
     skinning::Skinning,
     streaming::{self, Geometry, Streaming},
+    tracks::Map,
     virtual_textures::{self, VirtualTextures, is_compressed},
 };
 
@@ -31,6 +39,21 @@ pub struct ObjectData {
     /// How many vertices after each one it is as it was in the previous frame. 0 if it doesn't bend.
     before: u32,
     random: f32,
+}
+
+/// What can be drawn instead of an object's mesh. Must match `StandIn` in common.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct StandIn {
+    /// A ball around what its voxels are made from.
+    pub center: [f32; 3],
+    pub radius: f32,
+    /// Which of `Impostors`, and which voxels, counted from 1. 0 is none.
+    pub impostor: u32,
+    pub voxels: u32,
+    /// The smallest pixels that they are drawn for, without its scale. See `finest` in voxels.rs.
+    pub finest: f32,
+    pub padding: u32,
 }
 
 /// Must match `Decal` in decal.wgsl.
@@ -65,13 +88,18 @@ struct LightData {
     position: [f32; 3],
     range: f32,
     color: [f32; 3],
-    padding: f32,
+    size: f32,
+    direction: [f32; 3],
+    kind: u32,
+    side: [f32; 3],
+    half_height: f32,
 }
 
 /// Where a mesh is in the shared buffers.
 #[derive(Clone)]
 pub struct MeshRange {
-    /// The full mesh first, then its simpler versions, with how far each is from the full one.
+    /// The full mesh first, then its simpler versions, with how far each is from the full one. See
+    /// `Repeated` for those that are drawn from parts.
     pub lods: Vec<(Range<u32>, f32)>,
     pub vertices: Range<u32>,
     pub cutout: bool,
@@ -85,6 +113,56 @@ pub struct MeshRange {
     pub is_posed: bool,
     /// Counts how often they moved it, to notice that it looks different.
     pub pose: u64,
+    pub repeated: Option<Repeated>,
+}
+
+/// A mesh that is drawn as copies of its parts when it is close. See instancing.rs.
+pub struct Repeated {
+    /// How many of its versions are made of parts. In `MeshRange::lods`, those are the first one that
+    /// is whole instead, for everything that can't draw copies.
+    pub lods: usize,
+    pub parts: Vec<RepeatedPart>,
+}
+
+pub struct RepeatedPart {
+    /// As many as `Repeated::lods`.
+    pub lods: Vec<Range<u32>>,
+    pub first_vertex: u32,
+    pub places: Vec<[Vec4; 3]>,
+}
+
+impl Repeated {
+    /// What to draw, for every part of the first version, then of the next: the indices, the first
+    /// vertex and how many copies.
+    pub fn draws(&self) -> impl Iterator<Item = (Range<u32>, u32, usize)> {
+        (0..self.lods).flat_map(move |lod| {
+            let parts = self.parts.iter();
+            parts.map(move |part| (part.lods[lod].clone(), part.first_vertex, part.places.len()))
+        })
+    }
+}
+
+/// What of the meshes is in the graphics card's memory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Keeping {
+    #[default]
+    Everything,
+    /// Detailed versions only near the camera. See streaming.rs.
+    Near,
+    /// Repeated parts only once. See instancing.rs.
+    Once,
+}
+
+impl Keeping {
+    pub fn of(settings: &Settings) -> Self {
+        if settings.has("streaming") {
+            Self::Near
+        } else if settings.has("hierarchicalinstancing") {
+            Self::Once
+        } else {
+            Self::Everything
+        }
+    }
 }
 
 /// About as many triangles as eight clusters. Choosing clusters of anything simpler is not worth it.
@@ -131,6 +209,48 @@ pub enum Edit {
     ReplacedMeshes,
 }
 
+/// The meshes of what is see-through. Glass is always drawn as a whole mesh.
+fn see_through(scene: &Scene) -> impl Iterator<Item = usize> {
+    (scene.objects.iter())
+        .filter(|object| scene.materials[object.material].see_through)
+        .map(|object| object.mesh)
+}
+
+/// The repeated parts of meshes, so that an edit doesn't look for them again.
+#[derive(Default)]
+struct Repeats(Vec<(Arc<Mesh>, Option<Arc<instancing::Repeats>>)>);
+
+impl Repeats {
+    /// They stay while path tracing has whole meshes, as it ends with the same scene.
+    fn forget_others(&mut self, scene: &Scene) {
+        let shown: HashSet<_> = scene.meshes.iter().map(Arc::as_ptr).collect();
+        (self.0).retain(|(mesh, _)| shown.contains(&Arc::as_ptr(mesh)));
+    }
+
+    /// Those of each mesh of the scene. Forgets meshes that aren't in it.
+    fn find(&mut self, scene: &Scene) -> Vec<Option<Arc<instancing::Repeats>>> {
+        let old: HashMap<_, _> = (self.0.drain(..))
+            .map(|(mesh, found)| (Arc::as_ptr(&mesh), (mesh, found)))
+            .collect();
+        let known = |mesh: &Arc<Mesh>| old.get(&Arc::as_ptr(mesh)).map(|(_, found)| found.clone());
+        let new = scene.meshes.iter().filter(|mesh| known(mesh).is_none());
+        let mut new = instancing::Repeats::find_all(new.map(|mesh| &**mesh)).into_iter();
+        let all: Vec<_> = (scene.meshes.iter())
+            .map(|mesh| {
+                known(mesh)
+                    .unwrap_or_else(|| new.next().expect("one for each new mesh").map(Arc::new))
+            })
+            .collect();
+        self.0 = (scene.meshes.iter().cloned()).zip(all.clone()).collect();
+        let mut all = all;
+        for mesh in see_through(scene) {
+            all[mesh] = None;
+        }
+        all
+    }
+}
+
+/// The scene on the graphics card.
 pub struct SceneData {
     pub vertices: wgpu::Buffer,
     /// What bends the characters, if there are some.
@@ -147,11 +267,15 @@ pub struct SceneData {
     /// The most pixels on each side of `colors` and `values`.
     largest_image: u32,
     pub objects: wgpu::Buffer,
-    /// For each object, which of `Impostors` can be drawn instead, counted from 1. 0 is none.
+    /// A `StandIn` for each object.
     pub stand_ins: wgpu::Buffer,
+    /// A copy of them, because impostors and voxels each know only their part.
+    stand_in_copy: RefCell<Vec<StandIn>>,
     pub materials: wgpu::Buffer,
     /// The settings of materials with nodes.
     pub parameters: wgpu::Buffer,
+    /// What is pressed into soft ground.
+    pub tracks: Map,
     pub lights: wgpu::Buffer,
     pub meshes: Vec<MeshRange>,
     pub batches: Vec<Batch>,
@@ -164,8 +288,10 @@ pub struct SceneData {
     pub water_count: u32,
     /// Which meshes are whole, if not all of them have to be.
     streaming: Option<Streaming>,
-    /// Whether the next `edit` should have `streaming`.
-    streams: bool,
+    /// How the next `edit` should keep meshes, and how they are kept now.
+    keeping: [Keeping; 2],
+    /// What was found in each of `sources`, if anything was looked for.
+    repeats: Repeats,
     material_count: usize,
     parameter_count: usize,
     /// What `vertices` and `indices`, and the images, were made from.
@@ -201,6 +327,17 @@ impl ObjectData {
     }
 }
 
+/// Where an object is, and where it was. Keys and functions take a while to ask, so never twice
+/// for the same time.
+fn models(object: &Object, time: f32, previous_time: f32) -> [[Vec4; 3]; 2] {
+    let model = rows(object.transform_at(time));
+    let previous = match object.motion.is_some() && previous_time != time {
+        true => rows(object.transform_at(previous_time)),
+        false => model,
+    };
+    [model, previous]
+}
+
 fn object_data(
     scene: &Scene,
     meshes: &[MeshRange],
@@ -211,9 +348,10 @@ fn object_data(
 ) -> ObjectData {
     let object = &scene.objects[index];
     let mesh = &meshes[object.mesh];
+    let [model, previous_model] = models(object, time, previous_time);
     ObjectData {
-        model: rows(object.transform_at(time)),
-        previous_model: rows(object.transform_at(previous_time)),
+        model,
+        previous_model,
         material: object.material as u32,
         mesh: object.mesh as u32,
         // What is see-through is in none.
@@ -221,9 +359,10 @@ fn object_data(
             true => u32::MAX,
             false => batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
         },
-        tiled: u32::from(scene.meshes[object.mesh].tiled),
+        tiled: u32::from(scene.meshes[object.mesh].tiled)
+            | u32::from(object.motion.is_some() || mesh.is_posed) << 1,
         sway: object.sway,
-        clear: 0.0,
+        clear: object.clear,
         before: if mesh.is_posed {
             mesh.vertices.len() as u32
         } else {
@@ -234,11 +373,15 @@ fn object_data(
 }
 
 fn water_data(scene: &Scene, time: f32, previous_time: f32) -> Vec<ObjectData> {
-    let waters = scene.waters.iter().map(|water| ObjectData {
-        previous_model: rows(water.transform_at(previous_time)),
-        sway: water.sway,
-        clear: water.clear,
-        ..ObjectData::new(water.transform_at(time), water.material)
+    let waters = scene.waters.iter().map(|water| {
+        let [model, previous_model] = models(water, time, previous_time);
+        ObjectData {
+            model,
+            previous_model,
+            sway: water.sway,
+            clear: water.clear,
+            ..ObjectData::new(Mat4::IDENTITY, water.material)
+        }
     });
     waters.collect()
 }
@@ -261,11 +404,29 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
         .lights
         .iter()
         .map(|light| light.at(time))
-        .map(|light| LightData {
-            position: light.position.to_array(),
-            range: light.range,
-            color: light.color.to_array(),
-            padding: 0.0,
+        .map(|light| {
+            let (kind, side, half_height) = match light.beam {
+                Beam::AllAround => (0, Vec3::ZERO, 0.0),
+                Beam::Cone { angle, softness } => {
+                    let edge = (angle * 0.5).cos();
+                    let full = (angle * 0.5 * (1.0 - softness)).cos();
+                    let steep = 1.0 / (full - edge).max(1e-7);
+                    (1, vec3(steep, -edge * steep, edge), 0.0)
+                }
+                Beam::Rectangle { width, height } => {
+                    (2, light.turn * Vec3::X * (width * 0.5), height * 0.5)
+                }
+            };
+            LightData {
+                position: light.position.to_array(),
+                range: light.range,
+                color: light.color.to_array(),
+                size: light.size,
+                direction: (light.turn * Vec3::NEG_Z).to_array(),
+                kind,
+                side: side.to_array(),
+                half_height,
+            }
         })
         .collect()
 }
@@ -345,6 +506,11 @@ fn batches(scene: &Scene, meshes: &[MeshRange]) -> Vec<Batch> {
     batches
 }
 
+/// Replaces what a buffer starts with.
+fn write<T: Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer, data: &[T]) {
+    queue.write_buffer(buffer, 0, bytemuck::cast_slice(data));
+}
+
 /// The buffers that depend on how much is in the scene.
 struct Changing {
     objects: wgpu::Buffer,
@@ -371,7 +537,12 @@ impl Changing {
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
-            stand_ins: gfx::buffer(device, "stand-ins", &vec![0u32; object_copy.len()], usage),
+            stand_ins: gfx::buffer(
+                device,
+                "stand-ins",
+                &vec![StandIn::zeroed(); object_copy.len()],
+                usage,
+            ),
             materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
             parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
@@ -390,10 +561,10 @@ impl SceneData {
             indices,
             meshes,
             streaming,
-        } = Geometry::new(device, queue, scene, false);
+        } = Geometry::new(device, queue, scene, Keeping::Everything, &[]);
         let largest_image = virtual_textures::TILE;
         let [colors, values] = upload_images(device, queue, &scene.images, largest_image);
-        let skinning = Skinning::new(device, scene, &vertices, &meshes);
+        let skinning = Skinning::new(device, scene, &vertices, &meshes, None);
         let batches = batches(scene, &meshes);
         let Changing {
             objects,
@@ -415,6 +586,7 @@ impl SceneData {
             virtual_textures: None,
             largest_image,
             stand_ins,
+            stand_in_copy: RefCell::new(vec![StandIn::zeroed(); object_copy.len()]),
             image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("images"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -425,6 +597,7 @@ impl SceneData {
                 anisotropy_clamp: virtual_textures::ANISOTROPY,
                 ..Default::default()
             }),
+            tracks: Map::new(device, scene.graphs.soft),
             objects,
             materials,
             parameters,
@@ -436,7 +609,8 @@ impl SceneData {
             meshes,
             batches,
             streaming,
-            streams: false,
+            keeping: [Keeping::Everything; 2],
+            repeats: Repeats::default(),
             object_count: scene.solid_count() as u32,
             light_count: scene.lights.len() as u32,
             moving: scene.moving(),
@@ -459,6 +633,47 @@ impl SceneData {
         self.sources.len() == scene.meshes.len()
             && (self.sources.iter().zip(&scene.meshes)).all(|(a, b)| Arc::ptr_eq(a, b))
             && self.has_characters_of(scene)
+    }
+
+    /// Writes only the points of the meshes that changed, if they have the same triangles as before, such as
+    /// terrain below a brush. Everything else would take far too long for each frame. Returns false if
+    /// anything else is different.
+    fn write_shaped(&mut self, queue: &wgpu::Queue, scene: &Scene) -> bool {
+        // Something else is different then, such as glass that can't be drawn from copies.
+        if self.has_meshes_of(scene)
+            || self.keeping[0] != self.keeping[1]
+            || self.streaming.is_some()
+            || self.sources.len() != scene.meshes.len()
+            || see_through(scene).any(|mesh| self.meshes[mesh].repeated.is_some())
+            || !self.has_characters_of(scene)
+        {
+            return false;
+        }
+        let pairs = self.sources.iter().zip(&scene.meshes).enumerate();
+        let changed = pairs.filter(|(_, (known, new))| !Arc::ptr_eq(known, new));
+        let changed: Vec<_> = changed.map(|(number, _)| number).collect();
+        let fits = |&number: &usize| {
+            let (known, new, range) = (
+                &self.sources[number],
+                &scene.meshes[number],
+                &self.meshes[number],
+            );
+            range.finest == 0
+                && !range.is_posed
+                && range.repeated.is_none()
+                && known.has_triangles_of(new)
+        };
+        if !changed.iter().all(fits) {
+            return false;
+        }
+        for number in changed {
+            let (mesh, range) = (&scene.meshes[number], &mut self.meshes[number]);
+            let first = u64::from(range.vertices.start) * size_of::<crate::mesh::Vertex>() as u64;
+            queue.write_buffer(&self.vertices, first, bytemuck::cast_slice(&mesh.vertices));
+            (range.center, range.radius) = mesh.bounds();
+            self.sources[number] = mesh.clone();
+        }
+        true
     }
 
     /// True if the same meshes bend, and as far as before.
@@ -545,26 +760,49 @@ impl SceneData {
         queue: &wgpu::Queue,
         scene: &Scene,
         time: f32,
+        air: &Breeze,
     ) -> Edit {
+        if self.tracks.is_made() != scene.graphs.soft {
+            self.tracks = Map::new(device, scene.graphs.soft);
+        }
         self.moving = scene.moving();
         self.lights_move = scene.lights.iter().any(Light::changes);
         let same_objects = self.object_copy.len() == scene.objects.len()
             && (self.object_copy.iter().zip(&scene.objects))
                 .all(|(known, object)| known.mesh as usize == object.mesh);
-        let same_meshes = self.has_meshes_of(scene) && self.streams == self.streaming.is_some();
-        if !same_meshes {
-            let new = Geometry::new(device, queue, scene, self.streams);
+        let same_meshes = self.has_meshes_of(scene)
+            && self.keeping[0] == self.keeping[1]
+            && see_through(scene).all(|mesh| self.meshes[mesh].repeated.is_none());
+        let same_buffers = same_meshes || self.write_shaped(queue, scene);
+        if !same_buffers {
+            self.keeping[1] = self.keeping[0];
+            let repeats = match self.keeping[0] {
+                Keeping::Once => self.repeats.find(scene),
+                _ => {
+                    self.repeats.forget_others(scene);
+                    Vec::new()
+                }
+            };
+            let new = Geometry::new(device, queue, scene, self.keeping[0], &repeats);
             self.streaming = new.streaming;
             self.vertices = new.vertices;
             self.uvs = new.uvs;
             self.indices = new.indices;
             self.meshes = new.meshes;
-            self.skinning = Skinning::new(device, scene, &self.vertices, &self.meshes);
             self.sources = scene.meshes.clone();
+        }
+        if !same_buffers
+            || self
+                .skinning
+                .as_ref()
+                .is_some_and(|known| !known.fits(scene))
+        {
+            let last = self.skinning.take();
+            self.skinning = Skinning::new(device, scene, &self.vertices, &self.meshes, last);
         }
         if let Some(skinning) = &mut self.skinning {
             skinning.forget();
-            skinning.update(queue, scene, &mut self.meshes, time, time);
+            skinning.update(queue, scene, &mut self.meshes, time, time, air);
         }
         if let Some(streaming) = &mut self.streaming {
             streaming.objects_changed();
@@ -593,6 +831,8 @@ impl SceneData {
             let new = Changing::new(device, scene, &self.meshes, &batches, time);
             self.objects = new.objects;
             self.stand_ins = new.stand_ins;
+            let none = vec![StandIn::zeroed(); new.object_copy.len()];
+            self.stand_in_copy = RefCell::new(none);
             self.materials = new.materials;
             self.parameters = new.parameters;
             self.lights = new.lights;
@@ -614,17 +854,12 @@ impl SceneData {
         for (index, data) in self.object_copy.iter_mut().enumerate() {
             *data = object_data(scene, &self.meshes, &self.batches, index, time, time);
         }
-        queue.write_buffer(&self.objects, 0, bytemuck::cast_slice(&self.object_copy));
-        let materials = material_data(scene, time);
-        queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
-        let parameters = bytemuck::cast_slice(&scene.graphs.parameters);
-        queue.write_buffer(&self.parameters, 0, parameters);
-        let lights = light_data(scene, time);
-        queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
-        let decals = decal_data(scene, time);
-        queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
-        let waters = water_data(scene, time, time);
-        queue.write_buffer(&self.waters, 0, bytemuck::cast_slice(&waters));
+        write(queue, &self.objects, &self.object_copy);
+        write(queue, &self.materials, &material_data(scene, time));
+        write(queue, &self.parameters, &scene.graphs.parameters);
+        write(queue, &self.lights, &light_data(scene, time));
+        write(queue, &self.decals, &decal_data(scene, time));
+        write(queue, &self.waters, &water_data(scene, time, time));
         Edit::Kept
     }
 
@@ -638,14 +873,34 @@ impl SceneData {
         !self.moving.is_empty()
     }
 
-    /// True if only some meshes are whole.
-    pub fn streams(&self) -> bool {
-        self.streaming.is_some()
+    /// Says which impostor can be drawn instead of each object.
+    pub fn set_impostors(&self, queue: &wgpu::Queue, impostors: &[u32]) {
+        let mut all = self.stand_in_copy.borrow_mut();
+        for (stand_in, impostor) in all.iter_mut().zip(impostors) {
+            stand_in.impostor = *impostor;
+        }
+        queue.write_buffer(&self.stand_ins, 0, bytemuck::cast_slice(&all));
     }
 
-    /// From the next `edit` on, meshes are only whole where the camera can tell.
-    pub fn set_streams(&mut self, streams: bool) {
-        self.streams = streams;
+    /// Says which voxels can be drawn instead of each object, with everything but the impostor.
+    pub fn set_voxels(&self, queue: &wgpu::Queue, voxels: &[StandIn]) {
+        let mut all = self.stand_in_copy.borrow_mut();
+        for (stand_in, voxels) in all.iter_mut().zip(voxels) {
+            *stand_in = StandIn {
+                impostor: stand_in.impostor,
+                ..*voxels
+            };
+        }
+        queue.write_buffer(&self.stand_ins, 0, bytemuck::cast_slice(&all));
+    }
+
+    pub fn keeping(&self) -> Keeping {
+        self.keeping[1]
+    }
+
+    /// From the next `edit` on, meshes are kept like this.
+    pub fn set_keeping(&mut self, keeping: Keeping) {
+        self.keeping[0] = keeping;
     }
 
     /// Brings meshes that the camera comes close to, and returns the ones that changed. With `all`,
@@ -671,9 +926,15 @@ impl SceneData {
     }
 
     /// Moves everything that moves to where it is at `time`.
-    pub fn update(&mut self, queue: &wgpu::Queue, scene: &Scene, time: f32, previous_time: f32) {
+    pub fn update(
+        &mut self,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        [time, previous_time]: [f32; 2],
+        air: &Breeze,
+    ) {
         if let Some(skinning) = &mut self.skinning {
-            skinning.update(queue, scene, &mut self.meshes, time, previous_time);
+            skinning.update(queue, scene, &mut self.meshes, time, previous_time, air);
         }
         for &index in &self.moving {
             self.object_copy[index] = object_data(
@@ -693,20 +954,16 @@ impl SceneData {
             queue.write_buffer(&self.objects, offset, changed);
         }
         if !scene.changing_materials.is_empty() {
-            let materials = material_data(scene, time);
-            queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(&materials));
+            write(queue, &self.materials, &material_data(scene, time));
         }
         if scene.decals.iter().any(|decal| decal.motion.is_some()) {
-            let decals = decal_data(scene, time);
-            queue.write_buffer(&self.decals, 0, bytemuck::cast_slice(&decals));
+            write(queue, &self.decals, &decal_data(scene, time));
         }
         if scene.waters.iter().any(|water| water.motion.is_some()) {
-            let waters = water_data(scene, time, previous_time);
-            queue.write_buffer(&self.waters, 0, bytemuck::cast_slice(&waters));
+            write(queue, &self.waters, &water_data(scene, time, previous_time));
         }
         if self.lights_move {
-            let lights = light_data(scene, time);
-            queue.write_buffer(&self.lights, 0, bytemuck::cast_slice(&lights));
+            write(queue, &self.lights, &light_data(scene, time));
         }
     }
 }
@@ -814,4 +1071,37 @@ fn upload_images(
             ..Default::default()
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::scene::Motion;
+
+    #[test]
+    fn keys_are_asked_once_for_each_time() {
+        let asked = Arc::new(AtomicU32::new(0));
+        let count = asked.clone();
+        let place = move |time: f32| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Mat4::from_translation(Vec3::X * time)
+        };
+        let object = Object {
+            mesh: 0,
+            material: 0,
+            transform: Mat4::IDENTITY,
+            motion: Some(Motion::Keys(Arc::new(place))),
+            sway: 0.0,
+            clear: 0.0,
+            random: 0.0,
+        };
+        let places = |time: f32, previous_time: f32| {
+            let places = models(&object, time, previous_time).map(|rows| rows[0].w);
+            (places, asked.swap(0, Ordering::Relaxed))
+        };
+        assert_eq!(places(2.0, 1.0), ([2.0, 1.0], 2));
+        assert_eq!(places(2.0, 2.0), ([2.0, 2.0], 1));
+    }
 }

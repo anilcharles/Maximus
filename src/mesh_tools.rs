@@ -195,7 +195,21 @@ pub fn get_mesh(editor: &mut Editor, given: GetMesh) -> Result<Outcome, String> 
         "points": points,
         "faces": faces,
     });
-    let end = given.skip + PAGE;
+    let selected = editor.editing.as_ref().filter(|_| {
+        // The person models this one now.
+        editor
+            .selected_object()
+            .is_some_and(|known| known.name == object.name)
+    });
+    if let Some(editing) = selected {
+        let chosen = &editing.selection;
+        answer["selected_by_person"] = json!({
+            "points": chosen.points.iter().take(PAGE).collect::<Vec<_>>(),
+            "edges": chosen.edges.iter().take(PAGE).collect::<Vec<_>>(),
+            "faces": chosen.faces.iter().take(PAGE).collect::<Vec<_>>(),
+        });
+    }
+    let end = given.skip.saturating_add(PAGE);
     if end < mesh.points.len().max(mesh.faces.len()) {
         answer["more"] = format!("Use skip {end} for the next ones.").into();
     }

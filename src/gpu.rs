@@ -4,7 +4,7 @@ use std::{error::Error, fmt::Write};
 
 use wgpu::Features;
 
-use crate::processor;
+use crate::{dlss::Dlss, processor, virtualized_geometry::small};
 
 /// Features the engine or a planned technique uses, and what for. Only the indirect draws are
 /// needed to run.
@@ -45,17 +45,17 @@ const FEATURES: &[(Features, &str, &str)] = &[
     (
         Features::TEXTURE_ATOMIC,
         "32-bit texture atomics",
-        "software rasterizing",
+        "not used yet",
     ),
     (
         Features::TEXTURE_INT64_ATOMIC,
         "64-bit texture atomics",
-        "Nanite-style software rasterizing",
+        "not used yet",
     ),
     (
         Features::SHADER_INT64_ATOMIC_MIN_MAX,
         "64-bit buffer atomics",
-        "Nanite-style software rasterizing",
+        "tiny triangles of virtualized geometry",
     ),
     (
         Features::EXPERIMENTAL_MESH_SHADER,
@@ -75,13 +75,15 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Only in programs built with it, and on graphics cards that can do it.
+    pub dlss: Option<Dlss>,
 }
 
 impl Gpu {
     /// Opens the graphics card. `surface` is the window to draw to, if any.
     ///
     /// `trace_rays` also turns on ray queries, if there are any. Only bounced light, shadows
-    /// for every lamp and path tracing need them, and wgpu calls them experimental, so measurements
+    /// for every lamp, ray reflections and path tracing need them, and wgpu calls them experimental, so measurements
     /// of everything else leave them off.
     pub async fn new(
         instance: wgpu::Instance,
@@ -123,13 +125,26 @@ impl Gpu {
             // The clusters of a large scene take more than usual.
             max_buffer_size: adapter.limits().max_buffer_size,
             max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
+            max_storage_buffers_per_shader_stage: match small::fits(&adapter) {
+                // One more for soft ground, where there is room.
+                true => {
+                    (adapter.limits().max_storage_buffers_per_shader_stage).min(small::BUFFERS + 1)
+                }
+                false => wgpu::Limits::default().max_storage_buffers_per_shader_stage,
+            },
             ..wgpu::Limits::default()
+        };
+        // All or nothing: a part of it is of no use.
+        let tiny = match small::fits(&adapter) {
+            true => small::NEEDED,
+            false => Features::empty(),
         };
         let plain = wgpu::DeviceDescriptor {
             required_features: adapter.features()
                 & (Features::TIMESTAMP_QUERY
                     | Features::TEXTURE_COMPRESSION_BC
                     | Features::CLIP_DISTANCES
+                    | tiny
                     | needed),
             required_limits: limits.clone(),
             ..Default::default()
@@ -151,18 +166,18 @@ impl Gpu {
                         .using_acceleration_structure_values(adapter.limits())
                 },
                 // SAFETY: wgpu warns that ray queries may still have bugs that safe code can hit.
-                // Without "gi", "manylights" and path tracing, nothing uses them.
+                // Without "gi", "manylights", "rayreflections" and path tracing, nothing uses them.
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             };
-            let result = processor::request_device(&adapter, &tracing).await;
+            let result = Self::request_device(&adapter, &tracing).await;
             opened = result
                 .inspect_err(|error| log::warn!("continuing without ray queries: {error}"))
                 .ok();
         }
-        let (device, queue) = match opened {
+        let (device, queue, dlss) = match opened {
             Some(opened) => opened,
-            None => processor::request_device(&adapter, &plain)
+            None => Self::request_device(&adapter, &plain)
                 .await
                 .expect("could not open the graphics device"),
         };
@@ -171,7 +186,19 @@ impl Gpu {
             adapter,
             device,
             queue,
+            dlss,
         }
+    }
+
+    async fn request_device(
+        adapter: &wgpu::Adapter,
+        wanted: &wgpu::DeviceDescriptor<'_>,
+    ) -> Result<(wgpu::Device, wgpu::Queue, Option<Dlss>), Box<dyn Error>> {
+        if let Some((device, queue, dlss)) = Dlss::open(adapter, wanted) {
+            return Ok((device, queue, Some(dlss)));
+        }
+        let (device, queue) = processor::request_device(adapter, wanted).await?;
+        Ok((device, queue, None))
     }
 
     /// Opens the processor as if it were a graphics card, so that it runs the same shaders. This takes
@@ -189,13 +216,36 @@ impl Gpu {
     }
 
     pub fn instance() -> wgpu::Instance {
-        #[allow(unused_mut, reason = "only a Mac changes it")]
+        #[allow(unused_mut, reason = "Linux changes nothing")]
         let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         // Vulkan is only there for the processor. Some Macs have it for the graphics card too, which
         // would be slower.
         #[cfg(target_os = "macos")]
         wanted.backends.remove(wgpu::Backends::VULKAN);
-        wgpu::Instance::new(wanted)
+        // For graphics cards without Vulkan. The compiler that comes with Windows knows no ray queries.
+        #[cfg(windows)]
+        if let Some(compiler) = processor::shader_compiler()
+            && std::env::var_os("WGPU_DX12_COMPILER").is_none()
+        {
+            // It can't be used with old graphics cards, and not if Windows blocks the file.
+            let cards = |options: &wgpu::BackendOptions| {
+                let found = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                    backends: wgpu::Backends::DX12,
+                    backend_options: options.clone(),
+                    ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+                });
+                let found = pollster::block_on(found.enumerate_adapters(wgpu::Backends::DX12));
+                let is_real =
+                    |card: &&wgpu::Adapter| card.get_info().device_type != wgpu::DeviceType::Cpu;
+                (found.iter().filter(is_real).count(), found.len())
+            };
+            let mut newer = wanted.backend_options.clone();
+            newer.dx12.shader_compiler = compiler;
+            if cards(&newer) >= cards(&wanted.backend_options) {
+                wanted.backend_options = newer;
+            }
+        }
+        Dlss::instance(&wanted).unwrap_or_else(|| wgpu::Instance::new(wanted))
     }
 
     /// Waits for the graphics card, and copies a buffer that can be mapped.
@@ -270,6 +320,13 @@ impl Gpu {
             };
             line(format!("| {name} | {supported} | {purpose} |"));
         }
+        line(String::new());
+        let how = if small::fits(&self.adapter) {
+            "a compute shader where they are tiny, and by the card's own triangle drawing elsewhere"
+        } else {
+            "the card's own triangle drawing. Drawing tiny ones faster needs 64-bit buffer atomics and 9 buffers per shader"
+        };
+        line(format!("Virtualized geometry draws triangles with {how}."));
         out
     }
 }

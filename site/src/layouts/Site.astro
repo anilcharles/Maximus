@@ -5,7 +5,7 @@ import '../styles/site.css';
 import { REPO, url } from '../engine';
 interface Props { title: string; description: string }
 const { title, description } = Astro.props;
-const links = [['#editor', 'The editor'], ['#gallery', 'Gallery'], ['assets/', 'Assets'], ['docs/', 'Docs']];
+const links = [['features/', 'Features'], ['docs/', 'Docs'], ['download/', 'Download']];
 const here = Astro.url.pathname.replace(/\/?$/, '/');
 const picture = new URL(url('img/social.jpg'), Astro.site);
 ---
@@ -14,7 +14,8 @@ const picture = new URL(url('img/social.jpg'), Astro.site);
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#eef3f6">
 <title>{title}</title>
 <meta name="description" content={description}>
 <meta property="og:title" content={title}>
@@ -26,16 +27,18 @@ const picture = new URL(url('img/social.jpg'), Astro.site);
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top wrap">
-  <a class="brand" href={url()}><img src={url('img/logo.svg')} width="36" height="36" alt="">Maximus</a>
+  <a class="brand" href={url()} aria-label="Maximus, home"><svg width="28" height="25" viewBox="92 108 328 296" aria-hidden="true"><path fill="#FF7A00" d="M92 108 168 184V404H92Z" /><path fill="#FFA033" d="M168 184 256 272V380L168 292Z" /><path fill="#D95300" d="M344 184 256 272V380L344 292Z" /><path fill="#FF7A00" d="M420 108 344 184V404H420Z" /></svg><span aria-hidden="true">aximus</span></a>
   <nav aria-label="Main">
-    {links.map(([path, name]) => <a href={url(path)} aria-current={here === url(path) ? 'page' : undefined}>{name}</a>)}
+    {links.map(([path, name]) => <a href={url(path)} aria-current={here === url(path) ? 'page' : here.startsWith(url(path)) ? 'true' : undefined}>{name}</a>)}
     <a href={REPO}>GitHub</a>
   </nav>
 </header>
 <main id="main"><slot /></main>
-<footer class="wrap">
-  <span>Maximus, a modern Rust game engine, built with AI</span>
-  <span><a href={REPO}>Source code</a> · <a href={REPO + '/issues'}>Report a problem</a></span>
+<footer>
+  <div class="wrap">
+    <span>Maximus, an open-source game engine, written in Rust and built with AI</span>
+    <span class="links"><a href={REPO}>Source code</a><a href={REPO + '/blob/main/LICENSE'}>MIT License</a><a href={REPO + '/issues'}>Report a problem</a></span>
+  </div>
 </footer>
 </body>
 </html>

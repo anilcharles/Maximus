@@ -9,7 +9,7 @@ use egui::{
 use crate::{
     cameras::{F_STOPS, FILMBACKS, LENSES},
     document::{Object, Shape},
-    editor::{Command, Editor, Play, View},
+    editor::{Command, Editor, Mode, Play, View},
     editor_ui::{COMMAND, SHIFT, label_at},
     icons,
     walk::{
@@ -31,6 +31,15 @@ fn pilot_keys() -> String {
 
 /// The height of the line with the name above the picture of a camera.
 pub const PREVIEW_TITLE: f32 = 24.0;
+
+/// How many times as bright as white lamps and the sun can get on the screen. Some screens promise more
+/// than they can show.
+pub const HDR_LIMITS: [Option<f32>; 6] =
+    [None, Some(1.5), Some(2.0), Some(3.0), Some(4.0), Some(6.0)];
+
+pub fn hdr_limit_text(limit: Option<f32>) -> String {
+    limit.map_or("Automatic".into(), |limit| format!("Up to {limit}x White"))
+}
 
 impl Editor {
     /// The menu of the viewport, which is about what it looks through.
@@ -77,10 +86,39 @@ impl Editor {
         if menu_item(ui, "VSync", "", self.vsync, true) {
             self.vsync = !self.vsync;
         }
+        self.hdr_item(ui);
         self.camera_speeds(ui);
         let open = self.pictures.asks_size;
         if menu_item(ui, "High Resolution Screenshot…", "", open, true) {
             self.commands.push(Command::ShowScreenshot);
+        }
+    }
+
+    /// In several menus.
+    pub fn hdr_item(&mut self, ui: &mut Ui) {
+        let makes_up = self.most_frames > 1 && self.settings.frames > 1;
+        let hint = match self.can_hdr {
+            false => "Not on this screen",
+            true if makes_up && self.mode() == Mode::Realtime => "Not with Frame Generation",
+            true => "",
+        };
+        if menu_item(ui, "HDR", hint, self.hdr && self.can_hdr, self.can_hdr) {
+            self.hdr = !self.hdr;
+        }
+        if self.hdr && self.can_hdr {
+            sub_menu(ui, "HDR Highlights", |ui| {
+                for limit in HDR_LIMITS {
+                    if menu_item(
+                        ui,
+                        &hdr_limit_text(limit),
+                        "",
+                        self.hdr_limit == limit,
+                        true,
+                    ) {
+                        self.hdr_limit = limit;
+                    }
+                }
+            });
         }
     }
 
@@ -127,7 +165,7 @@ impl Editor {
                 ui.set_width(270.0);
                 let walk = &mut self.walk;
                 let changed = walk.speed != USUAL_SPEED;
-                let reset = wide_property(ui, "Camera speed", 90.0, changed, |ui| {
+                let reset = wide_property(ui, "Camera Speed", 90.0, changed, |ui| {
                     let (limits, usual) = (SLOWEST..=FASTEST, Some(USUAL_SPEED));
                     value_bar(ui, &mut walk.speed, limits, true, " m/s", usual)
                         .on_hover_text(format!("How fast W A S D move the view. {BAR_HINT}"));
@@ -136,7 +174,7 @@ impl Editor {
                     walk.speed = USUAL_SPEED;
                 }
                 let changed = walk.scrolling != USUAL_SCROLLING;
-                let reset = wide_property(ui, "Scroll speed", 90.0, changed, |ui| {
+                let reset = wide_property(ui, "Scroll Speed", 90.0, changed, |ui| {
                     let (limits, usual) = (LEAST_SCROLLING..=MOST_SCROLLING, USUAL_SCROLLING);
                     value_bar(ui, &mut walk.scrolling, limits, true, "×", Some(usual))
                         .on_hover_text(format!(
@@ -202,7 +240,7 @@ impl Editor {
             self.item(ui, "Render…", "", true, Command::ShowQueue(Some(index)));
             menu_line(ui);
         }
-        self.item(ui, "Look at Selected", "F", true, Command::Focus);
+        self.item(ui, "Focus on Selected", "F", true, Command::Focus);
         menu_line(ui);
         self.item(ui, "Rename", "F2", editable, Command::Rename);
         let keys = format!("{COMMAND}D");
@@ -210,6 +248,8 @@ impl Editor {
         self.item(ui, "Hide or Show", "H", editable, Command::HideSelected);
         menu_line(ui);
         self.object_folder_menu(ui, editable);
+        menu_line(ui);
+        self.reuse_menu(ui, editable);
         menu_line(ui);
         self.item(ui, "Delete", "Delete", editable, Command::Delete);
     }
@@ -390,6 +430,23 @@ impl Editor {
         const NAMES: f32 = 128.0;
         section(ui, "Camera", |ui| {
             let usual = Object::new(Shape::Camera);
+            let reset = wide_property(ui, "Picture", NAMES, camera.panorama, |ui| {
+                let chosen = Some(usize::from(camera.panorama));
+                if let Some(clicked) = choices(ui, &["Frame", "360°"], chosen) {
+                    camera.panorama = clicked == 1;
+                }
+            });
+            if reset {
+                camera.panorama = false;
+            }
+            if camera.panorama {
+                ui.label(soft(
+                    "The Render Queue saves everything around the camera, to look around in on the web, \
+                     on a phone or with a headset. It is always path traced. The horizon is in its \
+                     middle, in the direction where the camera looks.",
+                ));
+                return self.camera_buttons(ui, index);
+            }
             let changed = camera.filmback != usual.filmback;
             let reset = wide_property(ui, "Filmback", NAMES, changed, |ui| {
                 let button = drop_button(ui, camera.filmback.name());
@@ -432,6 +489,16 @@ impl Editor {
                 let about = "From left to right. It follows from the sensor and the focal length.";
                 ui.label(soft(text)).on_hover_text(about);
             });
+            let changed = camera.straight;
+            let reset = wide_property(ui, "Straight Verticals", NAMES, changed, |ui| {
+                check(ui, &mut camera.straight, "").on_hover_text(
+                    "Keeps the edges of buildings upright when the camera looks up or down, as in \
+                     architectural photos. Up to 45°.",
+                );
+            });
+            if reset {
+                camera.straight = false;
+            }
             let changed = camera.f_stop != usual.f_stop;
             let reset = wide_property(ui, "Aperture", NAMES, changed, |ui| {
                 value_bar(
@@ -467,26 +534,30 @@ impl Editor {
             if reset {
                 camera.focus = usual.focus;
             }
-            ui.add_space(4.0);
-            let width = (ui.available_width() - 20.0 - 6.0) / 2.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let piloted = self.piloted() == Some(index);
-                let (icon, name) = match piloted {
-                    true => (icons::LEAVE, "Stop Piloting"),
-                    false => (icons::PILOT, "Pilot"),
-                };
-                let pilot = wide_button(ui, icon, name, false, width);
-                if pilot.on_hover_text(pilot_keys()).clicked() {
-                    let command = Command::Pilot((!piloted).then_some(index));
-                    self.commands.push(command);
-                }
-                let render = wide_button(ui, icons::PICTURE, "Render…", false, width);
-                let about = "Opens the Render Queue with only this camera ticked";
-                if render.on_hover_text(about).clicked() {
-                    self.commands.push(Command::ShowQueue(Some(index)));
-                }
-            });
+            self.camera_buttons(ui, index);
+        });
+    }
+
+    fn camera_buttons(&mut self, ui: &mut Ui, index: usize) {
+        ui.add_space(4.0);
+        let width = (ui.available_width() - 20.0 - 6.0) / 2.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let piloted = self.piloted() == Some(index);
+            let (icon, name) = match piloted {
+                true => (icons::LEAVE, "Stop Piloting"),
+                false => (icons::PILOT, "Pilot"),
+            };
+            let pilot = wide_button(ui, icon, name, false, width);
+            if pilot.on_hover_text(pilot_keys()).clicked() {
+                let command = Command::Pilot((!piloted).then_some(index));
+                self.commands.push(command);
+            }
+            let render = wide_button(ui, icons::PICTURE, "Render…", false, width);
+            let about = "Opens the Render Queue with only this camera ticked";
+            if render.on_hover_text(about).clicked() {
+                self.commands.push(Command::ShowQueue(Some(index)));
+            }
         });
     }
 

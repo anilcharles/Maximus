@@ -19,9 +19,9 @@ use crate::{
 };
 
 /// The grids around the camera. Must match `PROBE_LEVELS` in common.wgsl.
-pub const LEVELS: usize = 3;
+pub const LEVELS: usize = 5;
 /// How far apart the probes of each grid are, in meters.
-const SPACING: [f32; LEVELS] = [0.6, 1.8, 5.4];
+const SPACING: [f32; LEVELS] = [0.6, 1.8, 5.4, 16.2, 48.6];
 /// The probes of a grid along x, y and z. Powers of two. Must match the shaders, like all below.
 const COUNT: IVec3 = IVec3::new(16, 8, 16);
 const PROBES: u32 = (COUNT.x * COUNT.y * COUNT.z) as u32 * LEVELS as u32;
@@ -46,7 +46,10 @@ const CHOSEN: [u32; 2] = [PER_FRAME / 4, PER_FRAME];
 /// much longer to find their way through it. Light then follows changes later.
 const MANY_OBJECTS: u32 = 200_000;
 /// With demand, how many earlier frames still count: while something moves, and otherwise.
-const REMEMBERED_FRAMES: [u32; 2] = [12, REMEMBERED[2] * TURNS];
+const REMEMBERED_FRAMES: [u32; 2] = [12, 720];
+/// With demand, for how many frames an edit is new. The picture needs few of the widest grids, so this is
+/// less than all of them in turn.
+const EDITED_CHOICES: u32 = 36;
 /// With demand, how many earlier times always count: after an edit, and otherwise.
 const LEAST_REMEMBERED: [u32; 2] = [1, 3];
 /// The directions that the picture asks a probe for: a tile of light without its edge.
@@ -88,14 +91,10 @@ impl Textures {
     }
 }
 
-/// Starts out as zeros.
+/// `count` things of so many `bytes`, which start out as zeros.
 fn storage(device: &wgpu::Device, label: &str, count: u32, bytes: u32) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: u64::from(count) * u64::from(bytes),
-        usage: BufferUsages::STORAGE,
-        mapped_at_creation: false,
-    })
+    let size = u64::from(count) * u64::from(bytes);
+    gfx::empty_buffer(device, label, size, BufferUsages::STORAGE)
 }
 
 struct Step {
@@ -135,6 +134,8 @@ pub struct Probes {
     lights: Option<Settings>,
     /// For how many more frames an edit is still new to some probes.
     edited: u32,
+    /// The same while the picture decides which are lit.
+    edited_choices: u32,
 }
 
 /// What the probes are bound to, besides their own things.
@@ -177,6 +178,7 @@ impl Probes {
             lights: None,
             // The first light has not bounced yet, so it should soon be forgotten.
             edited: (FIRST_ROUNDS - 2) * TURNS,
+            edited_choices: 0,
         }
     }
 
@@ -221,6 +223,7 @@ impl Probes {
     fn outdate(&mut self) {
         self.lit = None;
         self.edited = EDITED_ROUNDS * TURNS;
+        self.edited_choices = EDITED_CHOICES;
     }
 
     /// Lights all probes many times again before the next picture, as the first time.
@@ -263,7 +266,8 @@ impl Probes {
     /// Call this only after the first turns, and after `prepare_demand`.
     pub fn next_choice(&mut self, still: bool, objects: u32) -> [u32; 4] {
         self.by_demand = true;
-        let edited = usize::from(self.edited > 0);
+        let edited = usize::from(self.edited_choices > 0);
+        self.edited_choices = self.edited_choices.saturating_sub(1);
         self.edited = self.edited.saturating_sub(1);
         let remembered = REMEMBERED_FRAMES[usize::from(still && edited == 0)];
         let chosen = match objects > MANY_OBJECTS {
@@ -288,6 +292,7 @@ impl Probes {
         [first, PER_FRAME, remembered, 0]
     }
 
+    /// Lights the probes whose turn it is, and with `by_demand` chooses them first.
     pub fn update(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
         let demand = self.demand.as_ref().filter(|_| self.by_demand);
         let (choosing, steps) = match demand {
@@ -461,27 +466,16 @@ fn create_steps(
     let found = (1, buffers.rays.as_entire_binding());
     let states = (2, textures.states.as_entire_binding());
     let followed: Vec<_> = [
-        (1, world.tlas.as_binding()),
-        (2, data.objects.as_entire_binding()),
-        (3, data.materials.as_entire_binding()),
-        (4, world.meshes.as_entire_binding()),
-        (5, data.vertices.as_entire_binding()),
-        (6, data.indices.as_entire_binding()),
-        (7, data.lights.as_entire_binding()),
         (8, buffers.rays.as_entire_binding()),
         (13, view(&textures.light)),
         (14, view(&textures.distance)),
         (15, textures.states.as_entire_binding()),
         (16, wgpu::BindingResource::Sampler(sampler)),
-        (23, data.uvs.as_entire_binding()),
-        (24, view(&data.colors)),
-        (25, view(&data.values)),
-        (26, wgpu::BindingResource::Sampler(&data.image_sampler)),
-        (27, data.parameters.as_entire_binding()),
         (20, view(&panorama.view)),
         (21, wgpu::BindingResource::Sampler(&panorama.sampler)),
     ]
     .into_iter()
+    .chain(world.bindings(data))
     .chain(asked)
     .collect();
     [

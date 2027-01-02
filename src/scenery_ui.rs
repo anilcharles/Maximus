@@ -9,7 +9,9 @@ use crate::{
     editor::Editor,
     file_window::Purpose,
     heights::{self, HeightMap},
+    sculpt::Sculpted,
     sky::{LOOKS, Look},
+    sound_ui::echo_rows,
     terrain::{self, Terrain},
     volumes::{self, VolumeSettings},
     widgets::{
@@ -30,10 +32,7 @@ fn limits([low, high]: [f32; 2]) -> std::ops::RangeInclusive<f32> {
 impl Editor {
     /// The inspector's section for a terrain. `index` is its place among the objects.
     pub fn terrain_section(&mut self, ui: &mut Ui, index: usize, object: &mut Object) {
-        let Some(known) = object
-            .ground()
-            .map(|terrain| Terrain::from(terrain.clone()))
-        else {
+        let Some(known) = object.ground().map(|terrain| (**terrain).clone()) else {
             return;
         };
         let usual = Terrain::default();
@@ -80,7 +79,7 @@ impl Editor {
                     "How wide the level ground along the river is, in meters",
                 ),
                 (
-                    "River bed",
+                    "River Bed",
                     &mut new.river,
                     usual.river,
                     terrain::RIVER,
@@ -119,6 +118,9 @@ impl Editor {
                     "So large, its points are {spacing:.1} m apart."
                 )));
             }
+            if self.sculpt_rows(ui, !new.sculpted.is_empty()) {
+                new.sculpted = Sculpted::default();
+            }
             if object.material.is_none() {
                 ui.label(soft(
                     "It has one color. Give it a material with the nodes Slope and World Aligned \
@@ -135,7 +137,15 @@ impl Editor {
             }
         });
         if !is_held && new != known {
-            object.terrain = Some(new.into());
+            // Without what was shaped, the hills don't have to be made again.
+            let ground = object
+                .terrain
+                .as_ref()
+                .map(|known| known.without_sculpting());
+            object.terrain = match ground {
+                Some(ground) if *ground == new => Some(ground),
+                _ => Some(new.into()),
+            };
         }
     }
 
@@ -257,7 +267,7 @@ pub fn volume_sections(ui: &mut Ui, volume: &mut VolumeSettings) {
     section(ui, "Volume", |ui| {
         ui.label(soft(
             "While the camera is in this box, the picture has what is set here instead of what is \
-             in the World tab.",
+             in the World tab, and sounds have its echo.",
         ));
         flag(ui, "Everywhere", &mut volume.everywhere, usual.everywhere);
         if !volume.everywhere {
@@ -297,6 +307,9 @@ pub fn volume_sections(ui: &mut Ui, volume: &mut VolumeSettings) {
             look_rows(ui, look, &Look::default());
         }
     });
+    section(ui, "Sound", |ui| {
+        echo_rows(ui, &mut volume.echo, &mut volume.outside);
+    });
 }
 
 /// A number that only counts with its check box on.
@@ -327,7 +340,7 @@ pub fn look_rows(ui: &mut Ui, look: &mut Look, usual: &Look) {
     if reset {
         *look = *usual;
     }
-    flag(ui, "Film tones", &mut look.film_tone, usual.film_tone);
+    flag(ui, "Film Tones", &mut look.film_tone, usual.film_tone);
     for (name, value, usual, limits) in [
         ("Bloom", &mut look.bloom, usual.bloom, 0.0..=1.0),
         ("Contrast", &mut look.contrast, usual.contrast, 0.5..=2.0),

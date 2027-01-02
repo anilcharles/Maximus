@@ -92,6 +92,7 @@ struct Column {
     values: Vec<Vec4>,
 }
 
+/// Works out nodes for many points at once, each node only once.
 struct Evaluator<'a> {
     graph: &'a Graph,
     points: &'a Points<'a>,

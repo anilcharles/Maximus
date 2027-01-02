@@ -10,14 +10,14 @@ use std::{
     borrow::Cow,
     sync::{
         Arc,
-        atomic::{AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
 };
 
 use wgpu::{BufferUsages as Usage, TextureFormat as Format};
 
 use crate::{
-    gfx::{self, view},
+    gfx::{self, Readback, view},
     model::{Image, decompress},
     profiler::Profiler,
 };
@@ -45,16 +45,12 @@ const MOST_LOADED: usize = 128;
 const IN_USE: u32 = 30;
 /// Numbers at the start of the table. Must match read.wgsl.
 const HEADER: u32 = 4;
+/// The number of this maker of graphics cards.
+const NVIDIA: u32 = 0x10de;
 /// Lists that can be on their way at once. A graphics card is up to this many frames behind.
 const READBACKS: usize = 3;
 /// What the pixels of the G-buffer ask for.
 pub const WANTED_FORMAT: Format = Format::R32Uint;
-
-/// The states of a `Readback`.
-const FREE: usize = 0;
-const COPIED: usize = 1;
-const MAPPING: usize = 2;
-const MAPPED: usize = 3;
 
 /// A version of a shader that reads tiles. `source` includes graph.wgsl.
 pub fn with_tiles(source: &str) -> String {
@@ -247,12 +243,6 @@ impl Residents {
     }
 }
 
-/// A list on its way back from the graphics card.
-struct Readback {
-    buffer: wgpu::Buffer,
-    state: Arc<AtomicUsize>,
-}
-
 /// Tells one `VirtualTextures` from the next.
 static MADE: AtomicU32 = AtomicU32::new(1);
 
@@ -326,19 +316,13 @@ impl VirtualTextures {
         let is_software = device.adapter_info().device_type == wgpu::DeviceType::Cpu;
         let anisotropy = if is_software { 1 } else { ANISOTROPY };
         numbers[2] = f32::from(anisotropy).to_bits();
+        // Seen on an RTX 5070 Ti. With the other way, the test differed there and not on a Mac.
+        numbers[3] = u32::from(device.adapter_info().vendor == NVIDIA);
         for (index, (first, levels)) in table.images.iter().enumerate() {
             let start = HEADER as usize + index * 2;
             numbers[start..start + 2].copy_from_slice(&[*first, *levels]);
         }
         let bytes = u64::from(table.length.div_ceil(32)) * 4;
-        let buffer = |label, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: bytes,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
         let module = gfx::shader(
             device,
             "gather tiles",
@@ -353,13 +337,14 @@ impl VirtualTextures {
             values,
             per_row,
             pipeline: gfx::compute_pipeline(device, "gather tiles", &module, "main"),
-            asked: buffer(
+            asked: gfx::empty_buffer(
+                device,
                 "asked tiles",
+                bytes,
                 Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
             ),
-            readbacks: std::array::from_fn(|_| Readback {
-                buffer: buffer("asked tiles readback", Usage::MAP_READ | Usage::COPY_DST),
-                state: Arc::new(AtomicUsize::new(FREE)),
+            readbacks: std::array::from_fn(|_| {
+                Readback::new(device, "asked tiles readback", bytes)
             }),
             waiting: Vec::new(),
             grown: false,
@@ -487,9 +472,8 @@ impl VirtualTextures {
         profiler: &mut Option<&mut Profiler>,
         wanted: &Wanted,
     ) {
-        let is_free = |readback: &Readback| readback.state.load(Ordering::Acquire) == FREE;
         // If the graphics card is behind, the next frame asks for the same.
-        let Some(index) = self.readbacks.iter().position(is_free) else {
+        let Some(index) = self.readbacks.iter().position(Readback::is_free) else {
             return;
         };
         encoder.clear_buffer(&self.asked, 0, None);
@@ -502,24 +486,14 @@ impl VirtualTextures {
             &wanted.bindings,
             (texture.width(), texture.height()),
         );
-        let readback = &self.readbacks[index];
-        encoder.copy_buffer_to_buffer(&self.asked, 0, &readback.buffer, 0, self.asked.size());
-        readback.state.store(COPIED, Ordering::Release);
+        self.readbacks[index].copy(encoder, &self.asked);
         self.waiting.push(index);
     }
 
     /// Call after submitting what `gather` recorded.
     pub fn submitted(&self) {
         for readback in &self.readbacks {
-            if readback.state.load(Ordering::Acquire) != COPIED {
-                continue;
-            }
-            readback.state.store(MAPPING, Ordering::Release);
-            let state = readback.state.clone();
-            (readback.buffer).map_async(wgpu::MapMode::Read, .., move |result| {
-                let next = if result.is_ok() { MAPPED } else { FREE };
-                state.store(next, Ordering::Release);
-            });
+            readback.submitted();
         }
     }
 
@@ -531,24 +505,17 @@ impl VirtualTextures {
         let mut complete = 0;
         while let Some(&index) = self.waiting.first() {
             let readback = &self.readbacks[index];
-            match readback.state.load(Ordering::Acquire) {
-                COPIED | MAPPING => break,
-                MAPPED => {
-                    let bits: Vec<u32> = (readback.buffer.get_mapped_range(..).ok())
-                        .map(|bytes| bytemuck::pod_collect_to_vec(&bytes))
-                        .unwrap_or_default();
-                    readback.buffer.unmap();
-                    readback.state.store(FREE, Ordering::Release);
-                    match self.load(queue, tiles_in(&bits), most) {
-                        true => complete += 1,
-                        false => complete = 0,
-                    }
-                    if self.residents.is_short {
-                        self.grow(device, queue);
-                    }
+            if let Some(bits) = readback.take() {
+                match self.load(queue, tiles_in(&bits), most) {
+                    true => complete += 1,
+                    false => complete = 0,
                 }
-                // It failed.
-                _ => {}
+                if self.residents.is_short {
+                    self.grow(device, queue);
+                }
+            } else if !readback.is_free() {
+                // Still on its way. One that is free failed.
+                break;
             }
             self.waiting.remove(0);
         }

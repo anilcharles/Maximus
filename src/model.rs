@@ -1,6 +1,11 @@
 //! Reading 3D models from glTF and FBX files, with their images.
 
-use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use glam::{Affine2, Mat3, Mat4, Quat, Vec3};
 use gltf::{image::Format, material::AlphaMode, mesh::Mode};
@@ -82,7 +87,17 @@ fn coarser<'a>(names: impl Iterator<Item = &'a str>) -> Vec<bool> {
 const ONE_LEVEL: &str =
     "Only the most detailed level of each object with levels of detail is shown.";
 const NO_SHAPES: &str = "Its shape keys, such as those of a face, are left out.";
+const SEE_THROUGH: &str = "Its see-through parts are either solid or left out.";
+const NO_GLOW: &str = "Its glow is left out.";
+const NO_GLOW_IMAGES: &str = "The images of what glows are left out.";
 const NO_TRIANGLES: &str = "it has no triangles";
+
+/// Says once that something in a file is not shown.
+fn note(notes: &mut Vec<&'static str>, text: &'static str) {
+    if !notes.contains(&text) {
+        notes.push(text);
+    }
+}
 
 /// A square image, followed by versions of it that are each half as large.
 ///
@@ -151,7 +166,7 @@ impl Image {
         let mut levels = vec![image.into_raw()];
         let mut size = size as usize;
         while size > 1 {
-            let next = halved(&levels[levels.len() - 1], size, is_color);
+            let next = halved(&levels[levels.len() - 1], size, is_color, cutoff > 0.0);
             levels.push(next);
             size /= 2;
         }
@@ -317,23 +332,34 @@ fn keep_solid(pixels: &mut [u8], cutoff: f32, solid: f32) {
     }
 }
 
-/// The average of every 2 x 2 pixels.
-fn halved(pixels: &[u8], size: usize, is_color: bool) -> Vec<u8> {
+/// The average of every 2 x 2 pixels. If the image has holes, what color they have counts for nothing:
+/// it is often black, and would make leaves darker in the distance.
+fn halved(pixels: &[u8], size: usize, is_color: bool, has_holes: bool) -> Vec<u8> {
     let half = size / 2;
     let mut out = Vec::with_capacity(half * half * 4);
     for y in 0..half {
         for x in 0..half {
+            let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dy]| {
+                let first = ((y * 2 + dy) * size + x * 2 + dx) * 4;
+                [0, 1, 2, 3].map(|channel| f32::from(pixels[first + channel]))
+            });
             for channel in 0..4 {
-                let at = |dx, dy| {
-                    let value = pixels[((y * 2 + dy) * size + x * 2 + dx) * 4 + channel];
-                    f32::from(value)
+                let weights = four.map(|pixel| match has_holes && channel < 3 {
+                    true => pixel[3] + 0.001,
+                    false => 1.0,
+                });
+                let average = |value: fn(f32) -> f32| {
+                    let parts = four.iter().zip(weights);
+                    let sum: f32 = parts
+                        .map(|(pixel, weight)| value(pixel[channel]) * weight)
+                        .sum();
+                    sum / weights.iter().sum::<f32>()
                 };
-                let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
                 // Light adds up, and the numbers of a color are close to its square root.
                 out.push(if is_color {
-                    (four.iter().map(|v| v * v).sum::<f32>() / 4.0).sqrt() + 0.5
+                    average(|v| v * v).sqrt() + 0.5
                 } else {
-                    four.iter().sum::<f32>() / 4.0 + 0.5
+                    average(|v| v) + 0.5
                 } as u8);
             }
         }
@@ -394,6 +420,22 @@ fn dull(material: &gltf::Material) -> f32 {
     (1.0 - factor * brightest).clamp(0.0, 1.0) as f32
 }
 
+/// How brightly it glows, by color. Its strength is in an extension, and is 1 without that.
+fn glow(material: &gltf::Material) -> Vec3 {
+    Vec3::from(material.emissive_factor()) * material.emissive_strength().unwrap_or(1.0)
+}
+
+/// If it becomes something that glows, which has neither a color of its own nor images. What only
+/// glimmers stays as it is, and so does what has images of its color or of where it glows.
+fn glows(material: &gltf::Material) -> bool {
+    let surface = material.pbr_metallic_roughness();
+    let has_image = surface
+        .base_color_texture()
+        .or(material.emissive_texture())
+        .is_some();
+    !has_image && glow(material).max_element() >= 0.1
+}
+
 /// If images say where `translucent` and `dull` apply. Without them, that is everywhere.
 fn has_leaf_images(material: &gltf::Material) -> bool {
     [
@@ -419,7 +461,9 @@ fn has_leaf_images(material: &gltf::Material) -> bool {
 struct Known<'a> {
     data: &'a [gltf::image::Data],
     images: Vec<Arc<Image>>,
-    places: HashMap<usize, usize>,
+    /// By the image in the file, and the alpha that its simpler versions keep if it is a color. An
+    /// image that is a color here and bumps there is needed twice.
+    places: HashMap<(usize, Option<u32>), usize>,
     cache: Option<&'a TextureCache>,
     /// The cache has new files.
     has_written: bool,
@@ -433,14 +477,15 @@ impl Known<'_> {
         cutoff: f32,
     ) -> Result<usize, String> {
         let source = texture.source().index();
-        if let Some(&place) = self.places.get(&source) {
+        let key = (source, is_color.then_some(cutoff.to_bits()));
+        if let Some(&place) = self.places.get(&key) {
             return Ok(place);
         }
         let data = self.data.get(source).ok_or("an image is missing")?;
         let (image, is_new) = Image::cached(rgba(data)?, is_color, cutoff, self.cache);
         self.has_written |= is_new;
         self.images.push(Arc::new(image));
-        self.places.insert(source, self.images.len() - 1);
+        self.places.insert(key, self.images.len() - 1);
         Ok(self.images.len() - 1)
     }
 
@@ -469,6 +514,11 @@ impl Known<'_> {
             )?,
             cutoff,
         };
+        if glows(material) {
+            let glow = glow(material);
+            let strength = glow.max_element();
+            return Ok(Material::glowing(glow / strength, strength));
+        }
         Ok(Material {
             color: Vec3::new(r, g, b),
             roughness: surface.roughness_factor(),
@@ -512,15 +562,10 @@ impl Model {
         };
         let nodes = Nodes::new(&document, &scene)?;
         let mut notes = Vec::new();
-        let mut note = |text| {
-            if !notes.contains(&text) {
-                notes.push(text);
-            }
-        };
         let roots: Vec<_> = scene.nodes().collect();
         let is_coarser = coarser(roots.iter().map(|node| node.name().unwrap_or_default()));
         if is_coarser.contains(&true) {
-            note(ONE_LEVEL);
+            note(&mut notes, ONE_LEVEL);
         }
         let skeletons = nodes.skeletons(&document, &roots, &is_coarser);
         // The parts of a root. With a rig, they are as they were before the bones moved them.
@@ -536,28 +581,38 @@ impl Model {
                     .map(|child| child.name().unwrap_or_default());
                 for (child, is_coarser) in node.children().zip(coarser(names)) {
                     if is_coarser {
-                        note(ONE_LEVEL);
+                        note(&mut notes, ONE_LEVEL);
                     } else {
                         waiting.push((child, place));
                     }
                 }
                 for primitive in node.mesh().iter().flat_map(|mesh| mesh.primitives()) {
                     if primitive.mode() != Mode::Triangles {
-                        note("Its points, lines and strips of triangles are left out.");
+                        note(
+                            &mut notes,
+                            "Its points, lines and strips of triangles are left out.",
+                        );
                         continue;
                     }
                     let material = primitive.material();
                     if material.alpha_mode() == AlphaMode::Blend {
-                        note("Its see-through parts are either solid or left out.");
+                        note(&mut notes, SEE_THROUGH);
                     }
                     if has_leaf_images(&material) {
-                        note("Its images of what shines through or mirrors less are left out.");
+                        note(
+                            &mut notes,
+                            "Its images of what shines through or mirrors less are left out.",
+                        );
                     }
-                    if material.emissive_factor() != [0.0; 3] {
-                        note("Its glow is left out.");
+                    if material.emissive_texture().is_some()
+                        && material.emissive_factor() != [0.0; 3]
+                    {
+                        note(&mut notes, NO_GLOW_IMAGES);
+                    } else if glow(&material) != Vec3::ZERO && !glows(&material) {
+                        note(&mut notes, NO_GLOW);
                     }
                     if primitive.morph_targets().next().is_some() {
-                        note(NO_SHAPES);
+                        note(&mut notes, NO_SHAPES);
                     }
                     let mesh = match &mut rig {
                         Some(rig) => {
@@ -828,6 +883,19 @@ fn read_channel(
     }
 }
 
+/// The other files that a model can't be without, in the order in which they are read.
+pub fn other_files(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let failed = |error: String| format!("Could not read {}: {error}", path.display());
+    let ending = path.extension().unwrap_or_default();
+    let files = if ending.eq_ignore_ascii_case("fbx") {
+        Model::open(path, TextureCache::of_this_computer().as_ref())?.files
+    } else {
+        let model = gltf::Gltf::open(path).map_err(|error| failed(error.to_string()))?;
+        files_beside(path, &model.document)
+    };
+    Ok(files.into_iter().map(Stamp::path).collect())
+}
+
 /// The files with points and images that a glTF file names.
 fn files_beside(path: &Path, document: &gltf::Document) -> Vec<Stamp> {
     let buffers = document
@@ -956,6 +1024,7 @@ fn mesh(
         mesh.skin = skin.collect();
     }
     mesh.two_sided = material.double_sided();
+    mesh.name = material.name().unwrap_or_default().to_owned();
     Ok(mesh)
 }
 
@@ -1123,6 +1192,234 @@ pub mod tests {
         path
     }
 
+    /// Someone 1.8 m tall made of boxes, with the bones and names of Mixamo, arms out to the sides, who looks
+    /// along z. They stand in "Idle" and walk 1.5 m in a second in "Walk".
+    pub fn write_person(name: &str) -> PathBuf {
+        use glam::{Mat4, Quat, Vec3, vec3};
+        let dir = std::env::temp_dir().join(format!("maximus-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // The bone, what it hangs on, where it is, and the ends of its box.
+        type Part = (&'static str, usize, [f32; 3], [f32; 3], [f32; 3]);
+        let mut parts: Vec<Part> = vec![
+            (
+                "Hips",
+                0,
+                [0.0, 1.0, 0.0],
+                [-0.16, 0.9, -0.1],
+                [0.16, 1.08, 0.1],
+            ),
+            (
+                "Spine",
+                0,
+                [0.0, 1.1, 0.0],
+                [-0.17, 1.08, -0.11],
+                [0.17, 1.45, 0.11],
+            ),
+            (
+                "Head",
+                1,
+                [0.0, 1.5, 0.0],
+                [-0.09, 1.5, -0.1],
+                [0.09, 1.8, 0.1],
+            ),
+        ];
+        for (left, side) in [(true, 1.0), (false, -1.0)] {
+            let own =
+                |left_name: &'static str, right_name| if left { left_name } else { right_name };
+            let first = parts.len();
+            let across = |near: f32, far: f32, y: [f32; 2], z: [f32; 2]| {
+                let x = [near * side, far * side];
+                let low = [x[0].min(x[1]), y[0], z[0]];
+                (low, [x[0].max(x[1]), y[1], z[1]])
+            };
+            let mut add = |name, on, at: [f32; 3], (low, high): ([f32; 3], [f32; 3])| {
+                parts.push((name, on, [at[0] * side, at[1], at[2]], low, high));
+            };
+            let (arm, leg) = ([1.36, 1.46], [-0.05, 0.05]);
+            add(
+                own("LeftArm", "RightArm"),
+                1,
+                [0.2, 1.41, 0.0],
+                across(0.2, 0.47, arm, leg),
+            );
+            add(
+                own("LeftForeArm", "RightForeArm"),
+                first,
+                [0.48, 1.41, 0.0],
+                across(0.48, 0.73, arm, leg),
+            );
+            add(
+                own("LeftUpLeg", "RightUpLeg"),
+                0,
+                [0.1, 0.92, 0.0],
+                across(0.03, 0.17, [0.5, 0.9], [-0.07, 0.07]),
+            );
+            add(
+                own("LeftLeg", "RightLeg"),
+                first + 2,
+                [0.1, 0.5, 0.0],
+                across(0.05, 0.15, [0.1, 0.5], leg),
+            );
+            add(
+                own("LeftFoot", "RightFoot"),
+                first + 3,
+                [0.1, 0.09, 0.0],
+                across(0.05, 0.15, [0.0, 0.09], [-0.07, 0.18]),
+            );
+        }
+        let mut data: Vec<u8> = Vec::new();
+        let (mut views, mut accessors) = (Vec::new(), Vec::new());
+        let mut add = |bytes: &[u8],
+                       component: u32,
+                       count: usize,
+                       kind: &str,
+                       ends: Option<[Vec3; 2]>| {
+            views.push(serde_json::json!({
+                "buffer": 0, "byteOffset": data.len(), "byteLength": bytes.len()
+            }));
+            data.extend(bytes);
+            data.resize(data.len().next_multiple_of(4), 0);
+            let mut accessor = serde_json::json!({
+                "bufferView": views.len() - 1, "componentType": component, "count": count, "type": kind
+            });
+            if let Some([low, high]) = ends {
+                let few = if kind == "SCALAR" { 1 } else { 3 };
+                accessor["min"] = serde_json::json!(low.to_array()[..few]);
+                accessor["max"] = serde_json::json!(high.to_array()[..few]);
+            }
+            accessors.push(accessor);
+            accessors.len() - 1
+        };
+        let (mut places, mut normals, mut joints) = (Vec::new(), Vec::new(), Vec::new());
+        let mut indices: Vec<u16> = Vec::new();
+        for (joint, (.., low, high)) in parts.iter().enumerate() {
+            let ends = [Vec3::from(*low), Vec3::from(*high)];
+            for axis in 0..3 {
+                for way in 0..2 {
+                    let first = places.len() as u16;
+                    for corner in 0..4 {
+                        let mut at = [0; 3];
+                        at[axis] = way;
+                        at[(axis + 1) % 3] = corner & 1;
+                        at[(axis + 2) % 3] = corner >> 1;
+                        places.push([0, 1, 2].map(|axis| ends[at[axis]][axis]));
+                        let mut normal = [0.0_f32; 3];
+                        normal[axis] = way as f32 * 2.0 - 1.0;
+                        normals.push(normal);
+                        joints.push([joint as u8, 0, 0, 0]);
+                    }
+                    let order = if way == 1 {
+                        [0, 1, 2, 2, 1, 3]
+                    } else {
+                        [0, 2, 1, 1, 2, 3]
+                    };
+                    indices.extend(order.map(|corner| first + corner));
+                }
+            }
+        }
+        let count = places.len();
+        let weights = vec![[1.0_f32, 0.0, 0.0, 0.0]; count];
+        let ends = Some([vec3(-0.73, 0.0, -0.11), vec3(0.73, 1.8, 0.18)]);
+        let places = add(bytemuck::cast_slice(&places), 5126, count, "VEC3", ends);
+        let normals = add(bytemuck::cast_slice(&normals), 5126, count, "VEC3", None);
+        let joints = add(bytemuck::cast_slice(&joints), 5121, count, "VEC4", None);
+        let weights = add(bytemuck::cast_slice(&weights), 5126, count, "VEC4", None);
+        let length = indices.len();
+        let indices = add(bytemuck::cast_slice(&indices), 5123, length, "SCALAR", None);
+        let inverse: Vec<_> = (parts.iter())
+            .map(|part| Mat4::from_translation(-Vec3::from(part.2)))
+            .collect();
+        let inverse = add(
+            bytemuck::cast_slice(&inverse),
+            5126,
+            parts.len(),
+            "MAT4",
+            None,
+        );
+        let times = [0.0_f32, 0.25, 0.5, 0.75, 1.0];
+        let ends = Some([Vec3::ZERO, Vec3::ONE]);
+        let times = add(bytemuck::cast_slice(&times), 5126, 5, "SCALAR", ends);
+        let way = [0.0, 0.25, 0.5, 0.75, 1.0].map(|part| vec3(0.0, 1.0, part * 1.5));
+        let way = add(bytemuck::cast_slice(&way), 5126, 5, "VEC3", None);
+        let mut samplers = vec![serde_json::json!({ "input": times, "output": way })];
+        let mut channels = vec![serde_json::json!({
+            "sampler": 0, "target": { "node": 0, "path": "translation" }
+        })];
+        let mut idle = Vec::new();
+        // Arms down, and legs that swing against each other.
+        let swings = [
+            ("LeftArm", -1.3, 0.0),
+            ("RightArm", 1.3, 0.0),
+            ("LeftUpLeg", 0.0, 0.5),
+            ("RightUpLeg", 0.0, -0.5),
+        ];
+        for (bone, down, swing) in swings {
+            let node = parts.iter().position(|part| part.0 == bone).unwrap();
+            let turns = [0.0, 1.0, 0.0, -1.0, 0.0]
+                .map(|part: f32| Quat::from_rotation_z(down) * Quat::from_rotation_x(part * swing));
+            let output = add(bytemuck::cast_slice(&turns), 5126, 5, "VEC4", None);
+            samplers.push(serde_json::json!({ "input": times, "output": output }));
+            let channel = serde_json::json!({
+                "sampler": samplers.len() - 1, "target": { "node": node, "path": "rotation" }
+            });
+            if swing == 0.0 {
+                idle.push(channel.clone());
+            }
+            channels.push(channel);
+        }
+        let mut nodes: Vec<_> = (parts.iter().enumerate())
+            .map(|(index, &(name, on, at, ..))| {
+                let from = if index == 0 {
+                    Vec3::ZERO
+                } else {
+                    Vec3::from(parts[on].2)
+                };
+                let below =
+                    (1..parts.len()).filter(|other| parts[*other].1 == index && index != *other);
+                let below: Vec<_> = below.collect();
+                let at = (Vec3::from(at) - from).to_array();
+                let mut node =
+                    serde_json::json!({ "name": format!("mixamorig:{name}"), "translation": at });
+                if !below.is_empty() {
+                    node["children"] = serde_json::json!(below);
+                }
+                node
+            })
+            .collect();
+        nodes.push(serde_json::json!({ "name": "Person", "mesh": 0, "skin": 0 }));
+        let file = serde_json::json!({
+            "asset": { "version": "2.0" }, "scene": 0,
+            "scenes": [{ "nodes": [0, parts.len()] }],
+            "nodes": nodes,
+            "meshes": [{ "primitives": [{
+                "attributes": { "POSITION": places, "NORMAL": normals, "JOINTS_0": joints, "WEIGHTS_0": weights },
+                "indices": indices
+            }] }],
+            "skins": [{ "joints": (0..parts.len()).collect::<Vec<_>>(), "inverseBindMatrices": inverse }],
+            "animations": [
+                { "name": "Idle", "channels": idle, "samplers": samplers },
+                { "name": "Walk", "channels": channels, "samplers": samplers }
+            ],
+            "buffers": [{ "uri": "person.bin", "byteLength": data.len() }],
+            "bufferViews": views, "accessors": accessors
+        });
+        fs::write(dir.join("person.bin"), &data).unwrap();
+        let path = dir.join("person.gltf");
+        fs::write(&path, file.to_string()).unwrap();
+        path
+    }
+
+    /// The same pillar, whose only material has a name.
+    pub fn write_pillar_of(name: &str, material: &str) -> PathBuf {
+        let path = write_pillar(name);
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["materials"] = serde_json::json!([{ "name": material }]);
+        file["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        fs::write(&path, file.to_string()).unwrap();
+        path
+    }
+
     #[test]
     fn a_character_of_several_meshes_is_one_and_old_scenes_keep_their_pieces() {
         let path = write_pillar("parts");
@@ -1250,6 +1547,53 @@ pub mod tests {
     }
 
     #[test]
+    fn an_image_that_is_used_in_two_ways_is_read_twice() {
+        let path = write_square("twice", [0, 1, 2, 0, 2, 3]);
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text.replace(
+            r#""alphaMode": "MASK""#,
+            r#""alphaMode": "MASK", "normalTexture": {"index": 0}"#,
+        );
+        fs::write(&path, text).unwrap();
+        let model = Model::open(&path, None).unwrap();
+        let images = model.pieces[0].parts[0].1.images;
+        assert_eq!((images.color, images.normal), (Some(0), Some(1)));
+        assert_eq!(model.images.len(), 2);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_glows_keeps_its_color_and_strength() {
+        let path = write_square("glow", [0, 1, 2, 0, 2, 3]);
+        let plain = fs::read_to_string(&path).unwrap();
+        let read = |extra: &str, keeps_image: bool| {
+            let image = r#""baseColorTexture": {"index": 0},"#;
+            let start = r#""materials": [{"#;
+            let text = plain.replace(start, &format!("{start}{extra}, "));
+            let text = if keeps_image {
+                text
+            } else {
+                text.replace(image, "")
+            };
+            fs::write(&path, text).unwrap();
+            let model = Model::open(&path, None).unwrap();
+            let material = model.pieces[0].parts[0].1;
+            (material.color, material.emission, model.notes)
+        };
+        let lamp = r#""emissiveFactor": [1, 0.5, 0.25], "extensions":
+            {"KHR_materials_emissive_strength": {"emissiveStrength": 8}}"#;
+        assert_eq!(read(lamp, false), (Vec3::new(1.0, 0.5, 0.25), 8.0, vec![]));
+        let sign = r#""emissiveFactor": [0, 0.5, 0]"#;
+        assert_eq!(read(sign, false), (Vec3::Y, 0.5, vec![]));
+        assert_eq!(read(sign, true), (Vec3::ONE, 0.0, vec![NO_GLOW]));
+        let faint = r#""emissiveFactor": [0.01, 0, 0]"#;
+        assert_eq!(read(faint, false), (Vec3::ONE, 0.0, vec![NO_GLOW]));
+        let image = r#""emissiveFactor": [1, 1, 1], "emissiveTexture": {"index": 0}"#;
+        assert_eq!(read(image, false), (Vec3::ONE, 0.0, vec![NO_GLOW_IMAGES]));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn files_beside_a_model_are_known() {
         assert_eq!(
             without_percents("my%20wood%2Fa%c3%a4.png"),
@@ -1308,6 +1652,19 @@ pub mod tests {
         assert!(Model::open(&path, None).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert!(Model::open(&path, None).is_err());
+    }
+
+    #[test]
+    fn holes_do_not_darken_leaves() {
+        // One green pixel next to three black ones that are cut out.
+        let mut pixels = [0; 16];
+        pixels[..4].copy_from_slice(&[40, 200, 60, 255]);
+        assert_eq!(halved(&pixels, 2, true, true)[..3], [40, 200, 60]);
+        // Without holes, all four count.
+        assert_eq!(halved(&pixels, 2, true, false)[..3], [20, 100, 30]);
+        // Nothing but holes stays as it is.
+        let holes = [10, 20, 30, 0].repeat(4);
+        assert_eq!(halved(&holes, 2, true, true), [10, 20, 30, 0]);
     }
 
     #[test]

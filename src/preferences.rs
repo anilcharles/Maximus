@@ -17,6 +17,8 @@ pub struct Preferences {
     pub recent: Vec<PathBuf>,
     /// Where the last new project was stored.
     pub project_folder: Option<PathBuf>,
+    /// Where the last game was exported to.
+    pub export_folder: Option<PathBuf>,
     /// The techniques and the size to draw at, as `Settings` writes them.
     pub rendering: Option<String>,
     /// The preset that they were before something was changed.
@@ -29,12 +31,18 @@ pub struct Preferences {
     pub frame_rate: bool,
     /// Draw more frames than the screen can show.
     pub no_vsync: bool,
+    /// Let what is brighter than white be brighter on screens that can do that.
+    pub hdr: bool,
+    /// How many times as bright as white it gets at most, if the system is wrong about the screen.
+    pub hdr_limit: Option<f32>,
     /// How fast W A S D move the view, in meters per second.
     pub camera_speed: Option<f32>,
     /// How much scrolling in the viewport does, compared with what is usual.
     pub scroll_speed: Option<f32>,
     /// Only the tabs of the bottom panel are shown.
     pub folded_below: bool,
+    /// The panel where AI agents run is open.
+    pub agents: bool,
     /// AI tools may connect to the editor, at this port if it isn't the usual one.
     pub ai_tools: bool,
     pub ai_port: Option<u16>,
@@ -108,7 +116,9 @@ mod tests {
             preferences.used(Path::new(&format!("/scenes/{}.json", number % 10)));
         }
         assert_eq!(preferences.recent.len(), RECENT);
-        assert_eq!(preferences.recent[0], Path::new("/scenes/9.json"));
+        // Windows puts a drive in front.
+        let last = std::path::absolute("/scenes/9.json").unwrap();
+        assert_eq!(preferences.recent[0], last);
         let text = serde_json::to_string(&preferences).unwrap();
         assert_eq!(
             serde_json::from_str::<Preferences>(&text).unwrap(),

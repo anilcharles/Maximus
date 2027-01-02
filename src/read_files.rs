@@ -11,7 +11,7 @@ use std::{
 use glam::Vec3;
 
 use crate::{
-    document::outer_points,
+    document::{Object, Shape, outer_points},
     environment::Environment,
     memory,
     mesh::Mesh,
@@ -81,6 +81,10 @@ impl Stamp {
     pub fn is_current(&self) -> bool {
         changed(&self.0) == self.1
     }
+
+    pub fn path(self) -> PathBuf {
+        self.0
+    }
 }
 
 /// How a shape or a piece of a model looks.
@@ -107,13 +111,13 @@ impl Look {
         }
     }
 
-    /// The same in lists where its meshes and images start at these places.
-    fn moved(&self, first_mesh: usize, first_image: usize) -> Self {
+    /// The same in lists where its meshes start at this place and its images are at these.
+    fn moved(&self, first_mesh: usize, images: &[usize]) -> Self {
         let mut moved = self.clone();
         for (mesh, material) in &mut moved.meshes {
             *mesh += first_mesh;
             if let Some(material) = material {
-                material.images = material.images.moved(first_image);
+                material.images = material.images.moved(images);
             }
         }
         moved
@@ -132,7 +136,7 @@ pub struct LoadedPiece {
 
 /// A model, ready to be drawn. Its pieces refer to its own meshes and images.
 pub struct ReadModel {
-    pieces: Vec<LoadedPiece>,
+    pub pieces: Vec<LoadedPiece>,
     pub meshes: Vec<Arc<Mesh>>,
     pub images: Vec<Arc<Image>>,
     pub animations: Vec<Arc<Animation>>,
@@ -178,13 +182,35 @@ impl ReadModel {
         self.files.iter().all(Stamp::is_current)
     }
 
-    /// Its pieces for lists where its meshes and images start at these places.
-    pub fn pieces_at(&self, first_mesh: usize, first_image: usize) -> Vec<LoadedPiece> {
+    /// Its pieces for lists where its meshes start at this place and its images are at these.
+    pub fn pieces_at(&self, first_mesh: usize, images: &[usize]) -> Vec<LoadedPiece> {
         let moved = |piece: &LoadedPiece| LoadedPiece {
-            look: piece.look.moved(first_mesh, first_image),
+            look: piece.look.moved(first_mesh, images),
             ..piece.clone()
         };
         self.pieces.iter().map(moved).collect()
+    }
+
+    /// The pieces that are seen, each with its place in the list. The others are simpler versions.
+    pub fn shown(&self) -> impl Iterator<Item = (usize, &LoadedPiece)> {
+        let pieces = self.pieces.iter().enumerate();
+        pieces.filter(|(_, piece)| !piece.coarser)
+    }
+
+    /// An object for each of them, placed as in the file, which is at `path`.
+    pub fn objects(&self, path: &Path) -> Vec<Object> {
+        let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let objects = self.shown().map(|(number, piece)| Object {
+            name: match piece.name.trim() {
+                "" => file_name.clone().into_owned(),
+                _ => piece.name.clone(),
+            },
+            model: Some(path.into()),
+            piece: number,
+            position: piece.position,
+            ..Object::new(Shape::Model)
+        });
+        objects.collect()
     }
 
     fn bytes(&self) -> u64 {

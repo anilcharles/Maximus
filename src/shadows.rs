@@ -8,7 +8,7 @@ use wgpu::TextureUsages as Usage;
 
 use crate::{
     camera::Camera, gfx, materials::Graphs, mesh::Vertex, profiler::Profiler,
-    scene_data::SceneData, visibility::Visibility,
+    scene_data::SceneData, visibility::Visibility, voxels::VoxelTrees,
 };
 
 /// Must match `CASCADES` in common.wgsl.
@@ -88,7 +88,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [Cascade; CASCADES] 
         let radius = (far - along).hypot(far * slope);
         let radius = (radius * 16.0).ceil() / 16.0;
         near = far;
-        let center = from_sun.transform_point3(camera.position + camera.forward() * along);
+        let center = from_sun.transform_point3(camera.position + camera.film() * along);
         // Move in whole texels, for the same reason.
         let texel = radius * 2.0 / SIZE as f32;
         let steps = (center / Vec3::new(texel, texel, DEPTH_STEP)).round();
@@ -114,7 +114,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [Cascade; CASCADES] 
 /// True if the camera moved so little that a distant part from before still covers what it sees.
 pub fn is_near(before: &Camera, now: &Camera) -> bool {
     before.position.distance(now.position) < 0.5
-        && before.forward().dot(now.forward()) > 0.9995
+        && before.film().dot(now.film()) > 0.9995
         && before.corner_slope(1.0) == now.corner_slope(1.0)
 }
 
@@ -151,6 +151,7 @@ impl Caster {
             (0, frame_buffer.as_entire_binding()),
             (1, data.objects.as_entire_binding()),
             (2, visibility.visible()),
+            (13, visibility.copies()),
             (3, visibility.view(view)),
         ];
         let mut cutout = solid.to_vec();
@@ -176,7 +177,7 @@ impl Caster {
         name: &str,
         (output, start): (&wgpu::TextureView, Option<Start>),
         bindings: &Bindings,
-        (data, visibility, view): (&SceneData, &Visibility, usize),
+        (data, visibility, view, voxels): (&SceneData, &Visibility, usize, Option<&VoxelTrees>),
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -203,12 +204,23 @@ impl Caster {
         pass.set_pipeline(&self.cutout_pipeline);
         pass.set_bind_group(0, &bindings.0[1], &[]);
         visibility.draw(&mut pass, data, view, |batch| batch.cutout);
+        if let Some(voxels) = voxels {
+            voxels.draw_shadow(&mut pass, view - 1);
+        }
     }
 }
 
-/// Each layer of a texture by itself, to draw to.
-pub fn layers(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
-    (0..texture.depth_or_array_layers())
+/// A square shadow map with `count` layers: the texture, all of them for shaders to read, and each by
+/// itself, to draw to.
+pub fn layers(
+    device: &wgpu::Device,
+    label: &str,
+    size: u32,
+    count: usize,
+) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
+    let usage = Usage::TEXTURE_BINDING | Usage::COPY_DST;
+    let texture = create_texture(device, label, size, count as u32, usage);
+    let parts = (0..count as u32)
         .map(|layer| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -217,7 +229,9 @@ pub fn layers(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
                 ..Default::default()
             })
         })
-        .collect()
+        .collect();
+    let map = texture.create_view(&Default::default());
+    (texture, map, parts)
 }
 
 pub struct Shadows {
@@ -278,7 +292,7 @@ impl Mover {
             multiview_mask: None,
             cache: None,
         });
-        let texture = create_texture(device, SIZE, 1, Usage::COPY_SRC);
+        let texture = create_texture(device, "moved shadows", SIZE, 1, Usage::COPY_SRC);
         let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let moved =
             std::array::from_fn(|_| gfx::buffer(device, "shadows moved", &[0i32; 4], usage));
@@ -300,9 +314,15 @@ impl Mover {
     }
 }
 
-fn create_texture(device: &wgpu::Device, size: u32, parts: u32, usage: Usage) -> wgpu::Texture {
+fn create_texture(
+    device: &wgpu::Device,
+    label: &str,
+    size: u32,
+    parts: u32,
+    usage: Usage,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("shadows"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: size,
             height: size,
@@ -328,21 +348,14 @@ impl Shadows {
         graphs: &Graphs,
         size: u32,
     ) -> Self {
-        let usage = Usage::TEXTURE_BINDING | Usage::COPY_DST;
-        let texture = create_texture(device, size, CASCADES as u32, usage);
+        let (texture, map, parts) = layers(device, "shadows", size, CASCADES);
         let caster = Caster::new(device, graphs);
         Self {
-            map: texture.create_view(&Default::default()),
-            parts: layers(&texture),
+            map,
+            parts,
             bindings: bind(device, &caster, frame_buffer, data, visibility),
             caster,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("shadows"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                compare: Some(wgpu::CompareFunction::LessEqual),
-                ..Default::default()
-            }),
+            sampler: gfx::shadow_sampler(device, "shadows"),
             texture,
             mover: None,
         }
@@ -370,7 +383,7 @@ impl Shadows {
         &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
-        (data, visibility): (&SceneData, &Visibility),
+        (data, visibility, voxels): (&SceneData, &Visibility, Option<&VoxelTrees>),
         drawn: [bool; CASCADES],
         moved: [Option<IVec2>; CASCADES],
         profiler: &mut Option<&mut Profiler>,
@@ -394,7 +407,7 @@ impl Shadows {
                     mover.map(|mover| (&mover.pipeline, &mover.bindings[index])),
                 ),
                 &self.bindings[index],
-                (data, visibility, index + 1),
+                (data, visibility, index + 1, voxels),
                 timer,
             );
             if let Some(mover) = mover {
@@ -439,12 +452,26 @@ fn create_pipeline(
 ) -> wgpu::RenderPipeline {
     let source = include_str!("shaders/shadow.wgsl");
     let module = gfx::material_shader(device, "shadow", graphs, source, tiles);
+    match cutout {
+        true => mesh_pipeline(device, "shadow", &module, "vs_cutout", Some("fs_cutout")),
+        false => mesh_pipeline(device, "shadow", &module, "vs_main", None),
+    }
+}
+
+/// Draws how far the surfaces of meshes are. Without `fragment`, they have no holes.
+pub fn mesh_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    vertex: &str,
+    fragment: Option<&str>,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("shadow"),
+        label: Some(label),
         layout: None,
         vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some(if cutout { "vs_cutout" } else { "vs_main" }),
+            module,
+            entry_point: Some(vertex),
             compilation_options: Default::default(),
             buffers: &[Some(vertices())],
         },
@@ -462,9 +489,9 @@ fn create_pipeline(
             },
         }),
         multisample: Default::default(),
-        fragment: cutout.then(|| wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_cutout"),
+        fragment: fragment.map(|entry| wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[],
         }),

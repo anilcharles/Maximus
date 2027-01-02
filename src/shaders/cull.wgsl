@@ -8,14 +8,16 @@
 @group(0) @binding(4) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(5) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(6) var<storage, read> materials: array<Material>;
-// Which impostor can be drawn instead of each object, counted from 1. 0 is none.
-@group(0) @binding(7) var<storage, read> stand_ins: array<u32>;
+// What can be drawn instead of each object.
+@group(0) @binding(7) var<storage, read> stand_ins: array<StandIn>;
 
 // Which objects the camera saw in the last frame. After `find_late`: 1 for those that it still sees,
 // and 2 for those that it didn't see before.
 @group(0) @binding(8) var<storage, read_write> seen: array<u32>;
 // How far away the farthest thing in each part of the picture is, in smaller and smaller sizes.
 @group(0) @binding(9) var pyramid: texture_2d<f32>;
+// See `IS_COPY` in common.wgsl.
+@group(0) @binding(10) var<storage, read> copies: array<vec4f>;
 
 // Without its technique, or enough lamps, nothing looks at what is in a view.
 fn is_drawn(view: u32) -> bool {
@@ -60,8 +62,7 @@ const LARGE = 20.0;
 
 // The simplest version that looks the same in this view.
 fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
-    let detail = views[view].detail;
-    let error = select(detail.xz, detail.wy, mesh.radius * scale > LARGE);
+    let error = select(views[view].detail.xy, views[view].ground.xy, mesh.radius * scale > LARGE);
     let allowed = (error.x * distance + error.y) / scale;
     var lod = mesh.lod_count - 1u;
     while lod > 0u && mesh.errors[lod / 4u][lod % 4u] > allowed {
@@ -70,8 +71,26 @@ fn choose_lod(view: u32, mesh: MeshInfo, distance: f32, scale: f32) -> u32 {
     return lod;
 }
 
-fn add(view: u32, id: u32, mesh: MeshInfo, lod: u32) {
+fn add(view: u32, id: u32, mesh: MeshInfo, chosen: u32) {
     let draws_per_view = arrayLength(&draws) / (VIEWS * 5u);
+    var lod = chosen;
+    if lod < mesh.copied_lods {
+        // Nothing is drawn with this one. It only counts the objects.
+        let counter = (view * draws_per_view + mesh.draw + lod) * 5u;
+        let slot = atomicAdd(&draws[counter + 1u], 1u);
+        let first = lod * mesh.part_count;
+        if slot < bitcast<vec4u>(copies[mesh.first_entry + first]).w {
+            visible[atomicLoad(&draws[counter + 4u]) + slot] = id;
+            for (var part = first; part < first + mesh.part_count; part++) {
+                let count = bitcast<vec4u>(copies[mesh.first_entry + part]).z;
+                let draw = (view * draws_per_view + mesh.first_part + part) * 5u;
+                atomicAdd(&draws[draw + 1u], count);
+            }
+            return;
+        }
+        // There are more than an instance can count, so this one has to be simpler.
+        lod = mesh.copied_lods;
+    }
     let draw = (view * draws_per_view + mesh.draw + lod) * 5u;
     let slot = atomicAdd(&draws[draw + 1u], 1u);
     // Only the views that are in use have lists.
@@ -91,7 +110,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
-    let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
+    let still = mesh.radius * scale;
+    let radius = still + sway_reach(object, center, still);
 
     // The bulb that is drawn around a lamp would block all of its light.
     let glows = materials[object.material].emission > 0.0;
@@ -103,8 +123,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         if view == 0u && uses(USE_OCCLUSION) && seen[id.x] == 0u {
             continue;
         }
-        if view == 0u && (is_impostor(stand_ins[id.x], center, radius)
-            || !is_drawn_whole(mesh.errors[2].w, center, radius, scale)) {
+        if view == 0u && (is_impostor(stand_ins[id.x].impostor, center, still)
+                || !is_drawn_whole(mesh.errors[2].w, center, radius, scale))
+            || is_voxels(stand_ins[id.x], view, views[view].detail, object.model) {
             continue;
         }
         if uses(USE_CULLING) && !in_view(view, center, radius) {
@@ -114,7 +135,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             continue;
         }
         // Smaller than what may be wrong. Only shadows have this for every distance.
-        if uses(USE_LOD) && radius < 0.5 * views[view].detail.z {
+        if uses(USE_LOD) && radius < 0.5 * views[view].detail.y {
             continue;
         }
         var lod = 0u;
@@ -138,8 +159,10 @@ fn find_late(@builtin(global_invocation_id) id: vec3u) {
     let mesh = meshes[object.batch];
     let center = transform_point(object.model, mesh.center);
     let scale = largest_scale(object.model);
-    let radius = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
-    if is_impostor(stand_ins[id.x], center, radius) || !in_view(0u, center, radius)
+    let still = mesh.radius * scale;
+    let radius = still + sway_reach(object, center, still);
+    if is_impostor(stand_ins[id.x].impostor, center, still)
+        || is_voxels(stand_ins[id.x], 0u, views[0].detail, object.model) || !in_view(0u, center, radius)
         || !could_be_seen(pyramid, views[0].view_projection, center, radius) {
         seen[id.x] = 0u;
         return;

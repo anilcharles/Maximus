@@ -1,0 +1,68 @@
+---
+import Details from '../../components/Details.astro';
+import Feature from '../../components/Feature.astro';
+import Shot from '../../components/Shot.astro';
+import harbor from '../../assets/harbor.jpg';
+import fire from '../../assets/fire.jpg';
+import rain from '../../assets/rain.jpg';
+---
+<Feature id="effects" docs="#build" how="How to add water, fire and rain">
+  <div class="wrap big"><Shot first src={harbor} alt="A sailing ship at a wooden pier in evening mist, with the sun on the waves, drawn in realtime by Maximus" /></div>
+  <div class="wrap facts">
+    <div><h2>Water</h2><p>Drag it in and scale it, from a pond to a sea. The wind makes its waves, and shallow places stay clear.</p></div>
+    <div><h2>Weather</h2><p>Set the fog, the clouds and the wind for the whole world. Plants and cloaks sway in it, and light shines through the mist. A Post Process Volume changes the fog while the camera is in its box.</p></div>
+    <div><h2>Dirt and signs</h2><p>A Decal puts a crack, a stain or a sign on whatever it touches, without changing the wall behind it.</p></div>
+  </div>
+  <section class="wrap wide">
+    <h2>Fire, smoke and sparks.</h2><p>Each comes out of a box that you place and size. Press Play, and flames flicker and light the walls, smoke rises, and sparks bounce off the floor.</p>
+    <Shot src={fire} alt="Flames and sparks rise from a fire pit in a brick yard at night, and light the wall behind it" />
+  </section>
+  <section class="wrap wide">
+    <h2>Rain and snow.</h2><p>They fall wherever the camera goes, and stop at what is in their way: it stays dry under every roof, without anything to set up.</p>
+    <Shot src={rain} alt="Rain falls in a brick yard at night, in the light of a street lamp" />
+  </section>
+  <section class="wrap aside"><h2>In both renderers.</h2><p>Fire, smoke, sparks, dust, rain and snow are there in Realtime and in Path Traced. Water, decals, clouds and swaying plants are for building and playing, and path traced pictures leave them out for now. Clouds, low fog and the wind for plants are switches in the Render tab.</p></section>
+  <Details title={'Water'} items={[
+    ['Color', 'From clear mountain water to a muddy river.'],
+    ['Visibility Depth', 'How far you can see into it. Shallow places stay clear.'],
+    ['Waves', 'How high they are. The wind of the scene drives them.'],
+    ['Roughness', 'From a mirror to a dull surface.'],
+    ['Any size', 'A puddle, a pond or a sea, by scaling it.'],
+    ['Reflections', 'The sky shows in it, and so does what stands at its edge.'],
+  ]} />
+  <Details title={'Fire, smoke, sparks, dust, rain and snow'} items={[
+    ['Volume', 'Fire and smoke can be air that really flows: flames curl, and sun and lamps shine into the smoke. With a graphics card that follows rays, they also spread below a ceiling. This is for Realtime and the four nearest to the camera; all others, and path traced pictures, show particles. Detail makes it finer.'],
+    ['Amount and Range', 'How much there is, and how high smoke, flames and sparks get.'],
+    ['Timing', 'All the time, once, again and again, or whenever and wherever a script says so: an explosion, a puff, a hit.'],
+    ['Collision', 'They pass, bounce, stay or vanish where they meet something. This works with every mesh that has no holes and does not glow, and needs a graphics card that follows rays. Volumes always go around.'],
+    ['Light', 'Fire and sparks light what is around them, and flicker.'],
+    ['Trail', 'A line behind each one, for fireworks and shooting stars.'],
+    ['Movement', 'Spread, weight, air, whirls and the wind.'],
+    ['Color and size', 'White steam, black smoke or blue sparks, and another color, size and opacity at the end.'],
+    ['Preview', 'Let them move in the viewport while you set them, without starting the game.'],
+    ['Around the camera', 'Rain and snow go along with it, however large the world is.'],
+    ['Any moment again', 'A moment of an animation looks the same each time, also played backwards. Only volumes flow a little differently.'],
+  ]} />
+  <Details title={'The air'} items={[
+    ['Fog', 'How thick it is, everywhere.'],
+    ['Fog Height', 'Lets it lie low, over a meadow or a lake.'],
+    ['Beams of light', 'The sun and lamps shine through the fog past trees and window frames.'],
+    ['Clouds', 'How much of the sky they cover and how high they are. They throw shadows. Like low fog and beams of light, they need Fog and Clouds on.'],
+    ['Wetness and Snow', 'Rain makes the ground dark and shiny, with puddles and rings from drops, and snow comes to lie on all that faces up. Or set how much there is yourself. With a graphics card that follows rays, it stays dry below roofs.'],
+    ['Wind', 'Its strength and its direction. It moves clouds, waves, smoke, trees, grass, cloaks and hair.'],
+    ['Sway', 'Each plant says itself how much it gives way.'],
+  ]} />
+  <Details title={'One place, another mood'} items={[
+    ['Fog, exposure and look', 'A Post Process Volume changes them while the camera is in its box: a cold cellar, a hot kitchen.'],
+    ['Blend', 'How far outside the box the change begins, so that nobody sees an edge.'],
+    ['Priority and weight', 'Which one wins where two overlap, and how strongly it counts.'],
+    ['Sound too', 'The same box can have an echo and keep away the noise from outside.'],
+    ['Everywhere', 'Or let it count in the whole scene.'],
+  ]} />
+  <Details title={'Decals'} items={[
+    ['Drag an image onto it', 'A crack, a poster, dirt or a road marking appears on what is below.'],
+    ['Rough surfaces too', 'It follows bricks, stones and every other bump of a surface that faces it.'],
+    ['Its own material', 'Use a plain color, an image or a material made of nodes.'],
+    ['Nothing is changed', 'Delete the decal, and the wall is as it was.'],
+  ]} />
+</Feature>

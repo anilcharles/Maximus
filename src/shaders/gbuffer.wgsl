@@ -1,5 +1,6 @@
 // Draws what each pixel shows: its color, direction, material, depth and movement.
 // Lighting comes later, so it is only calculated for what can be seen.
+//#use copies
 
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
@@ -35,12 +36,15 @@ fn position_before(object: Object, vertex: u32, position: vec3f) -> vec3f {
 
 @vertex
 fn vs_main(
-    @location(0) position: vec3f,
-    @location(1) normal: vec3f,
+    @location(0) own_position: vec3f,
+    @location(1) own_normal: vec3f,
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
-    let object = &objects[visible[instance]];
+    let drawn = drawn(instance, select(0u, LATE_VIEW, (instance & IS_LATE_COPY) != 0u));
+    let position = copied(own_position, drawn.copy);
+    let normal = copied_normal(own_normal, drawn.copy);
+    let object = &objects[drawn.object];
     let still = transform_point((*object).model, position);
     let world = swayed(*object, (*object).model, still, frame.jitter.z);
     let clip = frame.view_projection * vec4f(world, 1.0);
@@ -52,7 +56,7 @@ fn vs_main(
     out.clip_position = clip;
     out.normal = transform_normal((*object).model, normal);
     out.material = (*object).material;
-    out.object = visible[instance];
+    out.object = drawn.object;
     out.now = clip.xyw;
     out.before = previous.xyw;
     out.uv = image_place(*object, uvs[vertex], position, normal);
@@ -74,9 +78,12 @@ struct FragmentOutput {
     //#virtual @location(5) wanted: u32,
 }
 
+// How far what is seen of soft ground is from its surface.
+var<private> ground_moved: vec3f;
+
 fn graph_place(in: VertexOutput, normal: vec3f, front: bool, place: Place) -> GraphPlace {
     let object = &objects[in.object];
-    let position = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z);
+    let position = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z) + ground_moved;
     return GraphPlace(
         place.uv, place.uv_x, place.uv_y, place.x, place.y, position, normal,
         normalize(frame.camera_position.xyz - position), frame.jitter.z,
@@ -84,10 +91,22 @@ fn graph_place(in: VertexOutput, normal: vec3f, front: bool, place: Place) -> Gr
         FAR_BEHIND, vec3f(0.0));
 }
 
-fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
+fn draw(in: VertexOutput, front: bool, above: Place) -> FragmentOutput {
+    var place = above;
     let material = materials[in.material];
     var surface: Surface;
     surface.normal = normalize(in.normal) * select(-1.0, 1.0, front);
+    //#tracks let soft = objects[in.object].clear;
+    //#tracks var pressed = 0.0;
+    //#tracks if soft > 0.0 {
+    //#tracks     let ground = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z);
+    //#tracks     let view = normalize(frame.camera_position.xyz - ground);
+    //#tracks     let found = pressed_ground(ground, surface.normal, view, soft);
+    //#tracks     pressed = found.depth;
+    //#tracks     ground_moved = found.moved;
+    //#tracks     surface.normal = found.normal;
+    //#tracks     place.uv += moved_on_images(place, found.moved);
+    //#tracks }
     surface.color = material.color;
     surface.roughness = material.roughness;
     surface.metallic = material.metallic;
@@ -110,12 +129,14 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
         let sizes = mat2x2f(place.uv_x, place.uv_y);
         surface = add_images(surface, material, place, sizes);
     }
+    //#tracks surface.color = pressed_color(surface.color, pressed);
     if in.tint != 0u {
         let number = in.tint * 0x9e3779b9u;
         let shade = vec3u(number >> 8u, number >> 16u, number >> 24u) & vec3u(0xffu);
         surface.color = vec3f(0.1) + 0.8 * vec3f(shade) / 255.0;
         surface.metallic = 0.0;
         surface.special = false;
+        surface.hair = false;
         surface.coat = 0.0;
         glow = vec3f(0.0);
         emission = 0.0;
@@ -124,6 +145,10 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
     out.color = vec4f(surface.color, surface.metallic);
     out.normal = vec4f(encode_direction(surface.normal), outer_roughness(surface),
         select(pack_leaf(surface.translucent, surface.dull, surface.scatter), emission, emission > 0.0));
+    if (objects[in.object].tiled & MOVES) != 0u && max(frame.weather.x, frame.weather.y) > 0.0 {
+        // weather_draw.wgsl turns it back.
+        out.normal.z = -max(out.normal.z, 0.001);
+    }
     //#glow out.glow = vec4f(glow, 0.0);
     //#traits out.traits = pack_traits(surface);
     //#virtual out.wanted = wanted_tile;
@@ -140,12 +165,14 @@ fn place_of(in: VertexOutput) -> Place {
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    image_pixel = frame.wind.w;
     return draw(in, front, place_of(in));
 }
 
 // Apart from the others, because leaving out pixels makes everything slower to draw.
 @fragment
 fn fs_cutout(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    image_pixel = frame.wind.w;
     let place = place_of(in);
     let material = materials[in.material];
     if material.graph != 0u {

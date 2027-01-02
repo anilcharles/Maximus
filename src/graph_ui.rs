@@ -3,29 +3,26 @@
 use std::collections::HashSet;
 
 use egui::{
-    Align2, Area, Color32, CornerRadius, Event, Frame, Id, Key, Modifiers, MouseWheelUnit, Order,
-    Painter, PointerButton, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
-    ecolor::Hsva, pos2, vec2,
+    Align2, Color32, Event, Id, Key, Modifiers, Painter, PointerButton, Pos2, Rect, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, ecolor::Hsva, pos2, vec2,
 };
 
 use crate::{
     editor::{Command, Editor},
     editor_ui::{COMMAND, SHIFT},
+    graph_canvas::{
+        BACKGROUND, Comment, MenuEnd, NODE, NODE_EDGE, STEP, View, curve, distance, group_row,
+        letters, paint_body, paint_box, paint_grid, paint_hint, paint_wire, select, show_menu,
+        snapped, typed_number, typing_field,
+    },
     graph_layout::{Arrange, related},
     icons,
-    material_editor::{Act, Asset, Edit},
+    material_editor::{Act, Asset, Edit, Facts},
     material_graph::{
-        Checked, GROUPS, Graph, Input, KINDS, Kind, Node, Output, Pin, Setting, Value, Wire,
+        Checked, GROUPS, Graph, Input, KINDS, Kind, Node, Output, Pin, Setting, Value, WORDS, Wire,
     },
     widgets::*,
 };
-
-/// The part of a graph that is seen: where its origin is in the panel, and how large it is.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct View {
-    pub offset: Vec2,
-    pub zoom: f32,
-}
 
 /// What follows the mouse until its button is let go.
 pub enum Held {
@@ -140,13 +137,10 @@ const PICTURE: Vec2 = vec2(128.0, 88.0);
 const PICTURE_ROW: f32 = 95.0;
 /// The field of a value, at the right end of its row.
 const FIELD_SIZE: Vec2 = vec2(62.0, 18.0);
-pub const STEP: f32 = 8.0;
 /// A point that a wire goes through.
 pub const REROUTE: Vec2 = vec2(48.0, 16.0);
 /// The parts of a color, each with its own bar.
 const PARTS: [(&str, &str); 3] = [("red", "R"), ("green", "G"), ("blue", "B")];
-const NODE: Color32 = Color32::from_rgb(45, 48, 51);
-const NODE_EDGE: Color32 = Color32::from_rgb(12, 13, 14);
 /// The colors of wires with one to four values.
 const WIDTHS: [Color32; 4] = [
     Color32::from_rgb(127, 182, 238),
@@ -306,6 +300,14 @@ fn number_in(node: &Node, id: &'static str) -> f32 {
     }
 }
 
+/// What is in a field of a node.
+fn value_in(node: &Node, id: &'static str) -> Value {
+    match field_setting(id) {
+        (_, Some(_)) => Value::Number(number_in(node, id)),
+        (setting, None) => node.get(setting),
+    }
+}
+
 /// Puts a number into a field of a node.
 fn number_edit(node: &Node, id: &'static str, number: f32) -> Edit {
     let (setting, part) = field_setting(id);
@@ -349,8 +351,7 @@ pub fn give_room(graph: &mut Graph) {
     let inside = inside_comments(graph);
     for node in &mut graph.nodes {
         let [x, y] = node.place;
-        // Further away, adding a little changes nothing.
-        let far = |place: f32| snapped(place.clamp(-1e6, 1e6));
+        let far = |place: f32| snapped(within_reach(place));
         node.place = [far(right + (x - right) * 1.3), far(top + (y - top) * 1.5)];
         if node.kind == Kind::Comment {
             for (id, by) in [("width", 1.3), ("height", 1.5)] {
@@ -369,8 +370,17 @@ pub fn uncover(graph: &mut Graph) {
     let mut rest = rects.iter().enumerate();
     if rest.any(|(index, rect)| rects[index + 1..].iter().any(|own| own.intersects(*rect))) {
         let inside = inside_comments(graph);
+        for node in &mut graph.nodes {
+            node.place = node.place.map(within_reach);
+        }
         move_apart(graph, inside);
     }
+}
+
+/// Further away than this, adding a little to a place changes nothing, and `move_apart` would
+/// never end.
+fn within_reach(place: f32) -> f32 {
+    place.clamp(-1e6, 1e6)
 }
 
 /// Every comment, and the nodes in it.
@@ -581,10 +591,6 @@ fn pins_of(node: &Node) -> impl Iterator<Item = Pin> {
     inputs.chain(outputs.map(move |(output, _)| Pin::output(id, output.id)))
 }
 
-fn snapped(value: f32) -> f32 {
-    (value / STEP).round() * STEP
-}
-
 /// The box around some nodes, or around all if there are none of them.
 pub fn bounds(graph: &Graph, nodes: &[u32]) -> Rect {
     let chosen = |node: &&Node| nodes.contains(&node.id);
@@ -624,33 +630,6 @@ fn held_kind(keys: &HashSet<Key>, modifiers: Modifiers) -> Option<Kind> {
     found.map(|info| info.kind)
 }
 
-/// A line between two pins, as points that are close enough to look round.
-fn curve(from: Pos2, to: Pos2) -> Vec<Pos2> {
-    const POINTS: usize = 28;
-    let reach = ((to.x - from.x).abs() * 0.5).clamp(24.0, 160.0);
-    let (a, b) = (from + vec2(reach, 0.0), to - vec2(reach, 0.0));
-    let point = |index: usize| {
-        let t = index as f32 / (POINTS - 1) as f32;
-        let u = 1.0 - t;
-        let sum = from.to_vec2() * u * u * u
-            + a.to_vec2() * 3.0 * u * u * t
-            + b.to_vec2() * 3.0 * u * t * t
-            + to.to_vec2() * t * t * t;
-        sum.to_pos2()
-    };
-    (0..POINTS).map(point).collect()
-}
-
-/// How far a point is from a line.
-fn distance(point: Pos2, line: &[Pos2]) -> f32 {
-    let pieces = line.windows(2).map(|ends| {
-        let along = ends[1] - ends[0];
-        let part = (point - ends[0]).dot(along) / along.length_sq().max(1e-6);
-        point.distance(ends[0] + along * part.clamp(0.0, 1.0))
-    });
-    pieces.fold(f32::INFINITY, f32::min)
-}
-
 fn wire_line(graph: &Graph, wire: &Wire) -> Option<Vec<Pos2>> {
     let from = place_of(
         graph.node(wire.from)?,
@@ -675,6 +654,10 @@ enum Target {
 fn target(graph: &Graph, point: Pos2, zoom: f32) -> Target {
     // The last ones are in front.
     for node in graph.nodes.iter().rev() {
+        // All pins are at the edge. Finding out where is slow for so many nodes.
+        if !rect_of(node).expand(11.0).contains(point) {
+            continue;
+        }
         for pin in pins_of(node) {
             let away = place_of(node, &pin).map_or(Vec2::INFINITY, |place| point - place);
             if away.x.abs() < 11.0 && away.y.abs() < ROW / 2.0 {
@@ -699,10 +682,10 @@ fn target(graph: &Graph, point: Pos2, zoom: f32) -> Target {
     }
     for node in nodes().filter(|node| node.kind == Kind::Comment) {
         let rect = rect_of(node);
-        if Rect::from_min_size(rect.max - Vec2::splat(16.0), Vec2::splat(18.0)).contains(point) {
+        if Comment::corner(rect).contains(point) {
             return Target::Corner(node.id);
         }
-        if rect.with_max_y(rect.top() + 24.0).contains(point) {
+        if rect.with_max_y(rect.top() + Comment::HEAD).contains(point) {
             return Target::Node(node.id);
         }
     }
@@ -711,11 +694,14 @@ fn target(graph: &Graph, point: Pos2, zoom: f32) -> Target {
 
 /// The pin nearest to a point, a little further away than for a click.
 fn near_pin(graph: &Graph, point: Pos2, zoom: f32) -> Option<Pin> {
-    let pins = graph.nodes.iter().flat_map(|node| {
+    let most = 20.0 / zoom;
+    let nodes = graph.nodes.iter();
+    let nodes = nodes.filter(|node| rect_of(node).expand(most).contains(point));
+    let pins = nodes.flat_map(|node| {
         pins_of(node).filter_map(move |pin| Some((place_of(node, &pin)?.distance(point), pin)))
     });
     let near = pins.min_by(|a, b| a.0.total_cmp(&b.0))?;
-    (near.0 * zoom < 20.0).then_some(near.1)
+    (near.0 < most).then_some(near.1)
 }
 
 impl Editor {
@@ -725,6 +711,10 @@ impl Editor {
             return;
         };
         let graph = graph.clone();
+        // Of the same moment as the graph, which the mouse may change below.
+        let Some(facts) = self.shown_facts() else {
+            return;
+        };
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         // The first time, everything is in it.
@@ -732,7 +722,10 @@ impl Editor {
             self.show_nodes(rect, &[], 0.6);
         }
         self.graph_rect = rect;
-        self.move_graph(ui, &response, material);
+        let is_held = self.materials.held.is_some();
+        if let Some(view) = self.materials.views.get_mut(&material) {
+            view.follow(ui, &response, rect, is_held);
+        }
         let view = self.materials.views[&material];
         if self.is_in_graph() {
             self.use_mouse(ui, &response, &graph, view);
@@ -740,7 +733,7 @@ impl Editor {
         self.materials.pointer = response
             .hover_pos()
             .map(|at| view.to_graph(rect, at).into());
-        self.paint_graph(ui, rect, &graph, view);
+        self.paint_graph(ui, rect, &graph, &facts, view);
         let dragged = response.dnd_hover_payload::<Kind>().is_some()
             || (response.dnd_hover_payload::<Asset>())
                 .is_some_and(|asset| matches!(*asset, Asset::Image(_) | Asset::Material(_)));
@@ -756,16 +749,8 @@ impl Editor {
         let Some((material, graph)) = self.shown_graph() else {
             return;
         };
-        let around = bounds(graph, nodes);
-        let room = rect.shrink(24.0).size().max(Vec2::splat(1.0));
-        let zoom = (room / around.size().max(Vec2::splat(1.0))).min_elem();
-        let zoom = zoom.clamp(least, 1.0);
-        let mut offset = rect.size() / 2.0 - around.center().to_vec2() * zoom;
-        // The Material node is on the right, and matters most if not all of it fits.
-        if around.width() * zoom > room.x {
-            offset.x = rect.width() - 24.0 - around.right() * zoom;
-        }
-        (self.materials.views).insert(material, View { offset, zoom });
+        let view = View::around(bounds(graph, nodes), rect, least);
+        self.materials.views.insert(material, view);
     }
 
     pub fn fit_graph(&mut self) {
@@ -789,59 +774,10 @@ impl Editor {
 
     pub fn zoom_graph(&mut self, zoom: f32, around: Option<Pos2>) {
         let rect = self.graph_rect;
-        let around = around.unwrap_or(rect.center()) - rect.min;
         if let Some(material) = self.materials.shown
             && let Some(view) = self.materials.views.get_mut(&material)
         {
-            let zoom = zoom.clamp(0.25, 2.0);
-            view.offset = around - (around - view.offset) * zoom / view.zoom;
-            view.zoom = zoom;
-        }
-    }
-
-    fn move_graph(&mut self, ui: &Ui, response: &egui::Response, material: u32) {
-        let (moved, space) = ui.input(|input| (input.pointer.delta(), input.key_down(Key::Space)));
-        let is_moving = response.dragged_by(PointerButton::Secondary)
-            || response.dragged_by(PointerButton::Middle)
-            || response.dragged_by(PointerButton::Primary)
-                && space
-                && self.materials.held.is_none();
-        if is_moving {
-            if let Some(view) = self.materials.views.get_mut(&material) {
-                view.offset += moved;
-            }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
-        if !response.contains_pointer() {
-            return;
-        }
-        let pointer = response.hover_pos();
-        let zoom = |editor: &mut Self, factor: f32| {
-            let known = editor.materials.views[&material].zoom;
-            editor.zoom_graph(known * factor, pointer);
-        };
-        for event in ui.input(|input| input.events.clone()) {
-            match event {
-                Event::Zoom(factor) => zoom(self, factor),
-                Event::MouseWheel {
-                    unit,
-                    delta,
-                    modifiers,
-                    ..
-                } => match unit {
-                    MouseWheelUnit::Point if modifiers.command || modifiers.ctrl => {
-                        zoom(self, (delta.y * 0.01).exp());
-                    }
-                    // Two fingers on a trackpad. Only a mouse wheel moves in whole lines.
-                    MouseWheelUnit::Point => {
-                        if let Some(view) = self.materials.views.get_mut(&material) {
-                            view.offset += delta;
-                        }
-                    }
-                    _ => zoom(self, (delta.y * 0.12).exp()),
-                },
-                _ => {}
-            }
+            view.zoom_to(zoom, rect, around.unwrap_or(rect.center()));
         }
     }
 
@@ -937,12 +873,7 @@ impl Editor {
             return;
         };
         let place = view.to_window(self.graph_rect, field.min);
-        let part = field_setting(setting).1;
-        let known = match part {
-            Some(_) => Value::Number(number_in(node, setting)),
-            None => node.get(setting),
-        };
-        let (kind, place, text) = match known {
+        let (kind, place, text) = match value_in(node, setting) {
             Value::Flag(on) => {
                 self.edit_nodes(Edit::Set(id, setting.into(), Value::Flag(!on)));
                 return;
@@ -969,14 +900,7 @@ impl Editor {
     fn take_number(&mut self, graph: &Graph, id: u32, setting: &'static str, text: &str) {
         let Some(node) = graph.node(id) else { return };
         let known = number_in(node, setting);
-        // Germans type a comma.
-        let text = text.trim().replace(',', ".").replace('\u{2212}', "-");
-        if text == short_number(known.into()) {
-            return;
-        }
-        if let Ok(number) = text.parse::<f32>()
-            && number.is_finite()
-        {
+        if let Some(number) = typed_number(text, known) {
             let [least, most] = bounds_of(node, setting);
             self.edit_nodes(number_edit(node, setting, number.clamp(least, most)));
         }
@@ -1001,14 +925,7 @@ impl Editor {
     }
 
     fn select_node(&mut self, id: u32, adds: bool) {
-        let nodes = &mut self.materials.nodes;
-        if !adds {
-            *nodes = vec![id];
-        } else if let Some(known) = nodes.iter().position(|known| *known == id) {
-            nodes.remove(known);
-        } else {
-            nodes.push(id);
-        }
+        select(&mut self.materials.nodes, id, adds);
     }
 
     /// What the mouse takes hold of when it starts to drag.
@@ -1032,9 +949,9 @@ impl Editor {
                 if let Some(pin) = &lifted {
                     trial.disconnect(pin.node, &pin.id);
                 }
-                let fits = |other: &Pin| trial.clone().join(&from, other).is_ok();
-                let pins = graph.nodes.iter().flat_map(pins_of);
-                let unfit = pins.filter(|other| *other != from && !fits(other));
+                let pins = || graph.nodes.iter().flat_map(pins_of);
+                let fitting: HashSet<Pin> = trial.fitting_pins(&from, pins()).collect();
+                let unfit = pins().filter(|other| *other != from && !fitting.contains(other));
                 Held::Wire {
                     unfit: unfit.collect(),
                     from,
@@ -1519,11 +1436,10 @@ impl Editor {
         }
     }
 
-    fn paint_graph(&mut self, ui: &Ui, rect: Rect, graph: &Graph, view: View) {
+    fn paint_graph(&mut self, ui: &Ui, rect: Rect, graph: &Graph, facts: &Facts, view: View) {
         let painter = &ui.painter_at(rect);
         paint_grid(painter, rect, view);
-        let checked = graph.check();
-        let compiled = graph.compile(None);
+        let (checked, compiled) = (&facts.checked, &facts.compiled);
         let wrong: HashSet<u32> = (compiled.problems.iter().chain(&checked.problems))
             .filter(|problem| problem.is_error)
             .map(|problem| problem.node)
@@ -1579,7 +1495,7 @@ impl Editor {
                 || is_found(node.kind, &wanted);
             let look = NodeLook {
                 graph,
-                checked: &checked,
+                checked,
                 view,
                 rect,
                 picture,
@@ -1607,14 +1523,12 @@ impl Editor {
         for (painter, node) in notes {
             paint_note(&painter, node, view, rect);
         }
-        self.paint_held(ui, painter, rect, graph, &checked, view);
+        self.paint_held(ui, painter, rect, graph, checked, view);
         match &hovered {
-            Some(Target::Pin(pin)) => self.explain_pin(ui, graph, &checked, pin),
+            Some(Target::Pin(pin)) => self.explain_pin(ui, graph, checked, pin),
             Some(Target::Value(id, setting)) if self.is_in_graph() => {
-                let is_part = field_setting(setting).1.is_some();
-                let value = graph.node(*id).map(|node| node.get(setting));
+                let value = graph.node(*id).map(|node| value_in(node, setting));
                 ui.ctx().set_cursor_icon(match value {
-                    _ if is_part => egui::CursorIcon::ResizeHorizontal,
                     Some(Value::Number(_)) => egui::CursorIcon::ResizeHorizontal,
                     _ => egui::CursorIcon::PointingHand,
                 });
@@ -1642,14 +1556,7 @@ impl Editor {
             Some(Held::Box { start, .. }) => {
                 let Some(pointer) = pointer else { return };
                 let start = view.to_window(rect, (*start).into());
-                let area = Rect::from_two_pos(start, pointer);
-                painter.rect(
-                    area,
-                    0.0,
-                    FOCUS.gamma_multiply(0.12),
-                    Stroke::new(1.0, FOCUS),
-                    StrokeKind::Inside,
-                );
+                paint_box(painter, start, pointer);
                 return;
             }
             Some(Held::Wire { from, .. }) => match pointer {
@@ -1691,25 +1598,22 @@ impl Editor {
         };
         paint_wire(painter, line, 2.5 * view.zoom.max(0.6), color);
         if let Some((text, is_wrong)) = hint {
-            let color = if is_wrong { HALT } else { BRIGHT };
-            let galley = painter.layout(text, font(13.0), color, 300.0);
-            let size = galley.size() + vec2(16.0, 8.0);
-            let place = end + vec2(16.0, 18.0);
-            let place = place.min(rect.max - size - Vec2::splat(4.0));
-            let place = place.max(rect.min + Vec2::splat(4.0));
-            let area = Rect::from_min_size(place, size);
-            painter.rect(area, 4.0, MENU, Stroke::new(1.0, EDGE), StrokeKind::Inside);
-            painter.galley(place + vec2(8.0, 4.0), galley, color);
+            paint_hint(
+                painter,
+                rect,
+                end,
+                text,
+                if is_wrong { HALT } else { BRIGHT },
+            );
         }
     }
 
     /// Says what a pin gives or takes.
     fn explain_pin(&self, ui: &Ui, graph: &Graph, checked: &Checked, pin: &Pin) {
-        const VALUES: [&str; 4] = ["one value", "two values", "three values", "four values"];
         let Some(node) = graph.node(pin.node) else {
             return;
         };
-        let values = |width: u8| VALUES[usize::from(width.clamp(1, 4)) - 1];
+        let values = |width: u8| WORDS[usize::from(width.clamp(1, 4))];
         let text = if pin.is_output {
             let mut outputs = node.outputs();
             let name = outputs.find(|(output, _)| output.id == pin.id);
@@ -1789,37 +1693,18 @@ impl Editor {
         let Some(mut menu) = self.materials.menu.take() else {
             return;
         };
-        let area = Area::new(Id::unique("graph menu"))
-            .kind(egui::UiKind::Menu)
-            .order(Order::Foreground)
-            .fixed_pos(menu.place)
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
-                let frame = match menu.kind {
-                    MenuKind::Number(..) | MenuKind::Name(..) => Frame::NONE,
-                    _ => Frame::menu(ui.style()),
-                };
-                frame
-                    .show(ui, |ui| self.menu_content(ui, graph, &mut menu))
-                    .inner
-            });
-        let outside = ui.input(|input| {
-            input.key_pressed(Key::Escape)
-                || input.pointer.any_pressed()
-                    && !(input.pointer.interact_pos())
-                        .is_some_and(|at| area.response.rect.contains(at))
+        let is_bare = matches!(menu.kind, MenuKind::Number(..) | MenuKind::Name(..));
+        let looks = [is_bare, menu.is_new];
+        let end = show_menu(ui, "graph menu", menu.place, looks, |ui| {
+            self.menu_content(ui, graph, &mut menu)
         });
-        let done = area.inner || area.response.should_close() || outside && !menu.is_new;
         menu.is_new = false;
-        let gives_up = ui.input(|input| input.key_pressed(Key::Escape));
-        if done
-            && !gives_up
+        if end == MenuEnd::Done
             && let MenuKind::Number(id, setting, _) = menu.kind
         {
             self.take_number(graph, id, setting, &menu.search);
         }
-        if done
-            && !gives_up
+        if end == MenuEnd::Done
             && let MenuKind::Name(id, _) = menu.kind
             && graph
                 .node(id)
@@ -1828,7 +1713,7 @@ impl Editor {
             self.edit_nodes(Edit::Rename(id, menu.search.clone()));
         }
         // A click with the other button may have opened the next one already.
-        if !done && self.materials.menu.is_none() {
+        if end == MenuEnd::Stays && self.materials.menu.is_none() {
             self.materials.menu = Some(menu);
         }
     }
@@ -1841,26 +1726,12 @@ impl Editor {
             MenuKind::Add { at, from, known } => (*at, from.clone(), known),
             MenuKind::Number(_, _, size) | MenuKind::Name(_, size) => {
                 let is_name = matches!(menu.kind, MenuKind::Name(..));
-                let align = match is_name {
-                    true => Align2::LEFT_CENTER,
-                    false => Align2::RIGHT_CENTER,
+                let (letters, align) = match is_name {
+                    true => (bold(14.0), Align2::LEFT_CENTER),
+                    false => (font(13.0), Align2::RIGHT_CENTER),
                 };
-                let field = TextEdit::singleline(&mut menu.search)
-                    .margin(egui::Margin::symmetric(5, 0))
-                    .font(if is_name { bold(14.0) } else { font(13.0) })
-                    .text_color(BRIGHT)
-                    .align(align);
-                let field = ui.add_sized(*size, field);
-                if menu.is_new {
-                    let end = egui::text::CCursor::new(menu.search.chars().count());
-                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
-                    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id)
-                        .unwrap_or_default();
-                    state.cursor.set_char_range(Some(all));
-                    state.store(ui.ctx(), field.id);
-                    field.request_focus();
-                }
-                return field.lost_focus();
+                let text = &mut menu.search;
+                return typing_field(ui, *size, text, letters, align, menu.is_new).lost_focus();
             }
             MenuKind::Color(id, setting, known) => {
                 let (id, setting, mut color) = (*id, *setting, *known);
@@ -2083,16 +1954,6 @@ impl Editor {
     }
 }
 
-impl View {
-    pub fn to_window(self, rect: Rect, place: Pos2) -> Pos2 {
-        rect.min + self.offset + place.to_vec2() * self.zoom
-    }
-
-    pub fn to_graph(self, rect: Rect, point: Pos2) -> Pos2 {
-        ((point - rect.min - self.offset) / self.zoom).to_pos2()
-    }
-}
-
 impl Menu {
     fn new(place: Pos2, kind: MenuKind) -> Self {
         Self {
@@ -2112,92 +1973,20 @@ pub fn kind_row(ui: &mut Ui, kind: Kind, marked: bool) -> egui::Response {
 
 /// The same with another name, for a function.
 pub fn addition_row(ui: &mut Ui, kind: Kind, name: &str, marked: bool) -> egui::Response {
-    let row = Row {
-        // Room for the color.
-        icon: Some(icons::EMPTY),
-        text: name,
-        right: &key_of(kind),
-        selected: marked,
-        dim: false,
-        indent: 0.0,
-    };
-    let response = row.show(ui, 22.0, 10.0);
-    let dot = Rect::from_center_size(
-        response.rect.left_center() + vec2(18.0, 0.0),
-        Vec2::splat(8.0),
-    );
     let color = group_color(kind.info().group);
-    ui.painter().rect_filled(dot, 2.0, color);
-    response
-}
-
-/// The background, with small crosses to see how far it moved.
-fn paint_grid(painter: &Painter, rect: Rect, view: View) {
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(27, 29, 31));
-    let origin = rect.min + view.offset;
-    let mut step = 128.0 * view.zoom;
-    while step < 60.0 {
-        step *= 2.0;
-    }
-    let line = Stroke::new(1.0, Color32::from_rgb(61, 64, 68));
-    let first = |start: f32, origin: f32| start + (origin - start).rem_euclid(step);
-    let mut y = first(rect.top(), origin.y);
-    while y < rect.bottom() {
-        let mut x = first(rect.left(), origin.x);
-        while x < rect.right() {
-            let at = pos2(x.round() + 0.5, y.round() + 0.5);
-            painter.hline(at.x - 3.0..=at.x + 3.0, at.y, line);
-            painter.vline(at.x, at.y - 3.0..=at.y + 3.0, line);
-            x += step;
-        }
-        y += step;
-    }
-}
-
-/// A wire with a dark edge, so that wires that cross stay apart.
-fn paint_wire(painter: &Painter, line: Vec<Pos2>, width: f32, color: Color32) {
-    let edge = Stroke::new(width + 2.4, NODE_EDGE);
-    painter.add(egui::Shape::line(line.clone(), edge));
-    painter.add(egui::Shape::line(line, Stroke::new(width, color)));
-}
-
-/// Letters in steps, or every zoom would need new ones.
-fn letters(size: f32, zoom: f32) -> f32 {
-    ((size * zoom * 2.0).round() / 2.0).max(1.0)
+    group_row(ui, name, &key_of(kind), marked, color)
 }
 
 fn paint_comment(painter: &Painter, node: &Node, rect: Rect, view: View, selected: bool) {
-    let own = rect_of(node);
-    let area = Rect::from_min_max(view.to_window(rect, own.min), view.to_window(rect, own.max));
     let tint = (node.get("tint").number().max(0.0) as usize).min(TINTS.len() - 1);
-    let color = TINTS[tint];
-    painter.rect_filled(area, 4.0, color.gamma_multiply(0.22));
-    let head = area.with_max_y(area.top() + 24.0 * view.zoom);
-    let top = CornerRadius {
-        nw: 4,
-        ne: 4,
-        sw: 0,
-        se: 0,
+    let comment = Comment {
+        place: rect_of(node),
+        title: &node.title(),
+        letters: 13.0,
+        color: TINTS[tint],
+        selected,
     };
-    painter.rect_filled(head, top, color);
-    let edge = if selected {
-        Stroke::new(2.0, FOCUS)
-    } else {
-        Stroke::new(1.0, color)
-    };
-    painter.rect_stroke(area, 4.0, edge, StrokeKind::Inside);
-    let corner = area.max - Vec2::splat(4.0);
-    let side = 9.0 * view.zoom;
-    let line = Stroke::new(2.0, color.gamma_multiply(1.4));
-    painter.line_segment([corner, corner - vec2(side, 0.0)], line);
-    painter.line_segment([corner, corner - vec2(0.0, side)], line);
-    painter.with_clip_rect(head.intersect(rect)).text(
-        head.left_center() + vec2(9.0 * view.zoom, 0.0),
-        Align2::LEFT_CENTER,
-        node.title(),
-        bold(letters(13.0, view.zoom)),
-        BRIGHT,
-    );
+    comment.paint(painter, rect, view);
 }
 
 /// What a person wrote about the node, above it.
@@ -2239,6 +2028,15 @@ struct NodeLook<'a> {
 }
 
 impl NodeLook<'_> {
+    fn edge(&self) -> Stroke {
+        match () {
+            () if self.selected => Stroke::new(2.0, FOCUS),
+            () if self.wrong => Stroke::new(2.0, HALT),
+            () if self.previewed => Stroke::new(2.0, WARNING),
+            () => Stroke::new(1.0, NODE_EDGE),
+        }
+    }
+
     fn paint(&self, painter: &Painter, node: &Node) {
         let (view, zoom) = (self.view, self.view.zoom);
         let own = rect_of(node);
@@ -2254,17 +2052,8 @@ impl NodeLook<'_> {
         }
         // A little rounder than elsewhere, at any size.
         let round = (8.0 * zoom).round().clamp(2.0, 16.0) as u8;
-        let shadow = area.translate(vec2(0.0, 3.0 * zoom)).expand(1.0);
-        painter.rect_filled(shadow, round, Color32::from_black_alpha(110));
-        painter.rect_filled(area, round, NODE);
         let head = Rect::from_min_max(area.min, at(width_of(node.kind), HEAD));
-        let top = CornerRadius {
-            nw: round,
-            ne: round,
-            sw: 0,
-            se: 0,
-        };
-        painter.rect_filled(head, top, group_color(info.group));
+        paint_body(painter, [area, head], round, group_color(info.group), zoom);
         let title = head.with_max_x(head.right() - 12.0 * zoom);
         painter
             .with_clip_rect(title.intersect(painter.clip_rect()))
@@ -2275,13 +2064,7 @@ impl NodeLook<'_> {
                 bold(letters(14.0, zoom)),
                 BRIGHT,
             );
-        let edge = match () {
-            () if self.selected => Stroke::new(2.0, FOCUS),
-            () if self.wrong => Stroke::new(2.0, HALT),
-            () if self.previewed => Stroke::new(2.0, WARNING),
-            () => Stroke::new(1.0, NODE_EDGE),
-        };
-        painter.rect_stroke(area, round, edge, StrokeKind::Outside);
+        painter.rect_stroke(area, round, self.edge(), StrokeKind::Outside);
         for (part, y) in rows_of(node).0 {
             match part {
                 Part::Picture => {
@@ -2323,18 +2106,12 @@ impl NodeLook<'_> {
     fn paint_reroute(&self, painter: &Painter, node: &Node, area: Rect) {
         let zoom = self.view.zoom;
         let color = width_color(self.checked.width(node.id, "out"));
-        let edge = match () {
-            () if self.selected => Stroke::new(2.0, FOCUS),
-            () if self.wrong => Stroke::new(2.0, HALT),
-            () if self.previewed => Stroke::new(2.0, WARNING),
-            () => Stroke::new(1.0, NODE_EDGE),
-        };
         let middle = [area.left_center(), area.right_center()];
         painter.line_segment(middle, Stroke::new(2.5 * zoom.max(0.6), color));
         for pin in pins_of(node) {
             self.paint_pin(painter, node, &pin);
         }
-        painter.circle(area.center(), 7.0 * zoom, NODE, edge);
+        painter.circle(area.center(), 7.0 * zoom, NODE, self.edge());
         painter.circle_filled(area.center(), 3.5 * zoom, color);
         if !node.label.is_empty() {
             painter.text(
@@ -2366,12 +2143,7 @@ impl NodeLook<'_> {
         let round = 4.0 * zoom;
         let letters = font(letters(13.0, zoom));
         let faint = self.is_idle(node, id);
-        let part = field_setting(id).1;
-        let value = match part {
-            Some(_) => Value::Number(number_in(node, id)),
-            None => node.get(id),
-        };
-        match value {
+        match value_in(node, id) {
             Value::Color(color) => {
                 paint_color(painter, field, color);
                 if faint {
@@ -2451,10 +2223,13 @@ impl NodeLook<'_> {
             true => color.gamma_multiply(0.25),
             false => color,
         };
-        let hole = Color32::from_rgb(27, 29, 31);
         let radius = 5.0 * zoom;
         painter.circle_filled(place, radius + 2.4 * zoom, NODE_EDGE);
-        let fill = if wire.is_some() { faint(color) } else { hole };
+        let fill = if wire.is_some() {
+            faint(color)
+        } else {
+            BACKGROUND
+        };
         let stroke = Stroke::new(2.2 * zoom.max(0.7), faint(color));
         painter.circle(place, radius, fill, stroke);
         let letters = font(letters(13.0, zoom));
@@ -2514,17 +2289,30 @@ mod tests {
         editor.finish_frame(context.input(|input| input.pointer.any_down()));
     }
 
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// An editor that shows a new material, and the id of that.
+    fn with_material() -> (Editor, u32) {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.run_now(Command::Material(Act::New(Vec::new())));
+        let id = editor.document.materials[0].id;
+        editor.run_now(Command::Material(Act::Open(id)));
+        (editor, id)
+    }
+
     /// Drags from one point of the graph by some points of the window, and checks that nothing is
     /// drawn again but the nodes.
     fn drag(editor: &mut Editor, context: &egui::Context, from: Pos2, moved: Vec2) {
         let id = editor.materials.shown.expect("it is open");
         let start = editor.materials.views[&id].to_window(editor.graph_rect, from);
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
         let press = vec![Event::PointerMoved(start), button(start, true)];
         draw(editor, context, press);
         for step in 1..=10 {
@@ -2539,11 +2327,7 @@ mod tests {
 
     #[test]
     fn a_comment_takes_along_what_is_mostly_in_it() {
-        let mut editor = Editor::new(None, None);
-        editor.run_now(Command::New);
-        editor.run_now(Command::Material(Act::New(Vec::new())));
-        let id = editor.document.materials[0].id;
-        editor.run_now(Command::Material(Act::Open(id)));
+        let (mut editor, id) = with_material();
         for (kind, place) in [
             (Kind::Comment, [-400.0, 0.0]),
             (Kind::TextureSample, [-380.0, 32.0]),
@@ -2590,11 +2374,7 @@ mod tests {
 
     #[test]
     fn a_dragged_node_stays_at_the_mouse_and_draws_nothing_else() {
-        let mut editor = Editor::new(None, None);
-        editor.run_now(Command::New);
-        editor.run_now(Command::Material(Act::New(Vec::new())));
-        let id = editor.document.materials[0].id;
-        editor.run_now(Command::Material(Act::Open(id)));
+        let (mut editor, id) = with_material();
         let place = [-240.0, 0.0];
         editor.run_now(Command::Material(Act::Edit(
             id,
@@ -2621,12 +2401,6 @@ mod tests {
         let view = editor.materials.views[&id];
         let head = rect_of(&node(&editor)).center_top() + vec2(0.0, 10.0);
         let start = view.to_window(editor.graph_rect, head);
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
         let press = vec![Event::PointerMoved(start), button(start, true)];
         draw(&mut editor, &context, press);
         let mut end = start;
@@ -2648,7 +2422,19 @@ mod tests {
         }
         draw(&mut editor, &context, vec![button(end, false)]);
         draw(&mut editor, &context, Vec::new());
-        assert_eq!(node(&editor).place, [-184.0, 32.0], "it lands on the grid");
+        // Where that is depends on the zoom, and so on the size of the window.
+        let moved = (end - start) / view.zoom;
+        let landed = node(&editor).place;
+        for (at, wanted) in landed
+            .into_iter()
+            .zip([place[0] + moved.x, place[1] + moved.y])
+        {
+            assert_eq!(snapped(at), at, "it lands on the grid");
+            assert!(
+                (at - wanted).abs() < STEP / 2.0 + 0.01,
+                "{at} near {wanted}"
+            );
+        }
         editor.run_now(Command::Undo);
         assert_eq!(node(&editor).place, place);
     }
@@ -2707,6 +2493,10 @@ mod tests {
         for _ in 0..3 {
             far.add(Kind::Add, [f32::MAX, f32::MAX]).unwrap();
         }
+        let mut covered = far.clone();
+        uncover(&mut covered);
+        let ends: Vec<_> = covered.nodes[1..].iter().map(rect_of).collect();
+        assert!(ends[0].bottom() < ends[1].top() && ends[1].bottom() < ends[2].top());
         far.roomy = false;
         far.repair().unwrap();
         // It happens only once.
@@ -2717,11 +2507,7 @@ mod tests {
 
     #[test]
     fn values_change_right_in_the_node() {
-        let mut editor = Editor::new(None, None);
-        editor.run_now(Command::New);
-        editor.run_now(Command::Material(Act::New(Vec::new())));
-        let id = editor.document.materials[0].id;
-        editor.run_now(Command::Material(Act::Open(id)));
+        let (mut editor, id) = with_material();
         let context = egui::Context::default();
         apply_style(&context);
         for _ in 0..3 {
@@ -2736,12 +2522,6 @@ mod tests {
             let fields = fields_of(graph, graph.main());
             let (_, field) = fields.into_iter().find(|(id, _)| *id == wanted).unwrap();
             editor.materials.views[&id].to_window(editor.graph_rect, field.center())
-        };
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
         };
         let press = |pos| vec![Event::PointerMoved(pos), button(pos, true)];
 

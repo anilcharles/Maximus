@@ -4,7 +4,10 @@
 //! there is a new `Command`, the other when an object, the world or path tracing has a new property.
 //! What a call changes in the scene is one step to undo, and is written in the console.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use glam::{UVec2, Vec3};
 use rmcp::model::{JsonObject, Tool as Listed, ToolAnnotations};
@@ -16,88 +19,109 @@ use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
-    character_tools::{ChangeCharacters, change_characters, shown_character},
+    character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
+    daylight::{CITIES, Daylight, city, clock},
     demos::V8,
-    document::{Document, Object, SHAPES, Shape},
-    editor::{Below, Command, Editor, Level, Mode, Play, View, with_ending},
+    document::{CONE_ANGLES, Document, LightType, Object, SHAPES, Shape},
+    editor::{Below, Command, Editor, Level, Mode, Play, View},
+    file_assets::{FileAsset, FileKind},
     folders::{FolderAct, Kind as FolderKind},
     game::Game,
+    look_tools::{
+        CheckSound, FindSurface, GetGame, StandObjects, check_sound, find_surface, get_game,
+        list_techniques, measure_speed, stand_objects, studio,
+    },
     material_editor::Asset,
     material_tools::*,
     mcp::Answer,
     mesh_tools::{AddMesh, EditMesh, GetMesh, add_mesh, edit_mesh, get_mesh},
+    mixer_tools::{ChangeMixer, change_mixer, shown_mixer},
+    particle_tools::{ChangeParticles, change_particles, shown_particles},
     path_settings::PathSettings,
     pictures::{Output, WIDTHS},
     procedural_tools::{ChangeGenerator, change_generator, shown_generation},
+    project_file::{self, ENDING, OLD_ENDING},
     renderer::Frame,
+    reusable_tools::{
+        ChangeReusables, change_reusables, reusable_asset, shown_reusables, shown_source,
+    },
     scene::Scene,
     scene_tabs::SceneAct,
-    scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
-    scenes::SCENES,
-    script_tools::{
-        AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, TryGame, add_player, change_code,
-        change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
+    scenery_tools::{
+        ChangeTerrain, ChangeVolume, SculptTerrain, change_terrain, change_volume, sculpt_terrain,
+        shown_scenery,
     },
-    settings::Settings,
+    scenes::SCENES,
+    screen_tools::{ChangeScreens, change_screens, screen_asset, shown_screens},
+    script_tools::{
+        AddPlayer, ChangeCode, ChangeScripts, GetCode, Hands, Held, HeldStick, MouseMove, TryGame,
+        Watch, add_player, change_code, change_scripts, code_asset, get_code, play_ahead,
+        shown_scripts, try_game,
+    },
+    settings::{PRESETS, Settings},
     sky::Lighting,
+    sound_tools::find_sound,
+    sound_tools::{ChangeSounds, change_sounds, shown_object_sound, shown_sounds, sound_asset},
+    sounds::SOUND_FILES,
+    sounds::VOLUME,
     subsurface::FURTHEST,
+    templates::{TEMPLATES, Template},
     timeline::{Action, set_key, take_key},
 };
 
+/// What AI tools are told first. Claude Code only passes on the first 4,096 characters, and older
+/// versions 2,048, so the basics come first and the details are in the descriptions of the tools.
 pub const INSTRUCTIONS: &str = "\
-Maximus is a 3D game engine. These tools use its editor, which a person has open and may be using \
-at the same time. Start with get_scene, and look at your work with take_picture.
+Maximus is a 3D game engine. Use these tools to build, change, play or look at a 3D scene or game in its \
+editor, which a person has open and may be using at the same time. Start with get_scene, and look at your \
+work with take_picture. To know what is at a point of a picture, or how high the ground is, use find_surface. \
+Every call that changes the scene is one step \
+to undo. Nothing is saved until save_scene. Examples \
+can't be changed, only copies of them.
 
-Y is up, and distances are in meters. Rotations are in degrees, around x, y and z. Colors are \
-linear red, green and blue from 0 to 1, so the middle gray of a picture is about 0.2. With \
-a scale of 1, a plane and a cube are 1 meter wide, a sphere, a lamp and a rock about 2, and a torus \
-2.5, with their position in the middle. A post (2 wide and 1 high), a tree (5 high) and grass (0.5 \
-high) stand on their position. Without a scale, a new object gets a useful one. get_objects gives \
-the real size of any object. Objects are called by their name. Models from glTF and FBX files come in with \
-import_model, and keep their own materials unless they get another.
+Y is up, distances are in meters, and rotations in degrees around x, y and z. Colors are linear red, \
+green and blue from 0 to 1, so the middle gray of a picture is about 0.2. Objects are called by their \
+name. With a scale of 1, a plane and a cube are 1 wide, a sphere, a lamp and a rock about 2, a torus 2.5, \
+with their position in the middle, and a rectangular lamp 1. A post (2 wide, 1 high), a tree (5 high) and grass (0.5 high) stand on \
+their position. get_objects gives the real size.
 
-An object has a simple color, or a material that several can share. Materials are made of nodes, as in \
-Unreal: add_material, then change_material_nodes, with the kinds from list_material_nodes. Images come \
-in with import_image. Folders sort objects, materials, images and code files: change_folders. A Material Instance looks like its parent, with other values for the parameters. A Material \
-Function is a material with FunctionOutput nodes, which others use as one node, MaterialFunction.
+Files: a scene only uses what is in its assets. import_model for glTF, FBX and HDRIs, then place_model. \
+import_image for textures, change_sounds for sounds. change_folders sorts objects and assets.
 
-For any other shape, model it: edit_mesh changes the points, edges and faces of an object, the way \
-that a person does with the mouse, and add_mesh makes one from points. Places are in the world, so \
-moving an object changes them. A modelled object has a mesh in get_objects. That is what it looks like, \
-whatever its shape says. Setting its shape again throws the mesh away.
+Look: an object has a simple color, or a material made of nodes, as in Unreal: add_material, \
+list_material_nodes, change_material_nodes. change_world sets the sun, the sky, fog and the look.
 
-Things move in five ways. The simple motions of an object, such as turning, are properties of it. \
-Keyframes: a clip has a name and a length, and objects have keys in it, which say what a property is \
-at a time. A property with keys follows them instead of its own value. Characters and scripts: see below. Physics: while the scene \
-plays, an object with the body moving falls and collides, whatever its simple motions and its keys \
-for location, rotation and scale say. get_scene and get_objects always give the places from before \
-playing, so take a picture to see where things fell.
+Shapes: add_objects for simple ones, add_mesh from points, edit_mesh to model any of them.
 
-Characters: a model with a skeleton has its animations under character in get_objects. Choose which one \
-it plays, or add more from other files, with change_characters. Scripts can play, blend and mix them.
+Landscapes and places: change_terrain for an object with the shape terrain, sculpt_terrain for a hill, a road or a level place where you want it, and stand_objects to put things on it. For a forest or a meadow use one with the \
+shape generator and change_generator instead of hundreds of objects. \
+The shape volume with change_volume gives a place its own fog and look.
 
-Code: Rust files in the scene hold scripts, which make objects react to keys, to the mouse and to \
-touching each other while the scene plays. Read get_code with what_scripts_can_use first, write a file with \
+Code: scripts in Rust make a game. Read get_code with what_scripts_can_use first, write a file with \
 change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
-figure that can be walked around, with its code, or an enemy that hunts it. Rules of the game, such as \
-points and waves of enemies, are a file with game! in it. They run by themselves and go on no object.
+player, or an enemy, a character, a pickup, a door, a trigger, a spawner or a projectile that is ready to \
+play. Write only what is different. Rules of the game, such as points and waves, are a file with game! in \
+it, and go on no object. While the person plays, get_game says what goes on.
 
-An object with the shape generator is Procedural Generation: a box in which rules place many things on \
-the surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
-the size, in meters. Use it instead of adding hundreds of objects. Set its layers with change_generator. \
-A model that it should place has to be in the scene once first, and can be deleted afterwards.
+Movement: simple motions such as turning are properties of an object. Clips have keys (add_clip, set_keys), \
+which replace those values. With the body moving, an object falls and collides while the scene plays, \
+whatever its motions and keys say. change_characters chooses animations of models with a skeleton, \
+puts things in their hands, and lets cloaks, skirts and hair swing. get_scene and get_objects give the places from before playing, so use try_game \
+or a picture with a time to see where things went.
 
-An object with the shape terrain is a landscape with mountains, a valley and the bed of a river. Set it \
-with change_terrain, put water just below 0 to fill the river, and a generator over it for a forest. An object with the \
-shape volume is a Post Process Volume: a box in which the fog, the exposure or the look is different \
-while the camera is inside. Set it with change_volume.
+Large games: remember, recall and count in scripts keep numbers from scene to scene. Make what comes more than once a reusable object with change_reusables, and a scene for each \
+level with change_scenes. A trigger can call next_scene. save_game and load_game keep what is remembered for the next time, me.remember and \
+me.remove_for_good what happened to one object, and keep a record for good.
 
-Cameras are objects too, with the shape camera. They have a lens, and aren't in the picture. \
-Point one at something with aim_camera, see what it sees with take_picture, and save its picture as \
-a file with render_cameras. The editor's own camera is another one: move_camera moves it.
+Menus and health bars: change_screens makes what players see over the game.
 
-Every call that changes the scene is one step to undo. Nothing is saved until save_scene. The \
-examples can't be changed, only copies of them.";
+Sounds: change_sounds and change_mixer. You can't hear them: check_sound measures how long, loud and bright they \
+are, and the person says how they sound.
+
+Speed: measure_speed, and list_techniques for what each part of the picture costs.
+
+Cameras are objects with the shape camera. Point them with aim_camera, and save their pictures as files with \
+render_cameras. move_camera moves the view of the person instead.";
 
 /// The most objects that one call adds or changes.
 const MOST: usize = 2000;
@@ -130,8 +154,10 @@ pub enum Outcome {
     Tell(Value),
     /// For the tool, and as a sentence for the person.
     Done(String, Value),
-    /// The picture still has to be drawn.
-    Draw(Box<Order>),
+    /// The pictures still have to be drawn.
+    Draw(Vec<Order>),
+    /// It isn't known yet, so the same call is made again after this time.
+    Again(Duration),
 }
 
 /// A picture that was asked for.
@@ -141,6 +167,8 @@ pub struct Order {
     pub size: UVec2,
     /// Follows light like this, instead of using the techniques.
     pub paths: Option<PathSettings>,
+    /// What to say about it, if there are several.
+    pub about: String,
 }
 
 /// Reads what a tool was given, and passes it on.
@@ -196,7 +224,29 @@ const TOOLS: &[Tool] = &[
         TakePicture,
         take_picture,
         "Draws the scene as a picture, from the editor's camera or from anywhere else, without \
-         moving that camera. The editor stands still until it is done."
+         moving that camera. With `times`, several pictures show how things move, and with `asset` it shows a \
+         material, a model or a reusable object of the assets on its own. The editor stands still until it is done."
+    ),
+    tool!(
+        "find_surface",
+        "Find what is at a point",
+        Reads,
+        FindSurface,
+        find_surface,
+        "Says which object is at points of a picture, straight below places, or along lines, with the exact \
+         position and the way that the surface faces. Use it to find out what something in a picture is, how high \
+         the ground is, where a wall begins, or if one thing can be seen from another. An answer is null where \
+         nothing is. Glows, smoke, decals and the sky don't count. Works while the scene is stopped. \
+         get_game says where things are in a scene that plays."
+    ),
+    tool!(
+        "stand_objects",
+        "Put objects on the ground",
+        Changes,
+        StandObjects,
+        stand_objects,
+        "Moves objects up or down until they stand on what is below them, such as houses and rocks on a terrain or \
+         a cup on a table, each on its own or all together as one building. Give them their x and z first, and a y above the floor that they belong to."
     ),
     tool!(
         "render_cameras",
@@ -238,14 +288,24 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "import_model",
-        "Import a 3D model",
+        "Import a 3D model or an HDRI",
         Changes,
         ImportModel,
         import_model,
-        "Adds a 3D model from a glTF or FBX file, with its textures. A file with several things in it, such \
-         as a set of plants, becomes several objects. A model with a skeleton can play its animations: see change_characters, which also \
-         takes files that only have animations. The scene only remembers where the file is, so \
-         it has to stay there."
+        "Puts a 3D model from a glTF or FBX file, with its textures, or an HDRI for the sky into the assets of \
+         the scene, where the person sees it. Nothing uses it yet: place_model puts a model into the scene, \
+         change_characters gives its animations to a character, and change_world shows an HDRI. The scene \
+         only remembers where the file is, so it has to stay there."
+    ),
+    tool!(
+        "place_model",
+        "Place a 3D model",
+        Changes,
+        PlaceModel,
+        place_model,
+        "Adds a 3D model that is in the assets to the scene. One with several things in it, such \
+         as a set of plants, becomes several objects. A model with a skeleton can play its animations: see \
+         change_characters."
     ),
     tool!(
         "change_objects",
@@ -254,7 +314,7 @@ const TOOLS: &[Tool] = &[
         ChangeObjects,
         change_objects,
         "Changes properties of objects: moves, turns, scales, colors, renames, hides them and more. \
-         What isn't named stays as it is. Imported models, terrain, volumes and generators keep their shape. If anything \
+         What isn't named stays as it is. Imported models, terrain, volumes, sounds and generators keep their shape. If anything \
          is wrong, nothing is changed."
     ),
     tool!(
@@ -263,8 +323,10 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeGenerator,
         change_generator,
-        "Changes the rules of an object with the shape generator: the surface that things stand on, \
-         the seed, and its layers. Answers with the rules and how many things each layer placed. Can \
+        "Changes the rules of an object with the shape generator, a box in which many things are placed on the \
+         surfaces inside it, such as a forest on a hill. Its position is the middle of the box and its scale \
+         the size in meters. It can place objects of the scene and pieces of imported models. Sets the surface \
+         that things stand on, the seed, and its layers. Answers with the rules and how many things each layer placed. Can \
          also turn them into objects of their own. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -274,8 +336,18 @@ const TOOLS: &[Tool] = &[
         ChangeTerrain,
         change_terrain,
         "Changes an object with the shape terrain: hills with a valley and a river bed, made from a few \
-         numbers. What isn't named stays as it is. What generators place on it follows. Answers with \
+         numbers. Water just below 0 fills the river. What isn't named stays as it is. What generators place on it follows. Answers with \
          all its numbers. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "sculpt_terrain",
+        "Shape a terrain",
+        Changes,
+        SculptTerrain,
+        sculpt_terrain,
+        "Shapes an object with the shape terrain by one stroke of a brush: raise, lower, smooth, flatten, ramp, noise \
+         or erode. What is shaped stays when change_terrain changes the hills below. Answers with the new \
+         height at each point, in the scene."
     ),
     tool!(
         "change_volume",
@@ -283,18 +355,77 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeVolume,
         change_volume,
-        "Changes an object with the shape volume: a box with its own fog, exposure and look while the \
+        "Changes an object with the shape volume: a box with its own fog, exposure, look and echo while the \
          camera is in it. Its place and size are changed with change_objects. What isn't named stays as \
          it is. If anything is wrong, nothing is changed."
     ),
     tool!(
+        "change_particles",
+        "Change particles",
+        Changes,
+        ChangeParticles,
+        change_particles,
+        "Changes how the particles of an object with the shape smoke, fire, sparks, dust, rain or snow behave: when they \
+         come, where they go, what they do where they hit something, their trails and their light. Their color, power \
+         (how many), reach (how far), sway (wind), place and size are changed with change_objects. An explosion is fire, smoke \
+         and sparks at one place, each with the timing once and a spread of 1. What isn't named stays as it is. Answers with all \
+         of it. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_sounds",
+        "Change sounds",
+        Changes,
+        ChangeSounds,
+        change_sounds,
+        "Imports sounds, makes Sound Cues, which play others by rules, synths, which compute a sound, and music that changes on the beat, changes them and how they get quieter with the distance, lets objects play them, \
+         and deletes them, in this order. An object with the shape sound is only a place that a sound comes \
+         from, such as a stream. With around, a sound plays again and again around the camera, such as birds. \
+         Scripts play sounds by their name. What isn't named stays as it is. Answers with all sounds and \
+         attenuations of the project. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_screens",
+        "Change menus and what is over the game",
+        Changes,
+        ChangeScreens,
+        change_screens,
+        "Makes, changes and deletes screens: main menus, pause menus, health bars and everything else that players see \
+         over the game. A screen has parts (panels, texts, pictures, bars, buttons, sliders and switches), which are placed for every \
+         size of window. Texts and bars show what scripts remember, and buttons work with the mouse, the \
+         keys and a controller. Answers with the changed screens, and where each part is drawn in a window of 1920 x 1080. If \
+         anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "check_sound",
+        "Check a sound",
+        Reads,
+        CheckSound,
+        check_sound,
+        "Measures a sound of the assets, as you can't hear it: its length, how loud it is over time, whether it is \
+         silent or distorts, and how low or bright it is. Computes a synth with the values that you give. It \
+         can't say if a sound is good, so still ask the person."
+    ),
+    tool!(
+        "change_mixer",
+        "Change the Mixer",
+        Changes,
+        ChangeMixer,
+        change_mixer,
+        "Makes, changes and deletes groups of sounds, such as Music or Voices: their volume, how many play \
+         at once, effects, and for which other group they get quieter. change_sounds puts sounds into \
+         them. Not while the scene plays. What isn't named stays as it is. Answers with all groups. If anything is wrong, nothing \
+         is changed."
+    ),
+    tool!(
         "change_characters",
-        "Change what characters play",
+        "Change what characters play and hold",
         Changes,
         ChangeCharacters,
         change_characters,
-        "Changes which animation models with a skeleton play, adds animations from other files, and \
-         previews them in the viewport. get_objects says which animations an object has. What isn't named \
+        "Changes which animation models with a skeleton play, adds animations from other files, \
+         previews them in the viewport, lets parts such as a cloak or hair swing, chooses whether animations move the object, feet stand on \
+         the ground and a body falls when it dies, and attaches objects to a character's bones, such as a sword to \
+         its hand. get_objects says which animations, parts and bones an object has. What isn't named \
          stays as it is. If anything is wrong, nothing is changed."
     ),
     tool!(
@@ -304,7 +435,7 @@ const TOOLS: &[Tool] = &[
         GetMesh,
         get_mesh,
         "Gives the points and faces of an object, with their numbers for edit_mesh, and the way that \
-         each face looks. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, terrain, volumes, generators and imported models."
+         each face looks. Places are in the world, so moving the object changes them. Not for trees, grass, lamps, decals, water, smoke, dust, sparks, fire, rain, snow, cameras, terrain, volumes, sounds, generators and imported models."
     ),
     tool!(
         "add_mesh",
@@ -321,7 +452,8 @@ const TOOLS: &[Tool] = &[
         Changes,
         EditMesh,
         edit_mesh,
-        "Models an object: extrudes, insets, bevels, cuts, moves parts of it and more, in steps. A \
+        "Models an object: extrudes, insets, bevels, cuts, moves parts of it and more, in steps. Giving it \
+         another shape later throws this away. A \
          step can go on with what the step before it made. The numbers of points and faces change, so \
          look at get_mesh again before you use them in another call. If anything is wrong, nothing is \
          changed."
@@ -332,9 +464,20 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeFolders,
         change_folders,
-        "Sorts the hierarchy, or the materials, images and code files, into folders: adds, renames and deletes \
-         folders, and moves things into or out of them. Folders only sort. Deleting one keeps what \
+        "Sorts the hierarchy, or the assets, into folders: adds folders, also with things in them, renames \
+         and deletes them, and moves things into or out of them. Folders only sort. Deleting one keeps what \
          is in it."
+    ),
+    tool!(
+        "change_reusables",
+        "Change reusable objects",
+        Changes,
+        ChangeReusables,
+        change_reusables,
+        "A reusable object is made once and used many times, in every scene of the project, as prefabs in \
+         Unity. What is changed about one of them stays only there, until update gives it to all. Variants \
+         follow another one in what they don't change. Scripts make more of them with spawn. This saves, \
+         places, updates, resets, unlinks, renames and deletes them. get_scene lists them."
     ),
     tool!(
         "duplicate_objects",
@@ -401,11 +544,11 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "delete_materials",
-        "Delete materials and images",
+        "Delete materials, images and models",
         Changes,
         DeleteMaterials,
         delete_materials,
-        "Deletes materials that no object, instance or other material uses, and images that no material uses. This \
+        "Deletes materials that no object, instance or other material uses, and images that no material uses, and models and HDRIs that no object uses. This \
          can be undone, and files stay where they are."
     ),
     tool!(
@@ -419,11 +562,11 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "rename_image",
-        "Rename an image",
+        "Rename an image, a model or an HDRI",
         Changes,
         RenameImage,
         rename_image,
-        "Changes the name of an image in the scene. Its file keeps its own."
+        "Changes the name of an image, a model or an HDRI in the assets. Its file keeps its own."
     ),
     tool!(
         "show_material",
@@ -513,21 +656,21 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "get_code",
-        "Read code files",
+        "Read scripts",
         Reads,
         GetCode,
         get_code,
-        "Gives the Rust code files of the scene: the settings of each script, the objects that have \
+        "Gives the Rust scripts of the project: the settings of each script, the objects that have \
          it, whether everything compiles, and the code of the files that are named. \
          what_scripts_can_use gives all that code can call."
     ),
     tool!(
         "change_code",
-        "Write a code file",
+        "Write a script",
         Changes,
         ChangeCode,
         change_code,
-        "Writes a Rust code file, renames it or deletes it, and compiles. The answer has the \
+        "Writes a Rust script, renames it or deletes it, and compiles. The answer has the \
          problems with their lines. Give the script to objects with change_scripts. Rules of the game need none."
     ),
     tool!(
@@ -536,18 +679,19 @@ const TOOLS: &[Tool] = &[
         Changes,
         ChangeScripts,
         change_scripts,
-        "Gives the script of a code file to objects, with values for its settings, or takes it \
+        "Gives a script to objects, with values for its settings, or takes it \
          from them."
     ),
     tool!(
         "add_player",
-        "Add a player or an enemy",
+        "Add a player, an enemy or a door",
         Changes,
         AddPlayer,
         add_player,
         "Adds a figure that walks with W, A, S and D, runs with Shift and jumps with Space, with a \
          camera that follows it, or makes an imported character that player. Its code is a file of the \
-         scene, player.rs, that can be changed. With enemy, adds a figure that sees, chases and attacks the player instead."
+         project, player.rs, that can be changed. With a kind, adds something else that is ready to play: \
+         an enemy, a character, something to pick up, a door, a trigger, a spawner or a projectile."
     ),
     tool!(
         "try_game",
@@ -555,9 +699,20 @@ const TOOLS: &[Tool] = &[
         Reads,
         TryGame,
         try_game,
-        "Plays the scene from its start without showing it, with keys that are pressed at certain \
-         times. Gives what scripts wrote to the console, what went wrong, and where objects are \
-         at the end. take_picture takes the same keys."
+        "Plays the scene from its start without showing it, with keys that are pressed and a mouse that moves at certain \
+         times. If a script goes on to another scene, so does this. Gives what scripts wrote to the console, what went wrong, which sounds they \
+         played, where objects are at the end, and which games and \
+         values were saved. It starts as if nobody had played before, and leaves the person's saved games alone. take_picture takes the same keys, mouse and sticks."
+    ),
+    tool!(
+        "get_game",
+        "Look at the game that plays",
+        Reads,
+        GetGame,
+        get_game,
+        "Says where objects are right now while the editor plays the scene, how fast they fall or move, which ones \
+         scripts made, what the game shows on the screen and which sounds play. try_game plays without the person \
+         and can press keys."
     ),
     tool!(
         "play",
@@ -565,8 +720,28 @@ const TOOLS: &[Tool] = &[
         Changes,
         PlayScene,
         play,
-        "Plays, pauses, steps or stops the scene in the editor. While it plays, objects move and \
-         fall, and can't be changed. Stopping puts everything back."
+        "Plays, pauses, steps or stops the scene in the editor, or plays the whole game from its first \
+         scene. While it plays, objects move and \
+         fall, and can't be changed. Stopping puts everything back, except what the person changed in the Mixer."
+    ),
+    tool!(
+        "export_game",
+        "Export the game",
+        Changes,
+        ExportGame,
+        export_game,
+        "Makes a game of its own from the project, which people play without Maximus: a folder, or an app on \
+         a Mac. It is for the system that Maximus runs on, and goes into the folder Exported Games next to the \
+         project. Only a game that was exported there before is replaced. What is given here is kept in the project. Save the project too."
+    ),
+    tool!(
+        "delete_saved_games",
+        "Delete saved games",
+        Changes,
+        Nothing,
+        delete_saved_games,
+        "Deletes the games that were saved while playing this project in the editor, and what scripts kept there with \
+         keep. It can't be undone, so ask the person first. Games saved by players of an exported game stay."
     ),
     tool!(
         "change_view_settings",
@@ -574,8 +749,28 @@ const TOOLS: &[Tool] = &[
         Changes,
         ViewSettings,
         change_view_settings,
-        "Changes how the editor draws the scene, and its grid, snapping, frame rate and VSync. The person's choices \
+        "Changes how the editor draws the scene, and its grid, snapping, frame rate, VSync and HDR. The person's choices \
          are remembered, so only change them when asked to."
+    ),
+    tool!(
+        "list_techniques",
+        "List the rendering techniques",
+        Reads,
+        Nothing,
+        list_techniques,
+        "Gives every technique that the scene can be drawn with, for the quality of change_view_settings: what it \
+         does, whether it is on, what it costs or saves, what it needs, and why it does nothing in this scene. more_ms_in_this_scene is there once \
+         the person measured it, and below 0 if it saves time."
+    ),
+    tool!(
+        "measure_speed",
+        "Measure how fast the scene is drawn",
+        Reads,
+        Nothing,
+        measure_speed,
+        "Measures how long the processor and the graphics card work on a frame of what the person \
+         sees now, with the time of each technique, and the memory. It waits three seconds, until the picture has settled. move_camera and play choose what that is. \
+         To see what a change is worth, measure before and after it."
     ),
     tool!(
         "undo",
@@ -599,7 +794,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         list_scenes,
-        "Gives the folder that scenes are saved in, the scenes, 3D models and images there, the last scenes \
+        "Gives the folder that scenes are saved in, the scenes, 3D models, HDRIs, images and sounds there, the last scenes \
          that were used, the examples, and work that was not saved before Maximus stopped."
     ),
     tool!(
@@ -608,8 +803,8 @@ const TOOLS: &[Tool] = &[
         Replaces,
         NewScene,
         new_scene,
-        "Closes the open project and starts a new one. It has one scene with a floor, a cube and a lamp. \
-         It is in no file until save_scene gives it a name. \
+        "Closes the open project and starts a new one. Without a template, it has one scene with a floor, a cube, a lamp, the sun and the sky. \
+         Without a name, it is in no file until save_scene gives it one. \
          change_scenes adds a scene to the project that is open."
     ),
     tool!(
@@ -623,12 +818,16 @@ const TOOLS: &[Tool] = &[
     ),
     tool!(
         "change_scenes",
-        "Add, open, rename or delete scenes",
+        "Add, open, rename, move or delete scenes",
         Replaces,
         ChangeScenes,
         change_scenes,
-        "A project has one or more scenes, each with its own objects, materials and code, and a tab for each. \
-         This opens another one, or adds, duplicates, renames or deletes one. A new or duplicated scene is \
+        "A project has one or more scenes, each with its own objects, and a tab for each. They are \
+         the levels of a game: scripts go on with next_scene or load_scene, in the order of the tabs. Code, sounds, the Mixer, screens and \
+         reusable objects belong to all scenes, and so do the materials that those need or that \
+         change_material shares. Other materials, and imported models, images and HDRIs, belong to one scene: import them \
+         again in another, or save a reusable object, which takes its model along. \
+         This opens another one, or adds, duplicates, moves, renames or deletes one. A new or duplicated scene is \
          opened. The other tools work on the open scene. Deleting a scene can't be undone, so ask the \
          person first. get_scene lists the scenes."
     ),
@@ -664,7 +863,7 @@ pub fn run(
     editor: &mut Editor,
     name: &str,
     given: JsonObject,
-    draw: impl FnOnce(Order) -> Result<Vec<u8>, String>,
+    mut draw: impl FnMut(Order) -> Result<Vec<u8>, String>,
 ) -> Result<Answer, String> {
     let tool = TOOLS.iter().find(|tool| tool.name == name);
     let tool = tool.ok_or_else(|| format!("unknown tool: {name}"))?;
@@ -682,8 +881,15 @@ pub fn run(
     editor.finish_frame(false);
     let outcome = (tool.run)(editor, given)?;
     editor.finish_frame(false);
-    let (text, picture) = match outcome {
-        Outcome::Tell(value) => (value.to_string(), None),
+    let (text, pictures) = match outcome {
+        Outcome::Tell(value) => (value.to_string(), Vec::new()),
+        Outcome::Again(wait) => {
+            return Ok(Answer {
+                text: String::new(),
+                pictures: Vec::new(),
+                again: Some(wait),
+            });
+        }
         Outcome::Done(what, value) => {
             editor.say(Level::Info, format!("AI tool: {what}"));
             let text = if value.is_null() {
@@ -691,14 +897,23 @@ pub fn run(
             } else {
                 value.to_string()
             };
-            (text, None)
+            (text, Vec::new())
         }
-        Outcome::Draw(order) => {
-            let UVec2 { x, y } = order.size;
-            (format!("{x} x {y} pixels"), Some(draw(*order)?))
+        Outcome::Draw(orders) => {
+            let (mut texts, mut pictures) = (Vec::new(), Vec::new());
+            for order in orders {
+                let UVec2 { x, y } = order.size;
+                texts.push(format!("{}{x} x {y} pixels", order.about));
+                pictures.push(draw(order)?);
+            }
+            (texts.join("\n"), pictures)
         }
     };
-    Ok(Answer { text, picture })
+    Ok(Answer {
+        text,
+        pictures,
+        again: None,
+    })
 }
 
 fn read<T: DeserializeOwned>(given: JsonObject) -> Result<T, String> {
@@ -761,8 +976,8 @@ const OBJECT: &[Field] = &[
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
          changes. Without an image it is a round stain. Terrain is hills with a valley, changed with \
-         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. Water is a level surface with waves. Smoke and sparks \
-         come out of the object's box, and dust fills it. Path tracing shows none of these.",
+         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water is a level surface with waves. Smoke, fire and \
+         sparks come out of the object's box, and dust, rain and snow fill it: see change_particles. Path tracing shows no water and no decals.",
     ),
     field(
         "position",
@@ -784,7 +999,7 @@ const OBJECT: &[Field] = &[
         "material",
         Kind::Material,
         "The name of its material, or null to use its own color, roughness, metallic and glow, which \
-         do nothing while it has one. Lamps, water, particles, cameras, generators and volumes can't have one.",
+         do nothing while it has one. Lamps, water, particles, cameras, generators, volumes and sounds can't have one.",
     ),
     field(
         "color",
@@ -826,11 +1041,17 @@ const OBJECT: &[Field] = &[
         "While playing, degrees per second end over end.",
     ),
     field(
+        "soft",
+        Kind::Number(0.0, 0.15),
+        "How many meters deep feet, balls and crates are pressed into it in the game, as into snow, sand or mud. 0 is \
+         hard. 0.04 suits wet sand, and 0.1 snow. Anything but a Terrain needs the body fixed.",
+    ),
+    field(
         "sway",
         Kind::Number(0.0, 5.0),
         "How much it gives way to the wind of the world, while playing. 1 is usual for plants. Only seen \
          with the technique wind. For water, how high its waves are, which the wind of the world makes, \
-         also without that technique. For smoke, dust and sparks, how much the wind takes them along.",
+         also without that technique. For smoke, dust, sparks, fire, rain and snow, how much the wind takes them along.",
     ),
     field(
         "circling",
@@ -851,7 +1072,7 @@ const OBJECT: &[Field] = &[
         "body",
         Kind::Body,
         "While playing, moving lets it fall and collide instead of its other motions, fixed holds \
-         others up, and none lets them through. Others only hit the trunk of a tree, and go through \
+         others up, and none lets them through. What is attached to a character does neither. Others only hit the trunk of a tree, and go through \
          grass. A model or an edited mesh that falls has no dents or \
          holes.",
     ),
@@ -866,15 +1087,63 @@ const OBJECT: &[Field] = &[
         "How much it bounces off others, from 0 to 1.",
     ),
     field(
+        "sounds_like",
+        Kind::Choice(&[
+            "automatic",
+            "ordinary",
+            "concrete",
+            "brick",
+            "rock",
+            "tiles",
+            "glass",
+            "metal",
+            "wood",
+            "plaster",
+            "carpet",
+            "ground",
+        ]),
+        "What sounds that come back from it sound like, for attenuations with reflections. automatic goes by \
+         the names of its material and the object.",
+    ),
+    field(
         "power",
         Kind::Number(0.0, 1000.0),
-        "How strong a lamp is, where 8 is usual, or how much smoke, dust or sparks there are, where 1 is.",
+        "How strong a lamp is, where 8 is usual, or how many particles there are, where 1 is.",
     ),
     field(
         "reach",
         Kind::Number(0.1, 200.0),
-        "How far a lamp's light goes, how high smoke and sparks get (dust stays in its box), or how far one can see into water, in \
+        "How far a lamp's light goes, how high smoke, sparks and fire get (dust, rain and snow don't use it), or how far one can see into water, in \
          meters.",
+    ),
+    field(
+        "light_size",
+        Kind::Number(0.0, 5.0),
+        "The radius of what shines in a lamp, in meters, unless it is a rectangle. Shadows get softer with it, with the technique \
+         manylights and in path-traced pictures. 0 gives sharp ones.",
+    ),
+    field(
+        "light_type",
+        Kind::Choice(&["point", "spot", "rectangle"]),
+        "Where a lamp's light goes. point: everywhere. spot: in a cone. rectangle: from the front of a flat \
+         rectangle, such as a window or a screen, which is as wide as the scale's x and as high as its y, in meters. \
+         The last two shine along -z, which rotation turns: [0, 0, 0] is toward -z, [-90, 0, 0] down, which is usual for new ones, \
+         [0, 90, 0] toward -x and [0, -90, 0] toward x.",
+    ),
+    field(
+        "cone_angle",
+        Kind::Number(*CONE_ANGLES.start(), *CONE_ANGLES.end()),
+        "How wide the cone of a lamp with the light_type spot is, from side to side, in degrees.",
+    ),
+    field(
+        "cone_softness",
+        Kind::Number(0.0, 1.0),
+        "Which part of that cone gets darker toward the edge. 0 is a sharp edge.",
+    ),
+    field(
+        "lamp_visible",
+        Kind::Flag,
+        "Whether the lamp itself is seen, as a glowing ball or panel. Without it, there is only its light.",
     ),
     field(
         "filmback",
@@ -898,10 +1167,22 @@ const OBJECT: &[Field] = &[
         "How far from a camera things are sharp, in meters. 0 is as far as what is in the middle of \
          the picture.",
     ),
+    field(
+        "straight",
+        Kind::Flag,
+        "Keeps upright lines upright in the picture of a camera that looks up or down, as in \
+         architectural photos. Up to 45 degrees.",
+    ),
+    field(
+        "panorama",
+        Kind::Flag,
+        "Makes a camera take 360° pictures of everything around it, always path traced. Only its \
+         position and the direction it faces count then, not how far it looks up or down. Seen in what render_cameras saves.",
+    ),
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 9] = [
+const NOT_FOR_MODELS: [&str; 14] = [
     "translucent",
     "subsurface",
     "shape",
@@ -911,6 +1192,11 @@ const NOT_FOR_MODELS: [&str; 9] = [
     "glow",
     "power",
     "reach",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
 ];
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
@@ -922,7 +1208,8 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 10] = [
+const NOT_FOR_SUNS: [&str; 16] = [
+    "soft",
     "translucent",
     "subsurface",
     "sway",
@@ -932,10 +1219,21 @@ const NOT_FOR_SUNS: [&str; 10] = [
     "metallic",
     "glow",
     "reach",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 13] = [
+const NOT_FOR_SKIES: [&str; 19] = [
+    "soft",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "sway",
@@ -956,7 +1254,7 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
     let allowed: &[&str] = match shape {
         Shape::Sun => &FOR_SUNS,
         Shape::Sky => &FOR_SKIES,
-        Shape::Generator | Shape::Volume => &FOR_GENERATORS,
+        Shape::Generator | Shape::Volume | Shape::Sound => &FOR_GENERATORS,
         _ => return Ok(()),
     };
     let mut names = set.keys().map(String::as_str);
@@ -967,6 +1265,7 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
             match shape {
                 Shape::Generator => "a generator".into(),
                 Shape::Volume => "a volume".into(),
+                Shape::Sound => "a sound".into(),
                 _ => format!("the {}", shape.name().to_lowercase()),
             }
         )),
@@ -974,7 +1273,13 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 8] = [
+const NOT_FOR_DECALS: [&str; 15] = [
+    "soft",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "metallic",
@@ -983,10 +1288,17 @@ const NOT_FOR_DECALS: [&str; 8] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 8] = [
+const NOT_FOR_WATER: [&str; 15] = [
+    "soft",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "material",
@@ -995,10 +1307,17 @@ const NOT_FOR_WATER: [&str; 8] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
 ];
 
-/// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 9] = [
+/// What does nothing for particles.
+const NOT_FOR_PARTICLES: [&str; 16] = [
+    "soft",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "material",
@@ -1008,10 +1327,11 @@ const NOT_FOR_PARTICLES: [&str; 9] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 12] = [
+const NOT_FOR_TERRAIN: [&str; 18] = [
     "turning",
     "tumbling",
     "sway",
@@ -1021,8 +1341,14 @@ const NOT_FOR_TERRAIN: [&str; 12] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
     "power",
     "reach",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "subsurface",
 ];
 
@@ -1045,7 +1371,13 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 20] = [
+const NOT_FOR_CAMERAS: [&str; 27] = [
+    "soft",
+    "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "shape",
@@ -1064,12 +1396,14 @@ const NOT_FOR_CAMERAS: [&str; 20] = [
     "body",
     "mass",
     "bounce",
+    "sounds_like",
     "power",
     "reach",
 ];
 
 /// The endings of files that can be imported.
 const MODELS: [&str; 3] = ["gltf", "glb", "fbx"];
+const SKIES: [&str; 2] = ["hdr", "exr"];
 
 const WORLD: &[Field] = &[
     field(
@@ -1098,7 +1432,7 @@ const WORLD: &[Field] = &[
     field(
         "hdri",
         Kind::Path,
-        "The .hdr or .exr panorama of the sky, or null. Naming one shows it.",
+        "The .hdr or .exr panorama of the sky, or null. Naming one shows it. It has to be imported first, with import_model.",
     ),
     field(
         "sky_turn",
@@ -1150,13 +1484,25 @@ const WORLD: &[Field] = &[
     field(
         "wind",
         Kind::Number(0.0, 40.0),
-        "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, dust and sparks along, makes the waves of water, \
-         and moves plants with the technique wind.",
+        "How fast the wind blows, in meters a second. It moves the clouds, takes smoke, rain and other particles along, makes the waves of water, \
+         moves cloaks and hair, and moves plants with the technique wind.",
     ),
     field(
         "wind_direction",
         Kind::Number(0.0, 360.0),
         "Where the wind blows to, in degrees: 0 is +z, 90 is +x.",
+    ),
+    field(
+        "wet",
+        Kind::Number(0.0, 1.0),
+        "How wet all surfaces are that have nothing above them: darker, shining, and with puddles on level \
+         ground from about 0.5. Rain with settles does it by itself.",
+    ),
+    field(
+        "snow",
+        Kind::Number(0.0, 1.0),
+        "How much snow lies on all that faces up and has nothing above it. Snow with settles does it by \
+         itself.",
     ),
     field(
         "exposure",
@@ -1446,7 +1792,7 @@ fn world_schema(_: &mut SchemaGenerator) -> Schema {
 }
 
 /// The properties that can have keys, by their names in `OBJECT`.
-const ANIMATED: [(&str, Property); 8] = [
+const ANIMATED: [(&str, Property); 9] = [
     ("position", Property::Location),
     ("rotation", Property::Rotation),
     ("scale", Property::Scale),
@@ -1455,7 +1801,14 @@ const ANIMATED: [(&str, Property); 8] = [
     ("glow", Property::Glow),
     ("power", Property::Power),
     ("reach", Property::Reach),
+    ("sound", Property::Sound),
 ];
+
+fn shape_schema(_: &mut SchemaGenerator) -> Schema {
+    let shapes = SHAPES.iter().map(|(_, shape)| *shape);
+    let shapes: Vec<_> = shapes.chain([Shape::Model]).collect();
+    json_schema!({ "type": "string", "enum": shapes })
+}
 
 fn animated_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "string", "enum": ANIMATED.map(|(name, _)| name) })
@@ -1463,6 +1816,10 @@ fn animated_schema(_: &mut SchemaGenerator) -> Schema {
 
 /// The property with this name, and what it can be.
 fn animated(name: &str) -> Result<(Property, &'static Kind), String> {
+    if name == "sound" {
+        // Its keys have names instead of values.
+        return Ok((Property::Sound, &Kind::Text));
+    }
     let known = ANIMATED.iter().find(|(known, _)| *known == name);
     let field = OBJECT.iter().find(|field| field.name == name);
     known
@@ -1518,9 +1875,21 @@ pub struct Nothing {}
 struct GetScene {
     /// Only objects with this in their name.
     search: Option<String>,
+    /// Only objects with this shape.
+    #[schemars(schema_with = "shape_schema")]
+    #[serde(default)]
+    shape: Option<Shape>,
+    /// Only objects whose position is at most `within` meters from here.
+    near: Option<[f32; 3]>,
+    /// In meters. 10 if left out.
+    within: Option<f32>,
     /// How many of them to leave out at the start, to get the next part of a long list.
     #[serde(default)]
     skip: usize,
+    /// Only these parts of the answer, such as objects, world, materials, sounds or selected, which saves a lot
+    /// of reading in a large project. Everything if left out.
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1540,7 +1909,7 @@ struct GetMessages {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TakePicture {
-    /// In pixels, from 64 to 1920. 960 if left out.
+    /// In pixels, from 64 to 1920. 960 if left out, or 540 for an `asset`.
     width: Option<u32>,
     /// In pixels, from 64 to 1080. 540 if left out, or what fits the camera, which can make the
     /// picture narrower too.
@@ -1554,9 +1923,22 @@ struct TakePicture {
     /// In seconds, to see things move: how long the game has played, or the time in the clip. What
     /// the editor shows now if left out. Up to 60 for the game if something falls or has a script.
     time: Option<f32>,
+    /// Takes a picture at each of these times instead, up to 8, to see how something moves: a jump, an explosion or
+    /// an animation.
+    #[serde(default)]
+    times: Vec<f32>,
+    /// The name of a material, a model or a reusable object of the assets, to see only that: a material on a ball,
+    /// and the others from the front, or from `position`.
+    asset: Option<String>,
     /// Keys that are held while the game plays until that time, for its scripts. Needs a time.
     #[serde(default)]
     keys: Vec<Held>,
+    /// The same for the sticks of a controller.
+    #[serde(default)]
+    sticks: Vec<HeldStick>,
+    /// How the mouse moves until then, to look around and aim. Needs a time.
+    #[serde(default)]
+    mouse: Vec<MouseMove>,
     /// The name of an animation clip to show. Without it, a time shows the game.
     clip: Option<String>,
     /// Follows this many paths of light for each pixel, from 1 to 256, which shows light that
@@ -1571,11 +1953,16 @@ struct RenderCameras {
     /// The names of the cameras. All of them if left out.
     #[serde(default)]
     cameras: Vec<String>,
-    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the filmback.
+    /// In pixels, from 16 to 8192. 1920 if left out. The height follows from the
+    /// filmback, and is half the width for a camera with `panorama`.
     width: Option<u32>,
     /// Follows this many paths of light for each pixel, from 1 to 16384. 1024 looks clean. Drawn
-    /// like in the game if left out, which is much faster.
+    /// like in the game if left out, which is much faster. Cameras with `panorama` are always path
+    /// traced, with 1024 if left out.
     path_traced_samples: Option<u32>,
+    /// What the files are called, without an ending, with {scene}, {camera}, {width} and {height} for these. A name that is
+    /// taken gets a number. {scene}_{camera} if left out.
+    file_names: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1607,7 +1994,7 @@ fn new_objects_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "lowercase")]
 enum FolderList {
     Objects,
-    /// Materials, images and code files.
+    /// Materials, images, models, HDRIs, scripts, reusable objects, sounds, attenuations and screens.
     Assets,
 }
 
@@ -1630,7 +2017,7 @@ struct ChangeFolders {
     folder: Option<String>,
     /// For rename.
     new_name: Option<String>,
-    /// For move: names of objects, or of materials, images and code files such as door.rs.
+    /// For move, and for add to put them in right away: names of objects, or of materials, images, models, HDRIs, reusable objects, sounds, attenuations and scripts such as door.rs.
     #[serde(default)]
     items: Vec<String>,
 }
@@ -1638,9 +2025,21 @@ struct ChangeFolders {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportModel {
-    /// A .gltf, .glb or .fbx file on this computer: its full path, or only its name if it is in the
-    /// folder that list_scenes gives.
-    file: PathBuf,
+    /// A .gltf, .glb, .fbx, .hdr or .exr file on this computer: its full path, or only its name if it is
+    /// in the folder that list_scenes gives.
+    file: Option<PathBuf>,
+    /// Several files at once, instead of `file`.
+    #[serde(default)]
+    files: Vec<PathBuf>,
+    /// What it is called in the assets, for a single file. Made from the name of the file if left out.
+    name: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PlaceModel {
+    /// The name that import_model gave it, as in the files of get_scene.
+    model: String,
     /// Where the first of its objects goes. The others stay as far from it as in the file. On the
     /// floor in the middle of the view if left out.
     position: Option<[f32; 3]>,
@@ -1680,6 +2079,61 @@ struct ChangeWorld {
     set: Option<JsonObject>,
     /// Turns the sun to the brightest place of the sky's HDRI, after `set`.
     match_sun: Option<bool>,
+    /// Turns the sun to where it really is at a place and a time, after `set`. What is left out stays as it
+    /// was. Use it with the physical sky, so that the light fits. The sun keeps the place and the time
+    /// until sun_height or sun_direction is set.
+    sun_at: Option<SunAt>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SunAt {
+    /// A large city, such as Berlin. Instead of latitude, longitude and utc_offset.
+    city: Option<String>,
+    /// In degrees north of the equator.
+    latitude: Option<f32>,
+    /// In degrees east of Greenwich.
+    longitude: Option<f32>,
+    /// How many hours the clocks are ahead of UTC, with summer time.
+    utc_offset: Option<f32>,
+    /// Year, month and day.
+    date: Option<[i16; 3]>,
+    /// What the clocks show, in hours: 15.5 is half past three in the afternoon.
+    hour: Option<f32>,
+    /// Where north is in the scene, in degrees clockwise from -z as seen from above.
+    north: Option<f32>,
+}
+
+/// Takes over what is given, or says what is wrong with it.
+fn daylight_with(known: Option<&Daylight>, given: SunAt) -> Result<Daylight, String> {
+    let mut daylight = known.cloned().unwrap_or_default();
+    if let Some([year, month, day]) = given.date {
+        let small = |number: i16| i8::try_from(number).unwrap_or(0);
+        (daylight.year, daylight.month, daylight.day) = (year, small(month), small(day));
+    }
+    daylight.hour = given.hour.unwrap_or(daylight.hour);
+    daylight.north = given.north.unwrap_or(daylight.north);
+    let place = [given.latitude, given.longitude, given.utc_offset];
+    if let Some(name) = given.city {
+        if place.iter().any(Option::is_some) {
+            return Err("Give either a city or latitude, longitude and utc_offset.".into());
+        }
+        if city(&name).is_none() {
+            let names = CITIES.map(|(name, ..)| name).join(", ");
+            return Err(format!(
+                "Give its latitude, longitude and utc_offset, or one of {names}."
+            ));
+        }
+        daylight.go_to(&name);
+    } else if place.iter().any(Option::is_some) {
+        daylight.leave_city();
+        let [latitude, longitude, offset] = place;
+        daylight.latitude = latitude.unwrap_or(daylight.latitude);
+        daylight.longitude = longitude.unwrap_or(daylight.longitude);
+        daylight.utc_offset = offset.unwrap_or(daylight.utc_offset);
+    }
+    daylight.check().map_err(|error| format!("This {error}."))?;
+    Ok(daylight)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1738,8 +2192,11 @@ struct NewKey {
     time: f32,
     /// What the property is then: a number, or a list of three. An object turns the way that its
     /// angles say, so 0 to 360 is a full turn.
+    /// For sound, it is the name of a sound of the assets that plays at this time.
     #[schemars(schema_with = "value_schema")]
     value: Value,
+    /// How loud a sound is, from 0 to 4. 1 if left out.
+    volume: Option<f32>,
     /// How it goes on to the next key: smooth slows down at each end, linear is always as fast, and
     /// hold stays and then jumps. Smooth if left out.
     #[schemars(schema_with = "easing_schema")]
@@ -1749,7 +2206,7 @@ struct NewKey {
 
 fn value_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({
-        "type": ["number", "array"],
+        "type": ["number", "array", "string"],
         "items": { "type": "number" },
         "minItems": 3,
         "maxItems": 3,
@@ -1836,6 +2293,9 @@ struct PlayScene {
 enum PlayAction {
     /// Starts, or goes on after a pause. Ends a static picture.
     Play,
+    /// Starts the whole game, from the first scene. Stop comes back to the scene that is open now.
+    #[serde(rename = "play_from_first")]
+    PlayFromFirst,
     Pause,
     /// Goes on by a sixtieth of a second, then pauses.
     Step,
@@ -1874,6 +2334,10 @@ impl Drawing {
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+upscaling+scale50. With
     /// upscaling, scale50 draws at half the width and height. Without it, everything is drawn at full size.
+    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss, dlssauto
+    /// and frames2 to frames6 only do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
+    /// preset alone leaves them as they are. With `vsync`, fewer frames are made up where the screen
+    /// shows too few for them: 60 Hz allow 2, and 120 Hz allow 4.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
@@ -1887,9 +2351,11 @@ struct ViewSettings {
     grid: Option<bool>,
     /// Whether dragging an object moves it in steps.
     snapping: Option<bool>,
-    /// Whether the frame rate is shown over the scene, with the time that the graphics card needs
-    /// for a picture, and the memory that is used. Only that time tells what a setting costs while
-    /// `vsync` is on.
+    /// Whether the frame rate is shown over the scene, with the times that the processor (CPU, its
+    /// main thread without waiting) and the graphics card (GPU) work on a picture, and the memory that
+    /// is used. Only these times tell what a setting costs while `vsync` is on. With frames2 or more, the
+    /// frame rate counts made-up pictures, "drawn" those without, and GPU leaves out making them up. Path Traced always
+    /// shows the samples of the picture instead of the frame rate.
     show_frame_rate: Option<bool>,
     /// How fast W A S D move the person's view, in meters per second. 4 is usual, and a landscape of
     /// many kilometers needs more.
@@ -1899,6 +2365,12 @@ struct ViewSettings {
     scroll_speed: Option<f32>,
     /// Whether every picture waits for the screen, which limits the frame rate. On by default.
     vsync: Option<bool>,
+    /// Whether lamps, the sun and fire are brighter than white on the person's screen. Only does something
+    /// where `hdr_possible` in get_scene is true, and pictures of the scene don't change. Not with
+    /// frames2 or more in realtime. Off by default.
+    hdr: Option<bool>,
+    /// How many times as bright as white they get at most, from 1 to 8. 0 lets the screen decide.
+    hdr_limit: Option<f32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1911,6 +2383,12 @@ struct Steps {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewScene {
+    /// What it starts from: Empty, Architecture (a furnished house with cameras, to render and walk
+    /// through), Third Person Game or First Person Game (levels that can be played, with their scripts). All
+    /// but Empty need `name` too. Empty if left out.
+    template: Option<String>,
+    /// Saves the project under this name in the folder of scenes. It never replaces one that is there.
+    name: Option<String>,
     /// Loses unsaved changes to all scenes of the open project for good. Ask the person first.
     #[serde(default)]
     discard_changes: bool,
@@ -1940,12 +2418,16 @@ enum SceneChange {
     Duplicate,
     Rename,
     Delete,
+    /// Gives it another place in the row, which is the order that next_scene in scripts follows.
+    Move,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ChangeScenes {
     action: SceneChange,
+    /// For move: where it goes. 1 is the first.
+    place: Option<usize>,
     /// The scene, for everything except add. Without it, the open one.
     scene: Option<String>,
     /// For rename, and if you like for add and duplicate. A name that is taken gets a number.
@@ -1960,6 +2442,25 @@ struct SaveScene {
     /// Replaces another scene that has this name already. Ask the person first.
     #[serde(default)]
     replace: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExportGame {
+    /// What the game is called. An empty text calls it like the project.
+    name: Option<String>,
+    /// A PNG or JPEG picture in the folder of the project, for the program. An empty text takes the logo of
+    /// Maximus again.
+    icon: Option<String>,
+    /// Who makes the game. Together with the name, it says where players' settings are kept.
+    developer: Option<String>,
+    /// Up to three numbers, such as 1.0 or 1.2.5.
+    version: Option<String>,
+    /// The quality that it starts with: low, medium, high, ultra or cinematic, or an empty text for what the
+    /// editor shows now, which is usual. Players can change it.
+    quality: Option<String>,
+    /// It starts in full screen, which is usual, or in a window.
+    full_screen: Option<bool>,
 }
 
 /// Why nothing can be changed now.
@@ -2105,6 +2606,9 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             json!({ "open": false, "note": editable.err() }),
         ));
     }
+    let idle: BTreeMap<_, _> = (editor.idle.iter().map(|(name, _)| *name))
+        .filter_map(|name| Some((name, editor.why_idle(name)?)))
+        .collect();
     let mut answer = json!({
         "name": editor.name(),
         "file": editor.path(),
@@ -2117,17 +2621,26 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "target": shown(&editor.looks_at()),
         },
         "drawn": {
-            "quality": editor.settings.preset().map_or_else(|| editor.settings.to_string(), String::from),
+            "quality": editor.settings.to_string(),
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
+            // Techniques that can't change the picture of this scene, and why.
+            "idle_techniques": idle,
             "devices": { "gpu": editor.devices.gpu, "cpu": editor.devices.cpu },
             "grid": editor.show_grid,
             "snapping": editor.snapping,
-            "frame_rate": editor.frame_rate.text(),
+            "frame_rate": editor.frame_rate.text().filter(|_| !editor.is_path_tracing()),
+            "path_traced_samples": editor
+                .path_samples
+                .filter(|_| editor.is_path_tracing())
+                .map(|(samples, enough)| json!({ "samples": samples, "samples_needed": enough })),
             "memory": editor.memory.text().filter(|_| editor.show_frame_rate),
             "shows_frame_rate": editor.show_frame_rate,
             "vsync": editor.vsync,
+            "hdr": editor.hdr,
+            "hdr_limit": editor.hdr_limit.unwrap_or(0.0),
+            "hdr_possible": editor.can_hdr,
             "camera_speed": shown(&editor.walk.speed),
             "scroll_speed": shown(&editor.walk.scrolling),
         },
@@ -2152,9 +2665,13 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         answer["scene"] = json!(editor.document.name);
         answer["scenes"] = json!(scene_names(editor));
         let search = given.search.unwrap_or_default().to_lowercase();
+        let near = given.near.map(point).transpose()?;
+        let within = given.within.unwrap_or(10.0);
         let objects = editor.document.objects.iter();
         let found: Vec<_> = objects
             .filter(|object| object.name.to_lowercase().contains(&search))
+            .filter(|object| given.shape.is_none_or(|shape| object.shape == shape))
+            .filter(|object| near.is_none_or(|near| object.position.distance(near) <= within))
             .collect();
         let listed = found.iter().skip(given.skip).take(PAGE).map(|object| {
             let mut value = json!({
@@ -2183,7 +2700,14 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         });
         answer["clips"] = clips.collect();
         [answer["materials"], answer["images"]] = overview(&editor.document);
+        answer["files"] = files_of(&editor.document);
+        let mut sounds = shown_sounds(&editor.document);
+        answer["sounds"] = sounds["sounds"].take();
+        answer["attenuations"] = sounds["attenuations"].take();
+        answer["screens"] = shown_screens(editor);
+        answer["mixer"] = shown_mixer(&editor.document.mixer);
         answer["folders"] = folders_of(&editor.document);
+        answer["reusable_objects"] = shown_reusables(&editor.document);
         let selected = editor.selected_objects().take(PAGE);
         answer["selected"] = selected.map(|object| object.name.clone()).collect();
         answer["selected_count"] = editor.selected.len().into();
@@ -2192,6 +2716,31 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         if end < found.len() {
             answer["more"] = format!("Use skip {end} for the next ones.").into();
         }
+        if let Some(measured) = editor.measured {
+            // What the person pointed at with the Measure tool.
+            answer["measured_by_person"] = json!({
+                "from": shown(&measured.from),
+                "to": measured.to.map(|to| shown(&to)),
+                "meters": measured.to.map(|to| shown(&measured.from.distance(to))),
+            });
+        }
+    }
+    if !given.parts.is_empty() {
+        let all = answer.as_object_mut().ok_or("There is no answer.")?;
+        if let Some(wrong) = given.parts.iter().find(|part| !all.contains_key(*part)) {
+            // These are only there at times.
+            if !["more", "rendering", "measured_by_person", "note"].contains(&wrong.as_str()) {
+                let names: Vec<_> = all.keys().map(String::as_str).collect();
+                return Err(format!(
+                    "There is no part {wrong:?}, only {}.",
+                    names.join(", ")
+                ));
+            }
+        }
+        all.retain(|name, _| {
+            given.parts.contains(name)
+                || name == "more" && given.parts.iter().any(|part| part == "objects")
+        });
     }
     Ok(Outcome::Tell(answer))
 }
@@ -2205,18 +2754,32 @@ fn folders_of(document: &Document) -> Value {
         (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     let assets = document.asset_folders.iter().map(|folder| {
-        let materials = (document.materials.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let images = (document.images.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.name.as_str());
-        let code = (document.scripts.iter())
-            .filter(|known| known.folder.as_ref() == Some(folder))
-            .map(|known| known.file());
-        let named = materials.chain(images).map(String::from);
-        let inside: Vec<_> = named.chain(code).take(PAGE).collect();
-        (folder.clone(), json!(inside))
+        let named = |own: &Option<String>, name: &str| {
+            (own.as_ref() == Some(folder)).then(|| name.to_string())
+        };
+        let materials = document.materials.iter();
+        let materials = materials.filter_map(|known| named(&known.folder, &known.name));
+        let images = document.images.iter();
+        let images = images.filter_map(|known| named(&known.folder, &known.name));
+        let files = document.files.iter();
+        let files = files.filter_map(|known| named(&known.folder, &known.name));
+        let reusables = document.reusables.iter();
+        let reusables = reusables.filter_map(|known| named(&known.folder, &known.name));
+        let sounds = document.sounds.iter();
+        let sounds = sounds.filter_map(|known| named(&known.folder, &known.name));
+        let attenuations = document.attenuations.iter();
+        let attenuations = attenuations.filter_map(|known| named(&known.folder, &known.name));
+        let code = document.scripts.iter();
+        let code = code.filter_map(|known| named(&known.folder, &known.file()));
+        let inside = materials.chain(images).chain(files).chain(reusables);
+        let screens = document.screens.iter();
+        let screens = screens.filter_map(|known| named(&known.folder, &known.name));
+        let inside = inside
+            .chain(sounds)
+            .chain(attenuations)
+            .chain(code)
+            .chain(screens);
+        (folder.clone(), json!(inside.take(PAGE).collect::<Vec<_>>()))
     });
     json!({
         "objects": objects.collect::<JsonObject>(),
@@ -2230,12 +2793,18 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
         FolderList::Objects => FolderKind::Objects,
         FolderList::Assets => FolderKind::Assets,
     };
-    let folder = given.folder;
+    if !given.items.is_empty()
+        && matches!(given.action, FolderChange::Rename | FolderChange::Delete)
+    {
+        return Err("Only add and move take items. Nothing was changed.".into());
+    }
+    let mut folder = given.folder;
     let named = || folder.clone().ok_or("This needs a folder.");
     let mut document = editor.document.clone();
     match given.action {
         FolderChange::Add => {
-            document.change_folders(&FolderAct::Add(kind, named()?))?;
+            // It gets another name if this one is taken.
+            folder = document.change_folders(&FolderAct::Add(kind, named()?))?;
         }
         FolderChange::Rename => {
             let new = given.new_name.ok_or("This needs a new_name.")?;
@@ -2244,7 +2813,11 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
         FolderChange::Delete => {
             document.change_folders(&FolderAct::Delete(kind, named()?))?;
         }
-        FolderChange::Move => {
+        FolderChange::Move => {}
+    }
+    match given.action {
+        FolderChange::Rename | FolderChange::Delete => {}
+        FolderChange::Add | FolderChange::Move => {
             for name in &given.items {
                 let act = match kind {
                     FolderKind::Objects => {
@@ -2256,7 +2829,14 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
                             let mut images = document.images.iter();
                             let image = images.find(|image| image.name == *name);
                             let image = image.map(|image| Asset::Image(image.id));
-                            image.or_else(|| code_asset(&document, name)).ok_or(error)
+                            let file = || find_file(&document, name).ok().map(Asset::File);
+                            let code = || code_asset(&document, name);
+                            let reusable = || reusable_asset(&document, name);
+                            let sound = || sound_asset(&document, name);
+                            let screen = || screen_asset(&document, name);
+                            let asset = image.or_else(file).or_else(code).or_else(sound);
+                            let asset = asset.or_else(screen);
+                            asset.or_else(reusable).ok_or(error)
                         })?;
                         FolderAct::MoveAsset(asset, folder.clone())
                     }
@@ -2285,17 +2865,29 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
         }
         value["keys"] = keys_of(editor, object);
         value["scripts"] = shown_scripts(editor, place);
+        value["reusable"] = shown_source(&editor.document, object).unwrap_or(Value::Null);
         let material = object.material;
         value["material"] = material.map_or(Value::Null, |id| material_name(&editor.document, id));
         if let Some(value) = value.as_object_mut() {
             value.remove("tracks");
             value.remove("sky");
             value.remove("animator");
+            value.remove("sound");
+            value.remove("attached");
+            if let Some(attached) = shown_attached(object) {
+                value.insert("attached".into(), attached);
+            }
+            if let Some(sound) = shown_object_sound(&editor.document, object) {
+                value.insert("sound".into(), sound);
+            }
             if let Some(character) = shown_character(editor, object) {
                 value.insert("character".into(), character);
             }
             for name in ["terrain", "volume"] {
                 value.remove(name);
+            }
+            if let Some(particles) = shown_particles(object) {
+                value.insert("particles".into(), particles);
             }
             if let Some(scenery) = shown_scenery(object) {
                 let is_volume = object.shape == Shape::Volume;
@@ -2306,6 +2898,12 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
                     !is_volume
                         || ["shape", "volume"].contains(&name)
                         || FOR_GENERATORS.contains(&name)
+                });
+            }
+            if object.shape == Shape::Sound {
+                value.retain(|name, _| {
+                    let name = name.as_str();
+                    ["shape", "sound", "keys"].contains(&name) || FOR_GENERATORS.contains(&name)
                 });
             }
             if let Some(generation) = shown_generation(editor, object) {
@@ -2329,7 +2927,14 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             };
             value.retain(|name, _| name == "shape" || !useless.contains(&name.as_str()));
             if object.shape != Shape::Camera {
-                let lens = ["filmback", "focal_length", "f_stop", "focus"];
+                let lens = [
+                    "filmback",
+                    "focal_length",
+                    "f_stop",
+                    "focus",
+                    "straight",
+                    "panorama",
+                ];
                 value.retain(|name, _| !lens.contains(&name.as_str()));
             }
         }
@@ -2349,6 +2954,12 @@ fn keys_of(editor: &Editor, object: &Object) -> Value {
             .find(|(_, known)| *known == track.property)?;
         let (_, kind) = animated(name).ok()?;
         let keys = track.keys.iter().map(|key| {
+            if track.property == Property::Sound {
+                let sound = editor.document.sound(key.value.x as u32);
+                let name = sound.map_or("", |sound| &sound.name);
+                let volume = shown(&key.value.y);
+                return json!({ "time": shown(&key.time), "value": name, "volume": volume });
+            }
             let value = match kind {
                 Kind::Number(..) => shown(&key.value.x),
                 _ => shown(&key.value),
@@ -2361,7 +2972,7 @@ fn keys_of(editor: &Editor, object: &Object) -> Value {
 }
 
 /// The lowest and highest x, y and z that an object reaches, before it moves.
-fn box_around(editor: &Editor, object: &Object) -> [Vec3; 2] {
+pub fn box_around(editor: &Editor, object: &Object) -> [Vec3; 2] {
     let transform = object.transform();
     let points = editor.library.outer_points(object).iter();
     let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
@@ -2385,12 +2996,18 @@ fn get_messages(editor: &mut Editor, given: GetMessages) -> Result<Outcome, Stri
     Ok(Outcome::Tell(messages.collect()))
 }
 
-fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, String> {
-    needs_scene(editor)?;
-    let camera = given.camera.map(|name| find_camera(editor, &name));
-    let camera = camera.transpose()?;
-    let mut size = UVec2::new(given.width.unwrap_or(960), given.height.unwrap_or(540));
-    if let (Some(place), None) = (camera, given.height) {
+/// The size of a picture, and the camera that it is seen from, if that isn't the one of the editor.
+pub fn seen_from(
+    editor: &Editor,
+    [width, height]: [Option<u32>; 2],
+    camera: Option<&str>,
+    (position, target): (Option<[f32; 3]>, Option<[f32; 3]>),
+    moves: Moves,
+    time: f32,
+) -> Result<(UVec2, Option<Camera>), String> {
+    let camera = camera.map(|name| find_camera(editor, name)).transpose()?;
+    let mut size = UVec2::new(width.unwrap_or(960), height.unwrap_or(540));
+    if let (Some(place), None) = (camera, height) {
         let camera = &editor.document.objects[place];
         size.y = camera.picture_height(size.x).max(64);
         if size.y > 1080 && size.x <= 1920 {
@@ -2400,6 +3017,25 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
     if size.cmplt(UVec2::splat(64)).any() || size.x > 1920 || size.y > 1080 {
         return Err("A picture can have from 64 x 64 to 1920 x 1080 pixels.".into());
     }
+    let camera = match (view_from(position, target)?, camera) {
+        (Some(_), Some(_)) => return Err("Give either a camera or a position.".into()),
+        (Some((position, target)), None) => Some(Camera::new(position, target)),
+        (None, Some(place)) => {
+            let document = &editor.document;
+            // It can move like everything else.
+            let camera = document.posed(&document.objects[place], moves, time);
+            Some(camera.as_camera())
+        }
+        (None, None) => None,
+    };
+    Ok((size, camera))
+}
+
+/// The most pictures that one call takes.
+const MOST_TIMES: usize = 8;
+
+fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, String> {
+    needs_scene(editor)?;
     let samples = given.path_traced_samples;
     if samples.is_some_and(|samples| !(1..=256).contains(&samples)) {
         return Err("path_traced_samples should be from 1 to 256.".into());
@@ -2409,81 +3045,150 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
             "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
         );
     }
-    let time = given.time.unwrap_or(match given.clip {
+    if let Some(asset) = &given.asset {
+        return picture_of_asset(editor, asset, &given);
+    }
+    if given.times.is_empty() {
+        let order = one_picture(editor, &given, given.time)?;
+        return Ok(Outcome::Draw(vec![order]));
+    }
+    if given.time.is_some() {
+        return Err("Give either a time or times.".into());
+    }
+    if given.times.len() > MOST_TIMES {
+        return Err(format!("One call takes up to {MOST_TIMES} pictures."));
+    }
+    let orders = given.times.iter().map(|&time| {
+        let mut order = one_picture(editor, &given, Some(time))?;
+        order.about = format!("{time} s: ");
+        Ok::<_, String>(order)
+    });
+    Ok(Outcome::Draw(orders.collect::<Result<_, _>>()?))
+}
+
+/// A picture of something in the assets, without the scene around it.
+fn picture_of_asset(
+    editor: &mut Editor,
+    asset: &str,
+    given: &TakePicture,
+) -> Result<Outcome, String> {
+    needs_list(editor)?;
+    let of_scene = given.camera.is_some() || given.clip.is_some() || given.time.is_some();
+    if of_scene
+        || !given.times.is_empty()
+        || !given.keys.is_empty()
+        || !given.mouse.is_empty()
+        || !given.sticks.is_empty()
+    {
+        return Err("`asset` goes only with a size, a position with a target, and samples.".into());
+    }
+    let size = [given.width.or(Some(540)), given.height];
+    let view = (given.position, given.target);
+    let (size, seen) = seen_from(editor, size, None, view, Moves::Game, 0.0)?;
+    let (document, camera) = studio(editor, asset, size.x as f32 / size.y as f32)?;
+    let scene = editor.library.scene(&document, Moves::Game);
+    // In the same light whatever the scene is drawn with, like the pictures in the Material Editor.
+    let settings = Settings::parse("none+sun+sky+culling+shadows+upscaling+subsurface+scale100")?;
+    Ok(Outcome::Draw(vec![Order {
+        scene,
+        frame: Frame {
+            camera: seen.unwrap_or(camera),
+            time: 0.0,
+            settings,
+            grid: false,
+        },
+        size,
+        paths: given.path_traced_samples.map(|samples| PathSettings {
+            samples,
+            ..editor.path_settings
+        }),
+        about: String::new(),
+    }]))
+}
+
+fn one_picture(
+    editor: &mut Editor,
+    given: &TakePicture,
+    wanted: Option<f32>,
+) -> Result<Order, String> {
+    let time = wanted.unwrap_or(match given.clip {
         Some(_) => 0.0,
         None => editor.shown_time(),
     });
     if !(0.0..=1e5).contains(&time) {
         return Err("The time should be from 0 to 100000 seconds.".into());
     }
-    if !given.keys.is_empty() && (given.time.is_none() || given.clip.is_some()) {
-        return Err("Keys are for the game: give a time, and no clip.".into());
+    let hands = Hands {
+        keys: &given.keys,
+        mouse: &given.mouse,
+        sticks: &given.sticks,
+        presses: &[],
+    };
+    if hands.do_something() && (wanted.is_none() || given.clip.is_some()) {
+        return Err(
+            "Keys, sticks and the mouse are for the game: give a time, and no clip.".into(),
+        );
     }
+    let clip = given.clip.as_ref().map(|clip| find_clip(editor, clip));
+    let moves = match (clip.transpose()?, wanted) {
+        (Some(clip), _) => Some(Moves::Clip(clip)),
+        (None, Some(_)) => Some(Moves::Game),
+        (None, None) => None,
+    };
+    let view = (given.position, given.target);
+    let (size, camera) = seen_from(
+        editor,
+        [given.width, given.height],
+        given.camera.as_deref(),
+        view,
+        moves.unwrap_or(editor.moves()),
+        time,
+    )?;
     let mut ahead = None;
-    if given.time.is_some() && given.clip.is_none() && editor.example.is_none() {
-        ahead = Some(play_ahead(editor, time, &given.keys)?);
+    if wanted.is_some() && given.clip.is_none() && editor.example.is_none() {
+        ahead = Some(play_ahead(editor, time, hands, &Watch::default())?);
     }
     let document = &editor.document;
-    let mut moves = None;
     let mut seen = editor.camera;
-    let scene = match (&given.clip, given.time) {
+    let scene = match (moves, &mut ahead) {
         // Something else than the editor shows, which an example doesn't have.
-        (Some(clip), _) => {
-            let clip = find_clip(editor, clip)?;
-            moves = Some(Moves::Clip(clip));
-            editor.library.scene(document, Moves::Clip(clip))
-        }
-        (None, Some(_)) => {
-            moves = Some(Moves::Game);
-            match &mut ahead {
-                Some(ahead) => {
-                    if let Some(error) = ahead.game.as_mut().and_then(Game::take_error) {
-                        return Err(format!("The game stopped.\n{error}"));
-                    }
-                    let physics = ahead.physics.as_ref();
-                    let library = &editor.library;
-                    let played = ahead.document(editor);
-                    let characters = ahead.game.as_ref().map(Game::characters);
-                    let mut scene = library.scene_in_play(played, Moves::Game, physics, characters);
-                    if let Some(physics) = physics {
-                        physics.place(&mut scene, time);
-                        let game = ahead.game.as_ref().filter(|game| game.moves_camera());
-                        seen = game.map_or(seen, |game| game.camera(physics, time));
-                    }
-                    scene
-                }
-                None => editor.scene(),
+        (Some(clip @ Moves::Clip(_)), _) => editor.library.scene(document, clip),
+        (Some(_), Some(ahead)) => {
+            if let Some(error) = ahead.game.as_mut().and_then(Game::take_error) {
+                return Err(format!("The game stopped.\n{error}"));
             }
+            let physics = ahead.physics.as_ref();
+            let library = ahead.library(editor);
+            let played = ahead.document(editor);
+            let time = ahead.time;
+            let characters = ahead.game.as_ref().map(Game::characters);
+            let mut scene = library.scene_in_play(played, Moves::Game, physics, characters);
+            if let Some(physics) = physics {
+                physics.place(&mut scene, time);
+                let game = ahead.game.as_ref().filter(|game| game.moves_camera());
+                seen = game.map_or(seen, |game| game.camera(physics, time));
+            }
+            scene
         }
         _ => editor.scene(),
     };
-    let camera = match (view_from(given.position, given.target)?, camera) {
-        (Some(_), Some(_)) => return Err("Give either a camera or a position.".into()),
-        (Some((position, target)), None) => Camera::new(position, target),
-        (None, Some(place)) => {
-            let camera = &document.objects[place];
-            // It can move like everything else.
-            let moves = moves.unwrap_or(editor.moves());
-            document.posed(camera, moves, time).as_camera()
-        }
-        (None, None) => seen,
-    };
     let mut settings = editor.settings;
     settings.scale = 100;
-    Ok(Outcome::Draw(Box::new(Order {
+    Ok(Order {
         scene,
         frame: Frame {
-            camera,
+            camera: camera.unwrap_or(seen),
             time,
             settings,
             grid: false,
         },
         size,
-        paths: samples.map(|samples| PathSettings {
+        paths: given.path_traced_samples.map(|samples| PathSettings {
             samples,
             ..editor.path_settings
         }),
-    })))
+        about: String::new(),
+    })
 }
 
 fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, String> {
@@ -2515,12 +3220,25 @@ fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, 
             "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
         );
     }
+    let around = |place: &usize| (editor.camera_at(*place)).is_some_and(|camera| camera.panorama);
+    if !editor.can_path_trace && places.iter().any(around) {
+        return Err(
+            "This computer can't trace paths of light, which cameras with panorama need.".into(),
+        );
+    }
     let folder = folder(editor)?;
     let output = Output {
         folder: folder.to_string_lossy().into_owned(),
         width,
         path_traced: samples.is_some(),
-        samples: samples.unwrap_or(1),
+        samples: samples.unwrap_or(Output::default().samples),
+        format: match given.file_names {
+            Some(names) if names.trim().is_empty() => {
+                return Err("`file_names` can't be empty.".into());
+            }
+            Some(names) => names,
+            None => Output::default().format,
+        },
         ..Output::default()
     };
     editor.render_like(&places, &output);
@@ -2641,15 +3359,30 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     }
     only_for_far(shape, properties)?;
     only_for_decals(shape, properties)?;
-    let object = changed(&Object::new(shape), OBJECT, properties)?;
+    let mut object = changed(&Object::new(shape), OBJECT, properties)?;
+    fit_light_type(&mut object, LightType::Point, properties);
     can_have_its_material(&object)?;
     Ok(object)
+}
+
+/// A lamp that gets another type gets its usual size and direction too, unless it was given them.
+fn fit_light_type(object: &mut Object, old: LightType, set: &JsonObject) {
+    let given = (object.scale, object.rotation);
+    let new = std::mem::replace(&mut object.light_type, old);
+    object.set_light_type(new);
+    if set.contains_key("scale") {
+        object.scale = given.0;
+    }
+    if set.contains_key("rotation") {
+        object.rotation = given.1;
+    }
 }
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
     if !object.shape.has_material() && object.material.is_some() {
         return Err(
-            "lamps, water, particles, cameras, generators and volumes have no material".into(),
+            "lamps, water, particles, cameras, generators, volumes and sounds have no material"
+                .into(),
         );
     }
     Ok(())
@@ -2661,18 +3394,126 @@ fn ends_with(path: &Path, endings: &[&str]) -> bool {
     endings.iter().any(|known| end.eq_ignore_ascii_case(known))
 }
 
+/// The models and HDRIs of the scene, for get_scene.
+fn files_of(document: &Document) -> Value {
+    let files = document.files.iter().map(|known| {
+        json!({
+            "name": known.name,
+            "kind": known.kind,
+            "file": known.file,
+            "used_by": document.file_users(known.id).len(),
+        })
+    });
+    files.collect()
+}
+
+/// A model or an HDRI by its name, or by its path if an image has the same name.
+pub fn find_file(document: &Document, name: &str) -> Result<u32, String> {
+    let is_it = |known: &&Arc<FileAsset>| known.name == name || known.file == Path::new(name);
+    let known = document.files.iter().find(is_it);
+    let known = known.map(|known| known.id);
+    known.ok_or_else(|| format!("No model or HDRI is called {name:?}. import_model adds one."))
+}
+
+/// The file of something in the assets, which is named like there or by its path.
+pub fn asset_file(editor: &Editor, kind: FileKind, named: &Path) -> Result<PathBuf, String> {
+    let path = match named.is_absolute() {
+        true => named.into(),
+        false => folder(editor)?.join(named),
+    };
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let mut known = editor.document.files_of_kind(kind);
+    let known = known.find(|known| known.file == path || Path::new(&known.name) == named);
+    let known = known.map(|known| known.file.clone());
+    known.ok_or_else(|| {
+        format!(
+            "{} is not in the assets of the scene. Import it first, with import_model.",
+            named.display()
+        )
+    })
+}
+
 fn import_model(editor: &mut Editor, given: ImportModel) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    if !ends_with(&given.file, &MODELS) {
-        return Err("Only .gltf, .glb and .fbx files can be imported.".into());
-    }
-    let path = if given.file.is_absolute() {
-        given.file
-    } else {
-        folder(editor)?.join(given.file)
+    import_each(
+        editor,
+        given.file,
+        given.files,
+        given.name,
+        import_one_model,
+    )
+}
+
+/// Imports one file, or several: then those that work are there, and the answer says what is wrong with the
+/// others.
+pub fn import_each(
+    editor: &mut Editor,
+    file: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    name: Option<String>,
+    import: fn(&mut Editor, PathBuf, Option<String>) -> Result<Outcome, String>,
+) -> Result<Outcome, String> {
+    let files = match (file, files.is_empty()) {
+        (Some(file), true) => return import(editor, file, name),
+        (None, false) if name.is_none() => files,
+        (None, false) => return Err("`name` is for a single `file`.".into()),
+        _ => return Err("Give either `file` or `files`.".into()),
     };
+    let (mut added, mut failed) = (Vec::new(), Vec::new());
+    for file in files {
+        let text = file.to_string_lossy().into_owned();
+        match import(editor, file, None) {
+            Ok(Outcome::Done(_, answer)) => added.push(answer),
+            Ok(_) => {}
+            Err(error) => failed.push(json!({ "file": text, "problem": error })),
+        }
+    }
+    if let ([], Some(first)) = (&added[..], failed.first()) {
+        return Err(format!(
+            "None could be imported. The first: {}",
+            first["problem"]
+        ));
+    }
+    Ok(Outcome::Done(
+        format!("Imported {} files", added.len()),
+        json!({ "imported": added, "failed": failed }),
+    ))
+}
+
+fn import_one_model(
+    editor: &mut Editor,
+    file: PathBuf,
+    name: Option<String>,
+) -> Result<Outcome, String> {
+    if !ends_with(&file, &MODELS) && !ends_with(&file, &SKIES) {
+        return Err("Only .gltf, .glb, .fbx, .hdr and .exr files can be imported.".into());
+    }
+    let path = match file.is_absolute() {
+        true => file,
+        false => folder(editor)?.join(file),
+    };
+    let id = editor.import_file(&path)?;
+    if let Some(name) = name {
+        editor.document.rename_file(id, &name)?;
+    }
+    let file = editor.document.file(id).ok_or("It is gone.")?;
+    let mut answer = json!({ "added": file.name, "kind": file.kind });
+    if let Some(read) = editor.library.asset(&file.file) {
+        let pieces = editor.pieces_of(file);
+        answer["pieces"] = pieces.iter().map(|piece| piece.name.clone()).collect();
+        let animations = read.animations.iter();
+        answer["animations"] = animations.map(|known| known.name.clone()).collect();
+        answer["not_shown"] = json!(read.notes);
+    }
+    let what = format!("Added {} to the assets", file.name);
+    Ok(Outcome::Done(what, answer))
+}
+
+fn place_model(editor: &mut Editor, given: PlaceModel) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let file = asset_file(editor, FileKind::Model, Path::new(&given.model))?;
     let place = given.position.map(point).transpose()?;
-    let (objects, notes) = editor.read_model(&path, place)?;
+    let (objects, notes) = editor.placed_model(&file, place, None)?;
     let names = add(editor, objects);
     let objects = editor.document.objects.iter().rev().take(names.len());
     let characters = objects.filter_map(|object| {
@@ -2733,13 +3574,18 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             .set
             .get("shape")
             .and_then(Value::as_str)
-            .is_some_and(|shape| ["sun", "sky", "generator", "terrain", "volume"].contains(&shape))
+            .is_some_and(|shape| {
+                ["sun", "sky", "generator", "terrain", "volume", "sound"].contains(&shape)
+            })
             || (old.shape.is_far()
-                || matches!(old.shape, Shape::Generator | Shape::Terrain | Shape::Volume))
+                || matches!(
+                    old.shape,
+                    Shape::Generator | Shape::Terrain | Shape::Volume | Shape::Sound
+                ))
                 && change.set.contains_key("shape")
         {
             return Err(format!(
-                "{}: the sun, the sky, generators, terrain and volumes keep their shape, and nothing else becomes one.",
+                "{}: the sun, the sky, generators, terrain, volumes and sounds keep their shape, and nothing else becomes one.",
                 change.object
             ));
         }
@@ -2748,6 +3594,7 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             .and_then(|set| changed(old, OBJECT, &set))
             .and_then(|object| can_have_its_material(&object).map(|()| object));
         let mut object = object.map_err(|error| format!("{}: {error}", change.object))?;
+        fit_light_type(&mut object, old.light_type, &change.set);
         if object.shape != old.shape {
             // What is usual for the new shape, such as waves for water.
             let usual = Object::new(object.shape);
@@ -2762,6 +3609,9 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             }
             if !change.set.contains_key("reach") {
                 object.reach = usual.reach;
+            }
+            if !change.set.contains_key("light_size") {
+                object.light_size = usual.light_size;
             }
         }
         // An edited mesh stays the same one, until another shape takes its place.
@@ -2857,14 +3707,15 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
     let mut set = given.set.unwrap_or_default();
     // A file next to the scene can be named without its folder.
     if let Some(file) = set.get("hdri").and_then(Value::as_str) {
-        let file = PathBuf::from(file);
-        let file = match file.is_absolute() {
-            true => file,
-            false => folder(editor)?.join(file),
-        };
+        let file = asset_file(editor, FileKind::Hdri, Path::new(file))?;
         editor.library.load_environment(&file)?;
         set.insert("hdri".into(), json!(file));
     }
+    let sun = editor.far_object(Shape::Sun);
+    let known = sun.and_then(|index| editor.document.objects[index].daylight.as_ref());
+    // Before anything is changed, as it can be wrong.
+    let daylight = given.sun_at.map(|given| daylight_with(known, given));
+    let daylight = daylight.transpose()?;
     let lighting: Lighting = changed(&editor.document.lighting(), WORLD, &set)?;
     editor
         .document
@@ -2872,7 +3723,25 @@ fn change_world(editor: &mut Editor, given: ChangeWorld) -> Result<Outcome, Stri
     if given.match_sun == Some(true) {
         editor.run_for_tool(Command::MatchSun);
     }
-    Ok(Outcome::Done("Changed the world".into(), Value::Null))
+    let mut answer = Value::Null;
+    if let Some(daylight) = daylight {
+        let index = editor.far_object(Shape::Sun);
+        let day = daylight.rise_and_set();
+        if index.is_none() {
+            add(editor, vec![Object::new(Shape::Sun)]);
+        }
+        let index = editor.far_object(Shape::Sun).ok_or("There is no sun.")?;
+        let sun = &mut editor.document.objects[index];
+        sun.daylight = Some(daylight);
+        sun.follow_daylight();
+        let (height, around) = sun.sun();
+        answer = json!({
+            "sun_height": shown(&height),
+            "sun_direction": shown(&around),
+            "sunrise_and_sunset": day.map(|times| times.map(clock)),
+        });
+    }
+    Ok(Outcome::Done("Changed the world".into(), answer))
 }
 
 fn find_clip(editor: &Editor, name: &str) -> Result<u32, String> {
@@ -2947,8 +3816,19 @@ fn put_keys(editor: &mut Editor, clip: u32, keys: &[NewKey]) -> Result<(), Strin
         let place = find(editor, &key.object)?;
         let wrong = |error: String| format!("{}, {}: {error}", key.object, key.property);
         let (property, kind) = animated(&key.property).map_err(wrong)?;
+        if key.volume.is_some() && property != Property::Sound {
+            return Err(wrong("only a sound has a volume".into()));
+        }
+        let volume = key.volume.unwrap_or(1.0);
+        if !(VOLUME[0]..=VOLUME[1]).contains(&volume) {
+            return Err(wrong("the volume should be from 0 to 4".into()));
+        }
+        let sound = match (property, &key.value) {
+            (Property::Sound, Value::String(name)) => Some(find_sound(&editor.document, name)?),
+            _ => None,
+        };
         let object = &mut editor.document.objects[place];
-        if !property.fits(object.shape) {
+        if property != Property::Sound && !property.fits(object.shape) {
             let shape = object.shape.name().to_lowercase();
             return Err(wrong(format!("this does nothing for a {shape}")));
         }
@@ -2961,6 +3841,7 @@ fn put_keys(editor: &mut Editor, clip: u32, keys: &[NewKey]) -> Result<(), Strin
             )));
         }
         let value = match kind {
+            Kind::Text => Vec3::new(sound.unwrap_or(0) as f32, volume, 0.0),
             Kind::Number(..) => Vec3::splat(key.value.as_f64().unwrap_or_default() as f32),
             _ => serde_json::from_value(key.value.clone())
                 .map_err(|error| wrong(error.to_string()))?,
@@ -3158,10 +4039,11 @@ fn move_camera(editor: &mut Editor, given: MoveCamera) -> Result<Outcome, String
 fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     needs_scene(editor)?;
     needs_no_rendering(editor)?;
-    if matches!(given.action, PlayAction::Play)
-        && editor.play == Play::Stopped
-        && editor.document.has_running_scripts()
-    {
+    let starts = matches!(given.action, PlayAction::Play | PlayAction::PlayFromFirst);
+    if matches!(given.action, PlayAction::PlayFromFirst) {
+        needs_list(editor)?;
+    }
+    if starts && editor.play == Play::Stopped && !editor.document.scripts.is_empty() {
         let build = editor.builds.wait(&editor.document.scripts);
         if let Some(error) = build.error(&editor.document.scripts) {
             return Err(error);
@@ -3169,6 +4051,7 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     }
     let (command, what) = match given.action {
         PlayAction::Play => (Command::Play, "Playing"),
+        PlayAction::PlayFromFirst => (Command::PlayFromFirst, "Playing from the first scene"),
         PlayAction::Stop => (Command::Stop, "Stopped"),
         _ if editor.play == Play::Stopped => return Err("The scene isn't playing.".into()),
         PlayAction::Step => (Command::Step, "Went on by one frame"),
@@ -3184,11 +4067,72 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     } else {
         editor.run_for_tool(command);
     }
-    if matches!(given.action, PlayAction::Play) && editor.play == Play::Stopped {
+    if starts && editor.play == Play::Stopped {
         let why = editor.alert.take();
         return Err(why.unwrap_or_else(|| "The scene can't play now.".into()));
     }
     Ok(Outcome::Done(what.into(), Value::Null))
+}
+
+fn delete_saved_games(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
+    if editor.play != Play::Stopped {
+        return Err("Stop the game first, with play.".into());
+    }
+    let count = editor.saves().get().delete_all()?;
+    let what = match count {
+        1 => "Deleted 1 saved game".to_owned(),
+        _ => format!("Deleted {count} saved games"),
+    };
+    Ok(Outcome::Done(what, Value::Null))
+}
+
+fn export_game(editor: &mut Editor, given: ExportGame) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let folder = folder(editor)?;
+    let mut export = (*editor.document.export).clone();
+    if let Some(name) = given.name {
+        export.name = name;
+    }
+    if let Some(developer) = given.developer {
+        export.developer = developer;
+    }
+    if let Some(version) = given.version {
+        export.version = version;
+    }
+    match given.icon.as_deref() {
+        Some("") => export.icon = None,
+        Some(name) => export.icon = Some(file_in(&folder, name)?),
+        None => {}
+    }
+    if given.quality.as_deref() == Some("") {
+        export.quality = None;
+    } else if let Some(quality) = given.quality {
+        if !crate::settings::PRESETS
+            .iter()
+            .any(|(name, _)| *name == quality)
+        {
+            let known: Vec<_> = crate::settings::PRESETS
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+            return Err(format!("`quality` has to be one of {}.", known.join(", ")));
+        }
+        export.quality = Some(quality);
+    }
+    if let Some(full_screen) = given.full_screen {
+        export.windowed = !full_screen;
+    }
+    let before = std::mem::replace(&mut editor.document.export, Arc::new(export));
+    match editor.export_now(&folder.join("Exported Games")) {
+        Ok(place) => {
+            let what = format!("Exported {}", editor.game_name());
+            Ok(Outcome::Done(what, json!({ "exported": place })))
+        }
+        Err(error) => {
+            editor.document.export = before;
+            Err(error)
+        }
+    }
 }
 
 fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outcome, String> {
@@ -3204,7 +4148,12 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     if (given.scroll_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
         return Err("`scroll_speed` has to be more than 0.".into());
     }
-    editor.settings = settings.unwrap_or(editor.settings);
+    match given.quality.as_deref() {
+        Some(name) if PRESETS.iter().any(|(known, _)| *known == name) => {
+            editor.settings.choose(name)
+        }
+        _ => editor.settings = settings.unwrap_or(editor.settings),
+    }
     editor.path_settings = paths;
     if let Some(mode) = mode {
         let was_static = editor.mode() == Mode::Static;
@@ -3224,6 +4173,10 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
         editor.walk.set_scrolling(speed);
     }
     editor.vsync = given.vsync.unwrap_or(editor.vsync);
+    editor.hdr = given.hdr.unwrap_or(editor.hdr);
+    if let Some(limit) = given.hdr_limit {
+        editor.hdr_limit = (limit > 0.0).then(|| limit.clamp(1.0, 8.0));
+    }
     Ok(Outcome::Done(
         "Changed how the scene is drawn".into(),
         Value::Null,
@@ -3287,7 +4240,10 @@ fn file_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
             "Give only the name of a file, without its folder. It is in {folder}."
         ));
     }
-    let path = with_ending(&folder.join(name));
+    // A name without an ending can be that of a project from before they had one of their own.
+    let path = folder.join(name);
+    let old = project_file::existing(&path).filter(|_| !project_file::is_project(&path));
+    let path = old.unwrap_or_else(|| project_file::with_ending(&path));
     // Else it could be anywhere.
     if path.is_symlink() {
         return Err(format!(
@@ -3324,9 +4280,11 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
     examples.push(json!({ "name": V8.id, "about": V8.about, "downloaded": is_here }));
     Ok(Outcome::Tell(json!({
         "folder": folder,
-        "files": named(&["json"]),
+        "files": named(&[ENDING, OLD_ENDING]),
         "models": named(&MODELS),
+        "skies": named(&SKIES),
         "images": named(&["png", "jpg", "jpeg"]),
+        "sounds": named(SOUND_FILES.1),
         "recent": recent.collect::<Vec<_>>(),
         "unsaved_work": unsaved.collect::<Vec<_>>(),
         "examples": examples,
@@ -3334,9 +4292,35 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
 }
 
 fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
+    let template = match &given.template {
+        Some(name) => Template::find(name).ok_or_else(|| {
+            let names: Vec<_> = Template::names().collect();
+            format!(
+                "There is no template {name:?}. There are: {}.",
+                names.join(", ")
+            )
+        })?,
+        None => &TEMPLATES[0],
+    };
+    let Some(name) = &given.name else {
+        if template.has_files() {
+            return Err("Give the project a name, because this template comes with files.".into());
+        }
+        may_close(editor, given.discard_changes)?;
+        editor.run_for_tool(Command::New);
+        let objects = editor.document.objects.iter();
+        let names: Vec<_> = objects.map(|object| object.name.as_str()).collect();
+        let answer = json!({ "made": "a new project, which isn't saved yet", "objects": names });
+        return Ok(Outcome::Done("Made a new project".into(), answer));
+    };
+    let file = file_in(&folder(editor)?, name)?;
     may_close(editor, given.discard_changes)?;
-    editor.run_for_tool(Command::New);
-    Ok(Outcome::Done("Made a new project".into(), Value::Null))
+    template.create(&file)?;
+    let missing = editor.open_file(&file)?;
+    Ok(Outcome::Done(
+        format!("Made {} from the template {}", editor.name(), template.name),
+        json!({ "file": file, "problems": missing }),
+    ))
 }
 
 fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> {
@@ -3401,7 +4385,8 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
     ))
 }
 
-fn scene_names(editor: &Editor) -> Vec<&str> {
+/// The names of the scenes in the order of their tabs.
+pub fn scene_names(editor: &Editor) -> Vec<&str> {
     let places = 0..editor.scenes.count();
     places
         .filter_map(|place| editor.scene_name(place))
@@ -3443,6 +4428,14 @@ fn change_scenes(editor: &mut Editor, given: ChangeScenes) -> Result<Outcome, St
             return Err("This is the only scene, and a project needs one.".into());
         }
         SceneChange::Delete => SceneAct::Delete(place),
+        SceneChange::Move => {
+            let to = given.place.ok_or("This needs a place.")?;
+            if !(1..=editor.scenes.count()).contains(&to) {
+                let count = editor.scenes.count();
+                return Err(format!("The place should be from 1 to {count}."));
+            }
+            SceneAct::Move(place, to - 1)
+        }
     };
     editor.run_for_tool(Command::Scene(act));
     if let Some(name) = new
@@ -3497,11 +4490,15 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::file_assets::FileAct;
+    use crate::screen_ui::ScreenAct;
+    use crate::sound_editor::SoundAct;
     use crate::{
         code_editor::CodeAct,
         document::Body,
         material_editor::Act,
         mesh_edit::MeshCommand,
+        mixer_ui::MixerAct,
         path_settings::{self, OPTIONS},
     };
 
@@ -3527,8 +4524,7 @@ pub mod tests {
 
     // An empty name is for what only makes sense for a person at the window.
     commands! {
-        Command::New | Command::NewProject => "new_scene",
-        Command::CreateProject(_) => "save_scene",
+        Command::New | Command::NewProject | Command::CreateProject(..) => "new_scene",
         Command::Scene(SceneAct::AskName(_) | SceneAct::AskDelete(_)) => "",
         Command::Scene(_) => "change_scenes",
         Command::Open | Command::OpenFile(_) | Command::OpenExample(_) => "open_scene",
@@ -3541,8 +4537,11 @@ pub mod tests {
         Command::Save | Command::SaveAs => "save_scene",
         Command::Undo => "undo",
         Command::Redo => "redo",
-        Command::Add(..) => "add_objects",
-        Command::Import | Command::ImportFile(_) => "import_model",
+        Command::Add(..) | Command::AddLamp(_) => "add_objects",
+        Command::ImportFile(_) | Command::File(FileAct::Import(_)) => "import_model",
+        Command::File(FileAct::Place(..)) => "place_model",
+        Command::File(FileAct::Rename(..)) => "rename_image",
+        Command::File(FileAct::Delete(_)) => "delete_materials",
         Command::ChooseAnimations | Command::AddAnimations(_) => "change_characters",
         Command::PreviewCharacters => "change_characters",
         Command::ChooseHdri | Command::SetHdri(_) | Command::MatchSun => "change_world",
@@ -3558,6 +4557,7 @@ pub mod tests {
         Command::Duplicate => "duplicate_objects",
         Command::Delete => "delete_objects",
         Command::Rename | Command::ToggleHidden(_) | Command::ShowAll => "change_objects",
+        Command::Sculpt => "sculpt_terrain",
         Command::HideSelected => "change_objects",
         Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
         Command::AddSelected(_) | Command::SelectAll => "select_objects",
@@ -3565,19 +4565,34 @@ pub mod tests {
         Command::Code(CodeAct::New(..) | CodeAct::Import | CodeAct::ImportFile(_)) => "change_code",
         Command::Code(CodeAct::Rename(..) | CodeAct::Duplicate(_) | CodeAct::Delete(_)) => "change_code",
         Command::Code(CodeAct::Attach(..)) => "change_scripts",
-        Command::Code(CodeAct::AddPlayer | CodeAct::AddEnemy) => "add_player",
+        Command::Code(CodeAct::AddPlayer | CodeAct::Add(_)) => "add_player",
         Command::Code(CodeAct::MakePlayer(_)) => "add_player",
         // What the person looks at, and what is put on the computer.
         Command::Code(CodeAct::Open(_) | CodeAct::Close(_) | CodeAct::GoTo(..)) => "",
         Command::Code(CodeAct::SetUp | CodeAct::TryAgain) => "",
-        Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
+        Command::Reuse(_) => "change_reusables",
+        // What the person hears in the assets.
+        Command::Sound(SoundAct::Listen(_) | SoundAct::OpenCue(_) | SoundAct::CloseCue(_)) => "",
+        Command::Sound(_) => "change_sounds",
+        // What the person looks at.
+        Command::Screen(ScreenAct::Open(_) | ScreenAct::Close(_)) => "",
+        Command::Screen(_) => "change_screens",
+        // What the person looks at.
+        Command::Mixer(MixerAct::Show(_)) => "",
+        Command::Mixer(_) => "change_mixer",
+        Command::PlayFromFirst | Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
+        Command::ExportGame => "export_game",
+        Command::DeleteSavedGames => "delete_saved_games",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",
+        // An agent must not start another one, or get a terminal.
+        Command::ShowAgents => "",
         // What runs on the computer is up to the person.
         Command::InstallUpdate | Command::GoBack => "",
         Command::Material(Act::New(_) | Act::NewFunction | Act::FromImage(..) | Act::Instance(..)) => "add_material",
         Command::Material(Act::Duplicate(_)) => "add_material",
+        Command::Material(Act::Share(..)) => "change_material",
         Command::Material(Act::Rename(..) | Act::SetParent(..) | Act::SetValue(..)) => "change_material",
         Command::Material(Act::Edit(..) | Act::Collapse(..) | Act::Apply(_) | Act::Discard(_)) => "change_material_nodes",
         Command::Material(Act::Delete(_) | Act::DeleteImage(_)) => "delete_materials",
@@ -3600,10 +4615,27 @@ pub mod tests {
         Command::Animate(Action::Preview | Action::Choose(_)) => "show_animation",
         Command::Animate(Action::AddKeys | Action::DuplicateKeys | Action::Ease(_)) => "set_keys",
         Command::Animate(Action::ToggleKey(_)) => "set_keys",
+        Command::Animate(Action::AddSound(_) | Action::SetSound(_)) => "set_keys",
+        Command::Animate(Action::SoundVolume(_)) => "set_keys",
         Command::Animate(Action::DeleteKeys) => "delete_keys",
         // Going from key to key, and recording what a person drags.
         Command::Animate(Action::NextKey | Action::PreviousKey) => "",
         Command::Animate(Action::Forward | Action::Back | Action::Record) => "",
+    }
+
+    #[test]
+    fn a_preset_leaves_dlss_as_it_is() {
+        let mut editor = Editor::new(None, None);
+        for (wanted, expected) in [
+            ("high+dlss", "high+dlss"),
+            ("low", "low+dlss"),
+            ("high+dlssauto", "high+dlssauto"),
+            ("low-dlss", "low"),
+        ] {
+            let given = json!({ "quality": wanted });
+            call(&mut editor, "change_view_settings", given).unwrap();
+            assert_eq!(editor.settings.to_string(), expected);
+        }
     }
 
     #[test]
@@ -3652,18 +4684,25 @@ pub mod tests {
         object.as_object_mut().unwrap().remove("tracks");
         // Only in the file if there is one.
         object["material"] = Value::Null;
+        object["sounds_like"] = json!("automatic");
+        object["straight"] = json!(false);
+        object["panorama"] = json!(false);
+        object["soft"] = json!(0.0);
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
             name: _,
             shape: _,
-            // Only import_model says what these are.
+            // Only place_model says what these are.
             model: _,
             piece: _,
             // For the tools in mesh_tools.rs.
             mesh: _,
             // change_folders puts objects into them.
             folder: _,
+            // For change_reusables, and only in files.
+            reusable: _,
+            own: _,
             position: _,
             rotation: _,
             scale: _,
@@ -3676,6 +4715,7 @@ pub mod tests {
             turning: _,
             tumbling: _,
             sway: _,
+            soft: _,
             translucent: _,
             subsurface: _,
             circling: _,
@@ -3684,12 +4724,22 @@ pub mod tests {
             body: _,
             mass: _,
             bounce: _,
+            sounds_like: _,
             power: _,
             reach: _,
+            light_size: _,
+            light_type: _,
+            cone_angle: _,
+            cone_softness: _,
+            lamp_visible: _,
             filmback: _,
             focal_length: _,
             f_stop: _,
             focus: _,
+            straight: _,
+            panorama: _,
+            // For the sun_at of change_world.
+            daylight: _,
             tracks: _,
             sky: _,
             // For change_generator.
@@ -3697,10 +4747,15 @@ pub mod tests {
             // For change_terrain and change_volume.
             terrain: _,
             volume: _,
+            // For change_particles.
+            particles: _,
             // For the tools in script_tools.rs.
             scripts: _,
             // For change_characters.
             animator: _,
+            attached: _,
+            // For change_sounds.
+            sound: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));
@@ -3726,11 +4781,40 @@ pub mod tests {
             all.remove("generation");
             all.remove("terrain");
             all.remove("volume");
+            all.remove("particles");
+            // Changed with `change_sounds`.
+            all.remove("sound");
             assert_eq!(&changed(object, OBJECT, &all).unwrap(), object);
         }
         let world = Lighting::default();
         let all = shown(&world).as_object().cloned().unwrap();
         assert_eq!(changed(&world, WORLD, &all).unwrap(), world);
+    }
+
+    #[test]
+    fn the_sun_can_stand_where_it_does_in_a_city() {
+        let mut editor = editor();
+        let given = json!({ "sun_at": { "city": "Berlin", "date": [2027, 6, 21], "hour": 15 } });
+        call(&mut editor, "change_world", given).unwrap();
+        let height = |editor: &Editor| editor.document.lighting().sun_height;
+        assert!((height(&editor) - 53.98).abs() < 0.1);
+        // The rest stays.
+        let later = json!({ "sun_at": { "hour": 21 } });
+        call(&mut editor, "change_world", later).unwrap();
+        assert!((0.0..8.0).contains(&height(&editor)));
+        for wrong in [
+            json!({ "city": "Atlantis" }),
+            json!({ "city": "Berlin", "latitude": 3 }),
+            json!({ "date": [2027, 2, 30] }),
+        ] {
+            let before = editor.document.objects.clone();
+            assert!(call(&mut editor, "change_world", json!({ "sun_at": wrong })).is_err());
+            assert!(editor.document.objects == before);
+        }
+        let by_hand = json!({ "set": { "sun_height": 30 } });
+        call(&mut editor, "change_world", by_hand).unwrap();
+        let sun = editor.far_object(Shape::Sun).unwrap();
+        assert_eq!(editor.document.objects[sun].daylight, None);
     }
 
     #[test]
@@ -3803,11 +4887,31 @@ pub mod tests {
     }
 
     #[test]
+    fn lamps_keep_the_size_and_direction_that_they_are_given() {
+        let mut editor = Editor::new(None, None);
+        let new = json!({ "objects": [
+            { "name": "A", "shape": "lamp", "light_type": "rectangle" },
+            { "name": "B", "shape": "lamp", "light_type": "rectangle", "scale": [2, 1, 1] },
+            { "name": "C", "shape": "lamp", "light_type": "spot", "rotation": [0, 0, 0] },
+        ] });
+        call(&mut editor, "add_objects", new).unwrap();
+        let count = editor.document.objects.len();
+        let [a, b, c] = [3, 2, 1].map(|back| editor.document.objects[count - back].clone());
+        assert_eq!((a.scale, a.rotation.x), (glam::Vec3::ONE, -90.0));
+        assert_eq!((b.scale.x, b.rotation.x), (2.0, -90.0));
+        assert_eq!((c.scale.x, c.rotation.x), (0.1, 0.0));
+    }
+
+    #[test]
     fn tools_are_described_for_mcp() {
+        // Claude Code cuts off what is longer.
+        assert!(INSTRUCTIONS.len() < 4096, "{}", INSTRUCTIONS.len());
         let tools = list();
         for tool in &tools {
             let inputs = Value::Object((*tool.input_schema).clone());
             assert_eq!(inputs["type"], "object", "{}", tool.name);
+            let about = tool.description.as_ref().unwrap();
+            assert!(about.len() < 4096, "{}", tool.name);
             assert!(!inputs.to_string().contains("$ref"), "{}", tool.name);
         }
         let mut names: Vec<_> = tools.iter().map(|tool| &tool.name).collect();
@@ -4082,8 +5186,13 @@ pub mod tests {
         let mut editor = editor();
         let before = editor.document.clone();
         editor.selected = vec![2];
-        let given = json!({ "file": path, "position": [4, 0, 1] });
-        let added = call(&mut editor, "import_model", given).unwrap();
+        let place = json!({ "model": "Square", "position": [4, 0, 1] });
+        assert!(call(&mut editor, "place_model", place.clone()).is_err());
+        let imported = call(&mut editor, "import_model", json!({ "file": path })).unwrap();
+        assert_eq!(imported["added"], "Square");
+        assert_eq!(imported["pieces"].as_array().unwrap().len(), 1);
+        assert_eq!(editor.document.objects, before.objects);
+        let added = call(&mut editor, "place_model", place).unwrap();
         let name = added["added"][0].as_str().unwrap().to_string();
         assert_eq!(editor.selected, [2]);
         let known = call(&mut editor, "get_objects", json!({ "objects": [name] })).unwrap();
@@ -4105,10 +5214,14 @@ pub mod tests {
         let open = json!({ "file": "scene.json" });
         let opened = call(&mut editor, "open_scene", open.clone()).unwrap();
         assert_eq!(opened["problems"], json!([]));
+        let scene = call(&mut editor, "get_scene", json!({})).unwrap();
+        assert_eq!(scene["files"][0]["used_by"], 1);
+        let gone = json!({ "files": ["Square"] });
+        assert!(call(&mut editor, "delete_materials", gone).is_err());
         call(
             &mut editor,
-            "import_model",
-            json!({ "file": "square.gltf" }),
+            "place_model",
+            json!({ "model": "square.gltf" }),
         )
         .unwrap();
         call(&mut editor, "undo", json!({})).unwrap();
@@ -4163,6 +5276,30 @@ pub mod tests {
     }
 
     #[test]
+    fn a_new_project_can_start_from_a_template() {
+        let folder = std::env::temp_dir().join(format!("maximus-begins-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut editor = editor();
+        editor.save_file(folder.join("first.json")).unwrap();
+        for (given, problem) in [
+            (json!({ "template": "Castle" }), "Third Person Game"),
+            (json!({ "template": "Architecture" }), "name"),
+            (json!({ "name": "first" }), "exists"),
+            (json!({ "name": "../second" }), "Give only the name"),
+        ] {
+            let error = call(&mut editor, "new_scene", given).unwrap_err();
+            assert!(error.contains(problem), "{error}");
+        }
+        let given = json!({ "template": "first person game", "name": "Yard" });
+        call(&mut editor, "new_scene", given).unwrap();
+        assert_eq!(editor.path(), Some(folder.join("Yard.maximus").as_path()));
+        assert!(folder.join("Yard Files").join("drone.glb").exists());
+        call(&mut editor, "new_scene", json!({ "name": "Plain" })).unwrap();
+        assert_eq!(editor.document.objects.len(), 5);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn unsaved_work_is_only_lost_on_request() {
         let folder = std::env::temp_dir().join(format!("maximus-tools-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -4206,9 +5343,19 @@ pub mod tests {
             "keep me"
         );
         call(&mut editor, "save_scene", json!({ "file": "second" })).unwrap();
-        assert!(!editor.is_unsaved() && editor.path() == Some(&folder.join("second.json")));
+        assert!(!editor.is_unsaved() && editor.path() == Some(&folder.join("second.maximus")));
         call(&mut editor, "open_scene", json!({ "file": "first" })).unwrap();
         assert_eq!(editor.document.objects.len(), 5);
+        // Saving keeps the old ending, until the new one is asked for.
+        call(&mut editor, "save_scene", json!({})).unwrap();
+        assert!(!folder.join("first.maximus").exists());
+        call(
+            &mut editor,
+            "save_scene",
+            json!({ "file": "first.maximus" }),
+        )
+        .unwrap();
+        assert!(folder.join("first.maximus").exists() && folder.join("first.json").exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -4358,6 +5505,19 @@ pub mod tests {
         assert_eq!(answer["objects"], json!({ "Boxes": ["Cube"] }));
         assert_eq!(answer["assets"], json!({ "Props": ["Paint"] }));
         let given = json!({ "list": "objects", "action": "move", "folder": "Nowhere",
+            "items": ["Cube"] });
+        assert!(folders(given).is_err());
+        let given = json!({ "list": "objects", "action": "add", "folder": "More",
+            "items": ["Cube"] });
+        assert_eq!(
+            folders(given.clone()).unwrap()["objects"]["More"],
+            json!(["Cube"])
+        );
+        // The name is taken, so they go into the one that was made.
+        let answer = folders(given).unwrap();
+        assert_eq!(answer["objects"]["More"], json!([]));
+        assert_eq!(answer["objects"]["More 2"], json!(["Cube"]));
+        let given = json!({ "list": "objects", "action": "delete", "folder": "More",
             "items": ["Cube"] });
         assert!(folders(given).is_err());
         let given = json!({ "list": "assets", "action": "delete", "folder": "Props" });

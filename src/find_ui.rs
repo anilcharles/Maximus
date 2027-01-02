@@ -27,7 +27,7 @@ const USUAL: [&str; 5] = [
     "Play",
     "Render Queue…",
     "Import 3D Model…",
-    "Show or Hide the Bottom Panel",
+    "Bottom Panel",
     "Start Screen",
 ];
 
@@ -56,7 +56,7 @@ struct Group {
 
 /// How well a name fits what is typed, from 0 for not at all. Both are in lower case.
 fn fit(name: &str, about: &str, words: &str) -> u32 {
-    let (name, about) = (name.to_lowercase(), about.to_lowercase());
+    let name = name.to_lowercase();
     if name.starts_with(words) {
         4
     } else if name.split_whitespace().any(|word| word.starts_with(words)) {
@@ -64,6 +64,7 @@ fn fit(name: &str, about: &str, words: &str) -> u32 {
     } else if name.contains(words) {
         2
     } else {
+        let about = about.to_lowercase();
         let has = |word: &str| name.contains(word) || about.contains(word);
         u32::from(words.split_whitespace().all(has))
     }
@@ -216,7 +217,7 @@ impl Editor {
         let modal = Modal::new(id)
             .area(area)
             .backdrop_color(Color32::from_black_alpha(110))
-            .frame(dialog(PANEL))
+            .frame(window_frame())
             .show(ui.ctx(), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -301,13 +302,6 @@ impl Editor {
     }
 }
 
-fn dialog(fill: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(5)
-}
-
 fn hit_row(ui: &mut Ui, hit: &Hit, words: &str, chosen: bool) -> egui::Response {
     let size = vec2(ui.available_width(), 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -349,7 +343,7 @@ mod tests {
 
     #[test]
     fn the_best_name_comes_first() {
-        assert_eq!(fit("Lamp shadows", "", "lamp"), 4);
+        assert_eq!(fit("Lamp Shadows", "", "lamp"), 4);
         assert_eq!(fit("Add Lamp", "Object", "lamp"), 3);
         assert_eq!(fit("Clamp", "", "lamp"), 2);
         assert_eq!(fit("Add Lamp", "Object", "object add"), 1);

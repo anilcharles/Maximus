@@ -20,23 +20,56 @@ pub struct Pipelines {
     shrink_first: wgpu::ComputePipeline,
     spread: wgpu::ComputePipeline,
     pub tonemap: wgpu::RenderPipeline,
+    /// What both ways to show a picture read.
+    layout: wgpu::BindGroupLayout,
     /// Stands in for the glow while it is not needed.
     nothing: TextureView,
 }
 
 impl Pipelines {
-    pub fn new(device: &wgpu::Device, tonemap: wgpu::RenderPipeline) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let module = gfx::shader(device, "film", include_str!("shaders/film.wgsl"));
         let pipeline = |name| gfx::compute_pipeline(device, name, &module, name);
         let usage = wgpu::TextureUsages::empty();
+        let image = gfx::texture_kind(wgpu::TextureSampleType::Float { filterable: true });
+        let kinds = [
+            (0, gfx::buffer_kind(wgpu::BufferBindingType::Uniform)),
+            (1, image),
+            (
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+            (
+                3,
+                gfx::buffer_kind(wgpu::BufferBindingType::Storage { read_only: true }),
+            ),
+            (4, image),
+        ];
+        let layout = gfx::fragment_layout(device, &kinds);
         Self {
             shrink: pipeline("shrink"),
             shrink_first: pipeline("shrink_first"),
             spread: pipeline("spread"),
-            tonemap,
+            tonemap: tonemap(device, &layout, "fs_main", format),
+            layout,
             nothing: gfx::texture(device, "no glow", (1, 1), HDR_FORMAT, usage),
         }
     }
+
+    /// Shows pictures on a screen that gets brighter than the white of a page.
+    pub fn bright(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        tonemap(device, &self.layout, "fs_bright", HDR_FORMAT)
+    }
+}
+
+fn tonemap(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    entry: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let source = include_str!("shaders/tonemap.wgsl");
+    gfx::picture_pipeline(device, "tonemap", source, entry, layout, format.into())
 }
 
 /// Smaller and smaller versions of a picture, and what is made of them.
@@ -66,7 +99,7 @@ impl Lit {
     ) -> wgpu::BindGroup {
         gfx::bind(
             device,
-            &pipelines.tonemap.get_bind_group_layout(0),
+            &pipelines.layout,
             &[
                 (0, self.frame_buffer.as_entire_binding()),
                 (1, view(&self.hdr)),
@@ -108,10 +141,7 @@ impl Shown {
             return &self.plain;
         }
         let glow = self.glow.get_or_init(|| self.glow(device, pipelines));
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("glow"),
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.compute("glow")),
-        });
+        let mut pass = gfx::compute_pass(encoder, profiler, "glow");
         let mut run = |pipeline, (bindings, size): &(wgpu::BindGroup, (u32, u32))| {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bindings, &[]);

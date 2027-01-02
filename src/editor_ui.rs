@@ -1,6 +1,6 @@
 //! The main window of the editor: menus and playing at the top, the hierarchy on the left, the
-//! viewport in the middle, the inspector on the right, and assets, messages
-//! and animation below.
+//! viewport in the middle, the inspector on the right, and assets, messages,
+//! animation and the Mixer below.
 
 use egui::{
     Align, Align2, CentralPanel, Color32, Event, Frame, Id, Layout, Margin, MouseWheelUnit, Panel,
@@ -14,18 +14,20 @@ use crate::{
     code_editor::CodeAct,
     demo_ui::{demo_command, demo_hint, demo_state},
     demos::V8,
-    document::{Body, Object, SHAPES, Shape, World},
+    document::{Body, CONE_ANGLES, LightType, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
         axes_in_view,
     },
     editor_windows::short,
+    file_assets::{FileAct, FileKind},
     folder_ui::{Dragged, Line},
     folders::{FolderAct, Kind},
     icons::{self, Icon},
     material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
+    particle_ui::particle_sections,
     path_settings::{
         CLEAN_UP, Choice, DEVICE, Device, Devices, GROUPS, METHOD, Method, OPTIONS, PathOption,
         PathSettings, Value,
@@ -33,10 +35,14 @@ use crate::{
     scene_tabs::SceneAct,
     scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
+    screen_ui::ScreenAct,
     scripts::Start,
     settings::{PRESETS, SCALES, Settings},
+    sound_editor::SoundAct,
     still_denoiser,
+    surfaces::SoundsLike,
     technique_ui::NOT_TRACED,
+    templates::Template,
     timeline::{Action, key_button},
     update_ui::open_outside,
     walk::speed_text,
@@ -61,17 +67,23 @@ pub const SHIFT: &str = if cfg!(target_os = "macos") {
     "Shift "
 };
 
-const TOOLS: [(Icon, &str, Tool); 4] = [
+const TOOLS: [(Icon, &str, Tool); 5] = [
     (icons::SELECT, "Select  Q", Tool::Select),
     (icons::MOVE, "Move  W", Tool::Move),
     (icons::ROTATE, "Rotate  E", Tool::Rotate),
     (icons::SCALE, "Scale  R", Tool::Scale),
+    (
+        icons::MEASURE,
+        "Measure  T: click two points, or drag from one to the other",
+        Tool::Measure,
+    ),
 ];
 
-const BELOW: [(&str, Below); 3] = [
+const BELOW: [(&str, Below); 4] = [
     ("Assets", Below::Assets),
     ("Console", Below::Console),
     ("Animation", Below::Animation),
+    ("Mixer", Below::Mixer),
 ];
 
 pub fn shape_icon(shape: Shape) -> Icon {
@@ -90,12 +102,16 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Smoke => icons::SMOKE,
         Shape::Dust => icons::DUST,
         Shape::Sparks => icons::SPARKS,
+        Shape::Fire => icons::FIRE,
+        Shape::Rain => icons::RAIN,
+        Shape::Snow => icons::SNOW,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
         Shape::Generator => icons::GENERATOR,
         Shape::Terrain => icons::TERRAIN,
         Shape::Volume => icons::VOLUME,
+        Shape::Sound => icons::SOUND,
         Shape::Model => icons::CUBE,
     }
 }
@@ -103,6 +119,10 @@ pub fn shape_icon(shape: Shape) -> Icon {
 impl Editor {
     /// Draws everything. Returns what the window has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
+        if self.player.is_some() {
+            self.show_player(ui);
+            return None;
+        }
         self.check_editing();
         self.notice_preset();
         self.previews.clear();
@@ -133,29 +153,32 @@ impl Editor {
     }
 
     /// What can't be clicked in the full window, because the mouse turns the camera there.
-    fn full_window_notes(&self, ui: &Ui, rect: Rect) {
+    fn full_window_notes(&mut self, ui: &mut Ui, rect: Rect) {
         let (mode, next) = (self.mode().name(), self.mode_after().name());
         let text = match self.game {
             // All other keys are for the game.
+            Some(_) if self.esc_closes_screen() => "Esc to close it".into(),
+            Some(_) if self.can_pause_with_screen() => "Esc to pause".into(),
             Some(_) => "Esc to stop".into(),
             None => format!("{mode}     M for {next}     Esc to stop"),
         };
         let place = rect.left_top() + vec2(12.0, 10.0);
         label_at(ui, place, Align2::LEFT_TOP, &text);
-        self.paint_frame_rate(ui, place + vec2(0.0, 28.0));
+        self.paint_counters(ui, place + vec2(0.0, 28.0));
         self.paint_game_text(ui, rect);
-        if let Some(progress) = self.path_progress() {
-            let place = rect.left_bottom() + vec2(12.0, -10.0);
-            label_at(ui, place, Align2::LEFT_BOTTOM, &progress);
-        }
+        self.show_screens(ui, rect);
     }
 
-    fn paint_frame_rate(&self, ui: &Ui, place: Pos2) {
-        if !self.show_frame_rate {
-            return;
-        }
+    /// The frame rate and the memory. A path-traced picture has its samples instead of the frame
+    /// rate, which says nothing about when it is done. They show even if the rest is switched off.
+    fn paint_counters(&self, ui: &Ui, place: Pos2) {
+        let first = match self.is_path_tracing() {
+            true => self.path_progress(),
+            false => self.frame_rate.text().filter(|_| self.show_frame_rate),
+        };
+        let memory = self.memory.text().filter(|_| self.show_frame_rate);
         // One below the other: in one line, they would reach what is in the middle.
-        let texts = [self.frame_rate.text(), self.memory.text()];
+        let texts = [first, memory];
         for (line, text) in texts.into_iter().flatten().enumerate() {
             let place = place + vec2(0.0, 28.0 * line as f32);
             label_at(ui, place, Align2::LEFT_TOP, &text);
@@ -194,6 +217,7 @@ impl Editor {
             .show_separator_line(false)
             .frame(panel(Margin { top: 2, ..none }))
             .show(ui, |ui| self.status(ui));
+        self.agents_panel(ui);
         if self.codes.shown.is_some() {
             self.below_panel(ui);
             return self.code_workspace(ui);
@@ -203,6 +227,13 @@ impl Editor {
             // The viewport keeps its size, so that nothing has to be made again when the scene
             // is back.
             return self.material_workspace(ui);
+        }
+        if self.cues.shown.is_some() {
+            self.below_panel(ui);
+            return self.cue_workspace(ui);
+        }
+        if self.screens.shown.is_some() {
+            return self.screen_workspace(ui);
         }
         Panel::right("right")
             .default_size(314.0)
@@ -260,10 +291,15 @@ impl Editor {
         let selected = editable
             && match self.materials.shown {
                 _ if self.codes.shown.is_some() => false,
+                _ if self.screens.shown.is_some() => self.screens.part.is_some(),
+                _ if self.cues.shown.is_some() => {
+                    !self.cues.nodes.is_empty() || self.cues.part.is_some()
+                }
                 Some(_) => !self.materials.nodes.is_empty(),
                 None => self.selected_object().is_some() || self.materials.asset.is_some(),
             };
         let playing = self.play != Play::Stopped;
+        let changeable = selected || self.group_in_play().is_some();
         let key = |key: &str| format!("{COMMAND}{key}");
         let shift_key = |key: &str| format!("{SHIFT}{COMMAND}{key}");
         menu(ui, "File", |ui| {
@@ -277,9 +313,11 @@ impl Editor {
             self.item(ui, "New Scene", &shift_key("N"), editable, command);
             self.scene_menu(ui, self.scenes.place());
             menu_line(ui);
-            self.item(ui, "Import 3D Model…", "", editable, Command::Import);
-            let command = Command::Material(Act::Import(None));
-            self.item(ui, "Import Image…", &shift_key("I"), editable, command);
+            if is_listing(ui) {
+                self.import_items(ui, editable);
+            } else {
+                sub_menu(ui, "Import", |ui| self.import_items(ui, editable));
+            }
             menu_line(ui);
             self.item(ui, "Save", &key("S"), saves, Command::Save);
             self.item(ui, "Save As…", &shift_key("S"), saves, Command::SaveAs);
@@ -299,9 +337,9 @@ impl Editor {
             self.item(ui, "Undo", &key("Z"), undo, Command::Undo);
             self.item(ui, "Redo", &shift_key("Z"), redo, Command::Redo);
             menu_line(ui);
-            self.item(ui, "Rename", "F2", selected, Command::Rename);
+            self.item(ui, "Rename", "F2", changeable, Command::Rename);
             self.item(ui, "Duplicate", &key("D"), selected, Command::Duplicate);
-            self.item(ui, "Delete", "Delete", selected, Command::Delete);
+            self.item(ui, "Delete", "Delete", changeable, Command::Delete);
             let some = editable && !self.document.objects.is_empty();
             let object = editable && !self.selected.is_empty() && self.is_scene_seen();
             self.item(ui, "Hide or Show", "H", object, Command::HideSelected);
@@ -313,7 +351,7 @@ impl Editor {
         menu(ui, "View", |ui| {
             self.views(ui);
             menu_line(ui);
-            self.item(ui, "Look at Selected", "F", true, Command::Focus);
+            self.item(ui, "Focus on Selected", "F", true, Command::Focus);
             self.item(ui, "Show Hidden Objects", "", editable, Command::ShowAll);
             if menu_item(ui, "Grid", "", self.show_grid, true) {
                 self.show_grid = !self.show_grid;
@@ -321,19 +359,29 @@ impl Editor {
             if menu_item(ui, "Frame Rate", "", self.show_frame_rate, true) {
                 self.show_frame_rate = !self.show_frame_rate;
             }
-            if menu_item(ui, "VSync", "", self.vsync, true) {
-                self.vsync = !self.vsync;
-            }
             self.camera_speeds(ui);
         });
         menu(ui, "Object", |ui| {
-            self.shapes(ui, editable);
+            if is_listing(ui) {
+                self.shapes(ui, editable);
+            } else {
+                sub_menu(ui, "Add", |ui| self.shapes(ui, editable));
+            }
             menu_line(ui);
             let folder = FolderAct::New(Kind::Objects, Vec::new());
             self.new_folder_item(ui, "New Folder", folder, editable);
             self.object_folder_menu(ui, editable);
             menu_line(ui);
+            self.reuse_menu(ui, editable);
+            menu_line(ui);
             self.movement(ui);
+            menu_line(ui);
+            let name = if self.sculpts() {
+                "Stop Sculpting"
+            } else {
+                "Sculpt Terrain"
+            };
+            self.item(ui, name, "", self.can_sculpt(), Command::Sculpt);
         });
         menu(ui, "Material", |ui| self.material_menu(ui));
         menu(ui, "Mesh", |ui| self.mesh_menu(ui));
@@ -350,6 +398,10 @@ impl Editor {
             let used = !self.is_path_tracing();
             presets(ui, &mut self.settings, used);
             menu_line(ui);
+            if menu_item(ui, "VSync", "", self.vsync, true) {
+                self.vsync = !self.vsync;
+            }
+            self.hdr_item(ui);
             let command = Command::ShowSettings(Page::Render);
             self.item(ui, "Render Settings…", "", true, command);
             let command = Command::ShowSettings(Page::PathTracing);
@@ -370,17 +422,24 @@ impl Editor {
                 true,
                 Command::PlayFullWindow,
             );
+            let several = self.example.is_none() && self.scenes.count() > 1;
+            let command = Command::PlayFromFirst;
+            self.item(ui, "Play From First Scene", "", several, command);
             self.item(ui, pause, "", playing, Command::Pause);
             self.item(ui, "Step One Frame", "", playing, Command::Step);
             self.item(ui, "Stop", "Esc", playing, Command::Stop);
             menu_line(ui);
+            let exports = editable && !playing;
+            let command = Command::DeleteSavedGames;
+            let saved = !playing && !self.saves().get().is_empty();
+            self.item(ui, "Delete Saved Games", "", saved, command);
+            self.item(ui, "Export Game…", "", exports, Command::ExportGame);
+            menu_line(ui);
             let command = Command::Code(CodeAct::AddPlayer);
             self.item(ui, "Add Player", "", editable, command);
-            let command = Command::Code(CodeAct::AddEnemy);
-            self.item(ui, "Add Enemy", "", editable, command);
+            self.kind_menu(ui, editable);
+            menu_line(ui);
             self.new_code_items(ui, editable);
-            let command = Command::Code(CodeAct::Import);
-            self.item(ui, "Import Code File…", "", editable, command);
             let missing = self.builds.can_set_up();
             let command = Command::Code(CodeAct::SetUp);
             self.item(ui, "Set Up Rust for Code", "", missing, command);
@@ -392,8 +451,13 @@ impl Editor {
                     self.open_below(below);
                 }
             }
-            let name = "Show or Hide the Bottom Panel";
-            self.item(ui, name, &key("B"), true, Command::FoldBelow);
+            if menu_item(ui, "Bottom Panel", &key("B"), !self.is_below_folded, true) {
+                self.commands.push(Command::FoldBelow);
+            }
+            let (keys, is_open) = (shift_key("B"), self.agents.open);
+            if menu_item(ui, "Agents", &keys, is_open, true) {
+                self.commands.push(Command::ShowAgents);
+            }
             menu_line(ui);
             let shown = self.materials.shown;
             for place in 0..self.scenes.count() {
@@ -415,6 +479,20 @@ impl Editor {
                 let is_shown = self.codes.shown == Some(id);
                 if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
                     self.code_act(CodeAct::Open(id));
+                }
+            }
+            for id in self.cues.open.clone() {
+                let name = self.document.sound(id).map(|known| known.name.clone());
+                let is_shown = self.cues.shown == Some(id);
+                if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
+                    self.sound_act(SoundAct::OpenCue(id));
+                }
+            }
+            for id in self.screens.open.clone() {
+                let name = self.document.screen(id).map(|known| known.name.clone());
+                let is_shown = self.screens.shown == Some(id);
+                if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
+                    self.screen_act(ScreenAct::Open(id));
                 }
             }
             menu_line(ui);
@@ -471,6 +549,12 @@ impl Editor {
             };
             let free = !shape.is_far() || self.far_object(shape).is_none();
             self.item(ui, &name, "", enabled && free, Command::Add(shape, None));
+            if shape == Shape::Lamp {
+                for kind in [LightType::Spot, LightType::Rectangle] {
+                    let name = format!("Add {}", kind.lamp_name());
+                    self.item(ui, &name, "", enabled, Command::AddLamp(kind));
+                }
+            }
         }
     }
 
@@ -543,6 +627,8 @@ impl Editor {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.agents_button(ui);
+                separator(ui);
                 let name = preset_name(self.settings);
                 let used = !self.is_path_tracing();
                 let quality = ui.add_enabled_ui(used, |ui| {
@@ -800,7 +886,8 @@ impl Editor {
                     true => "A camera has no size",
                     false => hint,
                 };
-                let editable = editable && !sizes_camera;
+                let editable =
+                    editable && !sizes_camera && (tool != Tool::Measure || self.editing.is_none());
                 let look = match self.tool == tool && editable {
                     true => Look::Selected,
                     false => Look::Plain,
@@ -820,7 +907,7 @@ impl Editor {
                 self.snapping = !self.snapping;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hint = "Settings for this picture";
+                let hint = "Open the Render tab";
                 let look = match self.tab {
                     Tab::Render => Look::Selected,
                     _ => Look::Plain,
@@ -869,23 +956,31 @@ impl Editor {
         if self.can_edit() {
             self.paint_cameras(&ui.painter_at(rect));
             self.paint_sun(&ui.painter_at(rect));
-            self.paint_selection(ui);
+            self.paint_sounds(&ui.painter_at(rect));
+            self.paint_lamps(&ui.painter_at(rect));
+            match self.sculpts() {
+                true => self.paint_brush(ui, &response),
+                false => self.paint_selection(ui),
+            }
+            self.paint_measured(ui, &response);
         }
         self.viewport_menu(ui, &response);
         self.paint_pilot(ui);
-        if self.piloted().is_none() {
+        // They would be in the way of a screen of the game.
+        if self.piloted().is_none() && !self.overlay.has_any() {
             self.paint_axes(ui, rect);
         }
         self.show_previews(ui);
         self.pilot_bar(ui);
         // Below the bar of a piloted camera.
         let top = if self.piloted().is_some() { 46.0 } else { 8.0 };
-        self.paint_frame_rate(ui, rect.min + vec2(8.0, top));
+        self.paint_counters(ui, rect.min + vec2(8.0, top));
         if self.can_edit() {
             self.paint_mesh_warning(ui);
         }
         self.screenshot_window(ui, rect);
         self.paint_game_text(ui, rect);
+        self.show_screens(ui, rect);
         if self.play != Play::Stopped {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, GO);
@@ -906,11 +1001,15 @@ impl Editor {
                 "Screenshot: {samples} of {enough} samples. Esc stops it."
             ))
         } else {
-            let pilot = || self.pilot_note().map(String::from);
-            self.path_progress().or_else(pilot)
+            self.pilot_note().map(String::from)
         };
         if let Some(note) = note {
-            note_at(ui, rect, &note);
+            // Health bars are often in the corner.
+            let side = match self.overlay.has_any() {
+                true => rect.width() * 0.38,
+                false => 0.0,
+            };
+            note_at(ui, rect.with_min_x(rect.left() + side), &note);
         }
     }
 
@@ -937,6 +1036,9 @@ impl Editor {
         if response.dragged_by(PointerButton::Primary)
             && self.drag.is_none()
             && self.select_box.is_none()
+            && !self.measures()
+            && (!self.sculpts() || ui.input(|input| input.modifiers.alt))
+            && !self.is_sculpting()
             && !self.is_following()
             && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
         {
@@ -969,8 +1071,15 @@ impl Editor {
     }
 
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
+        if self.sculpt_with_mouse(ui, response) {
+            return self.drop_on_scene(ui, response);
+        }
         if self.model_with_mouse(ui, response) {
             return;
+        }
+        if self.measures() {
+            self.measure_with_mouse(ui, response);
+            return self.drop_on_scene(ui, response);
         }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()
@@ -1204,6 +1313,8 @@ impl Editor {
 
     fn inspector(&mut self, ui: &mut Ui, editable: bool, search: &mut String) {
         if let (Some(asset), true) = (self.materials.asset, self.selected.is_empty()) {
+            // A mix is made while the scene plays.
+            let editable = editable || matches!(asset, Asset::Group(_));
             return scrolled(ui, "asset", |ui| {
                 ui.add_enabled_ui(editable, |ui| self.asset_inspector(ui, asset));
             });
@@ -1227,7 +1338,12 @@ impl Editor {
             shape_icon(object.shape).paint(ui.painter(), square, TEXT);
             ui.add_space(5.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(soft(kind).size(SMALL));
+                // There is room for the whole name here.
+                let whole = match object.mesh {
+                    Some(_) => kind,
+                    None => object.shape.name(),
+                };
+                ui.label(soft(whole).size(SMALL));
                 ui.add_space(5.0);
                 let field = TextEdit::singleline(&mut object.name)
                     .font(bold(13.0))
@@ -1297,6 +1413,8 @@ impl Editor {
         key: &mut Option<Property>,
         new_shape: &mut bool,
     ) {
+        // The longest names of a material and of water have to fit.
+        const NAME: f32 = 92.0;
         let usual = Object::new(object.shape);
         let kind = object.kind();
         self.mesh_section(ui);
@@ -1332,12 +1450,19 @@ impl Editor {
                 vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
                 if object.shape != Shape::Camera {
                     self.mark(ui, Property::Scale, key);
-                    vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+                    let usual = match object.shape {
+                        Shape::Lamp => object.light_type.usual_scale(),
+                        _ => usual.scale,
+                    };
+                    vector(ui, "Scale", &mut object.scale, usual, &factor);
                 }
             });
         }
+        self.reuse_section(ui, index);
         self.character_section(ui, index, object);
+        self.attached_section(ui, index, object);
         self.script_sections(ui, object);
+        self.object_sound(ui, object);
         if object.shape == Shape::Terrain {
             self.terrain_section(ui, index, object);
         }
@@ -1347,18 +1472,31 @@ impl Editor {
             if let Some(volume) = &mut object.volume {
                 volume_sections(ui, volume);
             }
-        } else if object.shape.is_far() {
+        } else if object.shape.is_far() || object.shape == Shape::Sound {
             // Their sections are above.
         } else if object.shape == Shape::Camera {
             self.camera_section(ui, index, object);
         } else if object.shape == Shape::Lamp {
             section(ui, "Light", |ui| {
+                property(ui, "Type", false, |ui| {
+                    let kinds = LightType::ALL;
+                    let chosen = kinds
+                        .iter()
+                        .position(|(_, kind)| *kind == object.light_type);
+                    if let Some(clicked) = choices(ui, &kinds.map(|(name, _)| name), chosen) {
+                        object.set_light_type(kinds[clicked].1);
+                    }
+                });
+                property(ui, "Show Lamp", false, |ui| {
+                    check(ui, &mut object.lamp_visible, "")
+                        .on_hover_text("If the lamp itself is seen, and not only its light");
+                });
                 self.mark(ui, Property::Color, key);
                 color(ui, "Color", &mut object.color, usual.color);
                 self.mark(ui, Property::Power, key);
                 number(
                     ui,
-                    "Power",
+                    "Intensity",
                     &mut object.power,
                     usual.power,
                     0.0..=1000.0,
@@ -1367,12 +1505,51 @@ impl Editor {
                 self.mark(ui, Property::Reach, key);
                 number(
                     ui,
-                    "Reach",
+                    "Range",
                     &mut object.reach,
                     usual.reach,
                     0.1..=200.0,
                     true,
                 );
+                if object.light_type == LightType::Spot {
+                    let (angle, softness) = (&mut object.cone_angle, &mut object.cone_softness);
+                    number(
+                        ui,
+                        "Cone Angle",
+                        angle,
+                        usual.cone_angle,
+                        CONE_ANGLES,
+                        false,
+                    );
+                    number(
+                        ui,
+                        "Softness",
+                        softness,
+                        usual.cone_softness,
+                        0.0..=1.0,
+                        false,
+                    );
+                }
+                if object.light_type == LightType::Rectangle {
+                    for (name, axis) in [("Width", 0), ("Height", 1)] {
+                        number(ui, name, &mut object.scale[axis], 1.0, 0.01..=100.0, true);
+                    }
+                    ui.label(soft(
+                        "A larger rectangle gives softer shadows, with Many Lights and in Path Traced.",
+                    ));
+                    return;
+                }
+                number(
+                    ui,
+                    "Source Radius",
+                    &mut object.light_size,
+                    usual.light_size,
+                    0.0..=5.0,
+                    true,
+                );
+                ui.label(soft(
+                    "A larger Source Radius gives softer shadows, with Many Lights and in Path Traced.",
+                ));
             });
         } else if object.shape.is_particles() {
             section(ui, object.shape.name(), |ui| {
@@ -1386,10 +1563,10 @@ impl Editor {
                     0.0..=1000.0,
                     true,
                 );
-                if object.shape != Shape::Dust {
+                if !object.shape.particles().is_some_and(|kind| kind.fills()) {
                     number(
                         ui,
-                        "Reach",
+                        "Range",
                         &mut object.reach,
                         usual.reach,
                         0.1..=200.0,
@@ -1398,43 +1575,71 @@ impl Editor {
                 }
                 number(
                     ui,
-                    "In wind",
+                    "In Wind",
                     &mut object.sway,
                     usual.sway,
                     0.0..=5.0,
                     false,
                 );
+                let is_on = self.is_previewing_characters();
+                let follows = self.previewed_clip().is_some();
+                let can = self.play == Play::Stopped && !follows;
+                ui.add_enabled_ui(can, |ui| {
+                    let (icon, text) = match is_on && !follows {
+                        true => (icons::STOP, "Stop"),
+                        false => (icons::PLAY, "Preview"),
+                    };
+                    let width = ui.available_width();
+                    let button = wide_button(ui, icon, text, false, width).on_hover_text(
+                        "Lets all particles and characters move in the viewport, without the game",
+                    );
+                    if button.clicked() {
+                        self.commands.push(Command::PreviewCharacters);
+                    }
+                });
                 ui.label(soft(match object.shape {
                     Shape::Dust => {
-                        "Fills its box. In the Hierarchy it can be chosen without the things in it. \
-                         Path tracing leaves it out."
+                        "Fills its box. In the Hierarchy it can be chosen without the things in it."
                     }
-                    _ => "Come out of its box, and move while the scene plays. Path tracing leaves \
-                          them out.",
+                    Shape::Rain | Shape::Snow => {
+                        "Falls while the scene plays or with Preview, with the wind of the World tab."
+                    }
+                    _ => "Come out of its box, and move while the scene plays or with Preview.",
                 }));
             });
+            particle_sections(ui, object, self.can_bounce_light);
         } else if object.shape == Shape::Water {
             section(ui, "Water", |ui| {
                 self.mark(ui, Property::Color, key);
-                color(ui, "Color", &mut object.color, usual.color);
+                wide_color(ui, "Color", NAME, &mut object.color, usual.color);
                 self.mark(ui, Property::Rough, key);
-                number(
+                wide_number(
                     ui,
-                    "Rough",
+                    "Roughness",
+                    NAME,
                     &mut object.roughness,
                     usual.roughness,
                     0.03..=1.0,
                     false,
                 );
-                number(
+                wide_number(
                     ui,
-                    "Clear to",
+                    "Visibility Depth",
+                    NAME,
                     &mut object.reach,
                     usual.reach,
                     0.1..=200.0,
                     true,
                 );
-                number(ui, "Waves", &mut object.sway, usual.sway, 0.0..=5.0, false);
+                wide_number(
+                    ui,
+                    "Waves",
+                    NAME,
+                    &mut object.sway,
+                    usual.sway,
+                    0.0..=5.0,
+                    false,
+                );
                 ui.label(soft(
                     "The wind in the World tab makes the waves. Path tracing leaves water out.",
                 ));
@@ -1446,11 +1651,12 @@ impl Editor {
                     return;
                 }
                 self.mark(ui, Property::Color, key);
-                color(ui, "Color", &mut object.color, usual.color);
+                wide_color(ui, "Base Color", NAME, &mut object.color, usual.color);
                 self.mark(ui, Property::Rough, key);
-                number(
+                wide_number(
                     ui,
-                    "Rough",
+                    "Roughness",
+                    NAME,
                     &mut object.roughness,
                     usual.roughness,
                     0.03..=1.0,
@@ -1460,9 +1666,10 @@ impl Editor {
                 if object.shape == Shape::Decal {
                     return;
                 }
-                let reset = property(
+                let reset = wide_property(
                     ui,
-                    "Through",
+                    "Translucency",
+                    NAME,
                     object.translucent != usual.translucent,
                     |ui| {
                         value_bar(ui, &mut object.translucent, 0.0..=1.0, false, "", Some(usual.translucent)).on_hover_text(
@@ -1474,9 +1681,10 @@ impl Editor {
                 if reset {
                     object.translucent = usual.translucent;
                 }
-                let reset = property(
+                let reset = wide_property(
                     ui,
-                    "Subsurface",
+                    "Scatter Radius",
+                    NAME,
                     object.subsurface != usual.subsurface,
                     |ui| {
                         let limits = 0.0..=crate::subsurface::FURTHEST;
@@ -1490,7 +1698,7 @@ impl Editor {
                         )
                         .on_hover_text(
                             "How far light gets inside, as in skin, which has about 4 mm. Realtime \
-                             needs the technique Subsurface scattering. Not for what glows",
+                             needs the technique Subsurface Scattering. Not for what glows",
                         );
                     },
                 );
@@ -1498,8 +1706,16 @@ impl Editor {
                     object.subsurface = usual.subsurface;
                 }
                 self.mark(ui, Property::Glow, key);
-                number(ui, "Glow", &mut object.glow, usual.glow, 0.0..=50.0, true);
-                property(ui, "Metal", false, |ui| {
+                wide_number(
+                    ui,
+                    "Emissive",
+                    NAME,
+                    &mut object.glow,
+                    usual.glow,
+                    0.0..=50.0,
+                    true,
+                );
+                wide_property(ui, "Metallic", NAME, false, |ui| {
                     check(ui, &mut object.metallic, "");
                 });
             });
@@ -1515,7 +1731,7 @@ impl Editor {
         let stands = |shape| {
             let is_other = matches!(
                 shape,
-                Shape::Camera | Shape::Generator | Shape::Terrain | Shape::Volume
+                Shape::Camera | Shape::Generator | Shape::Terrain | Shape::Volume | Shape::Sound
             );
             !is_other && !Shape::is_far(shape)
         };
@@ -1540,6 +1756,7 @@ impl Editor {
                                 let new = Object::new(shape);
                                 (object.sway, object.reach, object.power) =
                                     (new.sway, new.reach, new.power);
+                                object.light_size = new.light_size;
                                 object.translucent = new.translucent;
                                 object.mesh = None;
                                 *new_shape = true;
@@ -1564,7 +1781,10 @@ impl Editor {
         });
         // Both are only seen while the scene plays.
         let moves = stands(object.shape);
-        let is_still = object.body != Body::Moving && object.bounce == 0.0;
+        let is_still = object.body != Body::Moving
+            && object.bounce == 0.0
+            && object.soft == 0.0
+            && object.sounds_like.is_automatic();
         // For these, sway means something else, or nothing.
         let is_loose =
             matches!(object.shape, Shape::Decal | Shape::Water) || object.shape.is_particles();
@@ -1573,6 +1793,7 @@ impl Editor {
         let physics_summary = match object.body {
             _ if !has_body => "None",
             Body::None => "None",
+            Body::Fixed if object.soft > 0.0 => "Soft ground",
             Body::Fixed => "Fixed in place",
             Body::Moving => "Moving",
         }
@@ -1597,7 +1818,9 @@ impl Editor {
                 return;
             }
             if object.shape.is_particles() {
-                ui.label(soft("Everything goes through these."));
+                ui.label(soft(
+                    "Things go through these. What they do on a hit is under Collision.",
+                ));
                 return;
             }
             if object.shape == Shape::Water {
@@ -1634,8 +1857,46 @@ impl Editor {
             if object.body == Body::Moving {
                 number(ui, "Mass", &mut object.mass, 1.0, 0.01..=1000.0, true);
             }
+            if object.body == Body::Fixed || object.shape == Shape::Terrain {
+                let changed = object.soft != 0.0;
+                let reset = property(ui, "Soft Ground", changed, |ui| {
+                    let mut deep = object.soft * 100.0;
+                    let limits = 0.0..=crate::tracks::SOFT.end() * 100.0;
+                    let bar = value_bar(ui, &mut deep, limits, false, " cm", Some(0.0));
+                    let bar = bar.on_hover_text(
+                        "How deep feet, balls and crates are pressed into it while the game plays, as \
+                         into snow, sand or mud. 0 is hard",
+                    );
+                    if bar.changed() {
+                        object.soft = deep / 100.0;
+                    }
+                });
+                if reset {
+                    object.soft = 0.0;
+                }
+            }
             if object.body != Body::None {
                 number(ui, "Bounce", &mut object.bounce, 0.0, 0.0..=1.0, false);
+                let like = &mut object.sounds_like;
+                let changed = !like.is_automatic();
+                let reset = property(ui, "Sounds Like", changed, |ui| {
+                    let known = SoundsLike::ALL.iter().find(|(_, known)| known == like);
+                    let name = known.map_or("", |(name, _)| name);
+                    let button = drop_button(ui, name).on_hover_text(
+                        "For sounds with Reflections. Automatic goes by the names of its material and \
+                         the object",
+                    );
+                    Popup::menu(&button).show(|ui| {
+                        for (name, other) in SoundsLike::ALL {
+                            if menu_item(ui, name, "", *like == other, true) {
+                                *like = other;
+                            }
+                        }
+                    });
+                });
+                if reset {
+                    *like = SoundsLike::Automatic;
+                }
             }
         };
         if moves {
@@ -1649,6 +1910,10 @@ impl Editor {
             section.show(ui, physics);
         }
         let motion = |ui: &mut Ui| {
+            if let Some(attached) = &object.attached {
+                ui.label(soft(format!("It moves along with {}.", attached.to)));
+                return;
+            }
             if object.body == Body::Moving
                 && !matches!(object.shape, Shape::Grass | Shape::Decal | Shape::Water)
                 && !object.shape.is_particles()
@@ -1687,10 +1952,12 @@ impl Editor {
             };
             section.show(ui, motion);
         }
+        self.add_script_button(ui, object);
+        self.add_sound_button(ui, object);
     }
 
     fn world_tab(&mut self, ui: &mut Ui) {
-        // The longest name, Wind direction, has to fit.
+        // The longest name, Wind Direction, has to fit.
         const NAME: f32 = 94.0;
         let world = &mut self.document.world;
         let usual = World::default();
@@ -1700,7 +1967,7 @@ impl Editor {
             let (weather, usual) = (&mut world.weather, usual.weather);
             wide_number(
                 ui,
-                "Fog height",
+                "Fog Height",
                 NAME,
                 &mut weather.fog_height,
                 usual.fog_height,
@@ -1718,7 +1985,7 @@ impl Editor {
             );
             wide_number(
                 ui,
-                "Cloud height",
+                "Cloud Height",
                 NAME,
                 &mut weather.cloud_height,
                 usual.cloud_height,
@@ -1736,15 +2003,18 @@ impl Editor {
             );
             wide_number(
                 ui,
-                "Wind direction",
+                "Wind Direction",
                 NAME,
                 &mut weather.wind_direction,
                 usual.wind_direction,
                 0.0..=360.0,
                 false,
             );
+            for (name, value) in [("Wetness", &mut weather.wet), ("Snow", &mut weather.snow)] {
+                wide_number(ui, name, NAME, value, 0.0, 0.0..=1.0, false);
+            }
             if !self.settings.has("volumetrics") {
-                let text = "Fog height and clouds are only seen with Fog and clouds on.";
+                let text = "Fog Height and Clouds are only seen with Fog and Clouds on.";
                 hint_with_link(ui, text, "volumetrics", &mut linked);
             }
             if !self.settings.has("wind") {
@@ -1765,7 +2035,7 @@ impl Editor {
         section(ui, "Look", |ui| {
             look_rows(ui, &mut world.look, &usual.look);
             if !self.settings.has("film") {
-                hint_with_link(ui, "Only seen with Film look on.", "film", &mut linked);
+                hint_with_link(ui, "Only seen with Film Look on.", "film", &mut linked);
             }
         });
         if let Some(name) = linked {
@@ -1836,7 +2106,7 @@ impl Editor {
         // Every new size needs new textures, so it changes when the bar is let go.
         let id = Id::unique("dragged scale");
         let dragged = ui.data(|data| data.get_temp::<f32>(id));
-        let mut scale = dragged.unwrap_or(self.settings.scale as f32);
+        let mut scale = dragged.unwrap_or(self.drawn_scale() as f32);
         let usual = Some(self.base().scale as f32);
         let limits = *SCALES.start() as f32..=*SCALES.end() as f32;
         let response = value_bar(ui, &mut scale, limits, false, "%", usual)
@@ -1851,14 +2121,14 @@ impl Editor {
     }
 
     /// The panel at the bottom. Only its tabs are left when it is folded.
-    fn below_panel(&mut self, ui: &mut Ui) {
+    pub fn below_panel(&mut self, ui: &mut Ui) {
         let frame = Frame::new().fill(PANEL).outer_margin(Margin {
             top: 2,
             ..Margin::ZERO
         });
         let whole = Panel::bottom("below")
             .resizable(true)
-            .default_size(210.0)
+            .default_size(268.0)
             .size_range(110.0..=460.0)
             .show_separator_line(false)
             .frame(frame);
@@ -1903,11 +2173,12 @@ impl Editor {
             Below::Assets => self.assets(ui),
             Below::Console => self.console(ui),
             Below::Animation => self.animation_tab(ui),
+            Below::Mixer => self.mixer_tab(ui),
         }
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 7] = ASSET_FOLDERS;
+        const FOLDERS: [&str; 11] = ASSET_FOLDERS;
         // Its folder may be gone after undo.
         let own = match self.example {
             Some(_) => 0,
@@ -1926,10 +2197,22 @@ impl Editor {
                 search(ui, &mut self.searches[1], room.clamp(70.0, 200.0));
                 ui.add_space(4.0);
                 ui.add_enabled_ui(editable, |ui| {
-                    if ui.button("Import Image…").clicked() {
-                        self.act(Act::Import(None));
+                    if self.folder == SOUND_FOLDER {
+                        if ui.button("Import Sound…").clicked() {
+                            self.sound_act(SoundAct::Import(Vec::new()));
+                        }
+                        Popup::menu(&drop_button(ui, "New")).show(|ui| {
+                            self.new_sound_items(ui, editable);
+                        });
+                    } else {
+                        Popup::menu(&drop_button(ui, "Import")).show(|ui| {
+                            self.import_items(ui, editable);
+                        });
                     }
-                    if ui.button("New Code File").clicked() {
+                    if matches!(self.folder, 0 | SCREEN_FOLDER) {
+                        self.new_screen_button(ui);
+                    }
+                    if ui.button("New Script").clicked() {
                         self.code_act(CodeAct::New(Vec::new(), Start::Script));
                     }
                     if ui.button("New Material").clicked() {
@@ -1953,36 +2236,43 @@ impl Editor {
             ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let document = &self.document;
-                let (materials, images, codes) = match self.example {
-                    Some(_) => (0, 0, 0),
+                let (materials, images, codes, reusables, sounds, screens) = match self.example {
+                    Some(_) => (0, 0, 0, 0, 0, 0),
                     None => (
                         document.materials.len(),
                         document.images.len(),
                         document.scripts.len(),
+                        document.reusables.len(),
+                        document.sounds.len() + document.attenuations.len(),
+                        document.screens.len(),
                     ),
                 };
-                let sky = self.far_object(Shape::Sky);
-                let file =
-                    sky.and_then(|index| self.document.objects[index].sky.as_ref()?.file.as_ref());
-                let skies = usize::from(file.is_some() && self.example.is_none());
+                let files = |kind| match self.example {
+                    Some(_) => 0,
+                    None => document.files_of_kind(kind).count(),
+                };
+                let (models, skies) = (files(FileKind::Model), files(FileKind::Hdri));
                 let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
-                let all = shapes + materials + images + scenes + skies + codes;
-                let sizes = [all, shapes, materials, images, scenes, skies, codes];
+                let all = shapes + models + materials + images + scenes;
+                let all = all + skies + codes + reusables + sounds + screens;
+                let sizes = [
+                    all, shapes, models, materials, images, skies, codes, reusables, sounds,
+                    screens, scenes,
+                ];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
                     let row = Row {
                         icon: Some(icons::FOLDER),
                         text: name,
                         right: &sizes[index].to_string(),
                         selected: self.folder == index,
-                        dim: false,
-                        indent: 0.0,
+                        ..Row::default()
                     };
                     let response = row.show(ui, 22.0, 10.0);
                     if response.clicked() {
                         self.folder = index;
                     }
                     // Dropped here, it leaves its folder.
-                    if matches!(index, 0 | 2 | 3 | CODE_FOLDER) {
+                    if !matches!(index, 1 | EXAMPLE_FOLDER) {
                         self.drop_asset(&response, None, editable);
                     }
                     // The person's own folders come first, where a new one is seen at once.
@@ -2050,16 +2340,21 @@ impl Editor {
                                 "Post Process Volume: gives a place its own fog, brightness and \
                                  colors. Click to add, or drag into the scene"
                             }
+                            Shape::Sound => {
+                                "A place that a sound comes from, such as a stream or birds. Click to \
+                                 add, or drag into the scene"
+                            }
                             _ => "Click to add, or drag into the scene",
                         });
                     }
+                    self.reusable_tiles(ui, &found);
+                    self.file_tiles(ui, &found);
                     self.material_tiles(ui, &found);
                     self.code_tiles(ui, &found);
-                    if matches!(self.folder, 0 | 5) {
-                        self.sky_tiles(ui, &found, editable);
-                    }
+                    self.sound_tiles(ui, &found);
+                    self.screen_tiles(ui, &found);
                     let name = scenes::title(V8.id);
-                    if matches!(self.folder, 0 | 4) && found(&name) {
+                    if matches!(self.folder, 0 | EXAMPLE_FOLDER) && found(&name) {
                         let response = tile(ui, &name, None, true);
                         let picture = response.rect.with_max_y(response.rect.bottom() - 22.0);
                         example_picture(ui, V8.id, picture);
@@ -2070,7 +2365,7 @@ impl Editor {
                     }
                     for (id, about, _) in SCENES {
                         let name = scenes::title(id);
-                        if !matches!(self.folder, 0 | 4) || !found(&name) {
+                        if !matches!(self.folder, 0 | EXAMPLE_FOLDER) || !found(&name) {
                             continue;
                         }
                         let response = tile(ui, &name, None, true);
@@ -2086,10 +2381,27 @@ impl Editor {
     }
 
     fn new_code_items(&mut self, ui: &mut Ui, editable: bool) {
-        for start in [Start::Script, Start::Enemy, Start::Game] {
+        for start in [Start::Script, Start::Game] {
             let command = Command::Code(CodeAct::New(Vec::new(), start));
             self.item(ui, start.label(), "", editable, command);
         }
+        if is_listing(ui) {
+            return self.new_kind_items(ui, editable);
+        }
+        sub_menu(ui, "New Script for a Kind", |ui| {
+            self.new_kind_items(ui, editable);
+        });
+    }
+
+    /// Objects that are ready to play, such as enemies and doors.
+    fn kind_menu(&mut self, ui: &mut Ui, editable: bool) {
+        // They are found by their name too.
+        if is_listing(ui) {
+            return self.kind_items(ui, editable);
+        }
+        sub_menu(ui, "Add Ready-Made Object", |ui| {
+            self.kind_items(ui, editable)
+        });
     }
 
     /// What a right click in the assets offers, where nothing has a menu of its own.
@@ -2101,13 +2413,43 @@ impl Editor {
         let command = Command::Material(Act::NewFunction);
         self.item(ui, "New Material Function", "", editable, command);
         self.new_code_items(ui, editable);
+        self.new_sound_items(ui, editable);
+        sub_menu(ui, "New Screen", |ui| self.new_screen_items(ui, editable));
         menu_line(ui);
+        self.import_items(ui, editable);
+    }
+
+    fn new_sound_items(&mut self, ui: &mut Ui, editable: bool) {
+        for (name, act) in [
+            ("New Sound Cue", SoundAct::NewCue(Vec::new())),
+            ("New Synth", SoundAct::NewSynth),
+            ("New Music", SoundAct::NewMusic),
+            (
+                "New Sound Attenuation",
+                SoundAct::NewAttenuation(Vec::new()),
+            ),
+        ] {
+            self.item(ui, name, "", editable, Command::Sound(act));
+        }
+    }
+
+    /// Everything that can be brought into the assets.
+    fn import_items(&mut self, ui: &mut Ui, editable: bool) {
+        self.file_import_items(ui, editable);
+        let command = Command::Code(CodeAct::Import);
+        self.item(ui, "Import Script…", "", editable, command);
+    }
+
+    fn file_import_items(&mut self, ui: &mut Ui, editable: bool) {
+        let command = Command::File(FileAct::Import(FileKind::Model));
+        self.item(ui, "Import 3D Model…", "", editable, command);
         let keys = format!("{SHIFT}{COMMAND}I");
         let command = Command::Material(Act::Import(None));
         self.item(ui, "Import Image…", &keys, editable, command);
-        self.item(ui, "Import 3D Model…", "", editable, Command::Import);
-        let command = Command::Code(CodeAct::Import);
-        self.item(ui, "Import Code File…", "", editable, command);
+        let command = Command::File(FileAct::Import(FileKind::Hdri));
+        self.item(ui, "Import HDRI…", "", editable, command);
+        let command = Command::Sound(SoundAct::Import(Vec::new()));
+        self.item(ui, "Import Sound…", "", editable, command);
     }
 
     fn console(&mut self, ui: &mut Ui) {
@@ -2166,21 +2508,23 @@ impl Editor {
         ui.painter()
             .hline(ui.max_rect().x_range(), top, Stroke::new(1.0, LINE));
         let wanted = self.searches[2].to_lowercase();
+        let messages = self.messages.iter();
+        let found: Vec<_> = messages
+            .filter(|message| {
+                self.levels[message.level as usize]
+                    && (wanted.is_empty() || message.text.to_lowercase().contains(&wanted))
+            })
+            .collect();
         ScrollArea::vertical()
             .auto_shrink(false)
             .stick_to_bottom(true)
-            .show(ui, |ui| {
-                let mut dark = true;
-                for message in &self.messages {
+            .show_rows(ui, 22.0, found.len(), |ui, rows| {
+                for row in rows {
+                    let message = found[row];
                     let index = message.level as usize;
-                    if !self.levels[index] || !message.text.to_lowercase().contains(&wanted) {
-                        continue;
-                    }
-                    dark = !dark;
-                    let fill = if dark {
-                        Color32::from_rgb(39, 41, 44)
-                    } else {
-                        PANEL
+                    let fill = match row % 2 {
+                        0 => PANEL,
+                        _ => Color32::from_rgb(39, 41, 44),
                     };
                     bar(ui, 22.0, fill, 10.0, |ui| {
                         let (_, icon, _, color) = LEVELS[index];
@@ -2199,6 +2543,23 @@ impl Editor {
             });
     }
 
+    /// The name of what is selected in the assets or the Mixer.
+    fn asset_label(&self, asset: Asset) -> Option<String> {
+        let document = &self.document;
+        Some(match asset {
+            Asset::Shape(shape) => shape.name().into(),
+            Asset::Material(id) => document.material(id)?.name.clone(),
+            Asset::Image(id) => document.image(id)?.name.clone(),
+            Asset::Code(id) => document.script(id)?.file(),
+            Asset::Sound(id) => document.sound(id)?.name.clone(),
+            Asset::Attenuation(id) => document.attenuation(id)?.name.clone(),
+            Asset::Screen(id) => document.screen(id)?.name.clone(),
+            Asset::Reusable(id) => document.reusable(id)?.name.clone(),
+            Asset::Group(id) => document.mixer.group(id)?.name.clone(),
+            Asset::File(id) => document.file(id)?.name.clone(),
+        })
+    }
+
     fn status(&mut self, ui: &mut Ui) {
         let time = self.time;
         let left = match self.play {
@@ -2211,7 +2572,7 @@ impl Editor {
                     let cost = physics.cost().as_secs_f32() * 1000.0;
                     format!(", physics {cost:.2} ms a step")
                 });
-                format!("{state} {time:.1} s{physics}. Stop puts everything back.")
+                format!("{state} {time:.1} s{physics}. Stop puts everything back but the mix.")
             }
             Play::Stopped if self.is_recording() => {
                 let time = self.shown_time();
@@ -2221,13 +2582,22 @@ impl Editor {
                 let selected = match self.selected_object() {
                     _ if self.waits_to_play.is_some() => "Compiling the code".into(),
                     _ if self.codes.shown.is_some() => self.code_status(),
+                    _ if self.cues.shown.is_some() => self.cue_status(),
+                    _ if self.screens.shown.is_some() => self.screen_status(),
                     _ if self.materials.shown.is_some() => self.graph_status().unwrap_or_default(),
                     Some(_) if self.selected.len() > 1 => {
                         count(self.selected.len(), "object") + " selected"
                     }
                     Some(object) => format!("{} selected", object.name),
                     None if self.example.is_some() => "Example, edit a copy to change it".into(),
-                    None => "Nothing selected".into(),
+                    None => match self
+                        .materials
+                        .asset
+                        .and_then(|asset| self.asset_label(asset))
+                    {
+                        Some(name) => format!("{name} selected"),
+                        None => "Nothing selected".into(),
+                    },
                 };
                 let unsaved = if self.is_unsaved() { ", not saved" } else { "" };
                 selected + unsaved
@@ -2243,8 +2613,11 @@ impl Editor {
         right += &if self.is_path_tracing() {
             self.mode().name().to_lowercase()
         } else {
-            let scale = self.settings.drawn_at();
-            format!("{} quality, drawn at {scale}%", preset_name(self.settings))
+            let scale = self.drawn_scale();
+            format!(
+                "{} quality, rendered at {scale}%",
+                preset_name(self.settings)
+            )
         };
         if matches!(self.ai_tools.state, State::On { .. }) {
             right.insert_str(0, "AI tools can connect, ");
@@ -2259,17 +2632,29 @@ impl Editor {
 }
 
 /// The folders of the assets that are always there.
-pub const ASSET_FOLDERS: [&str; 7] = [
+pub const ASSET_FOLDERS: [&str; 11] = [
     "All",
     "Shapes",
+    "Models",
     "Materials",
     "Images",
-    "Examples",
     "Skies",
-    "Code",
+    "Scripts",
+    "Reusable",
+    "Sounds",
+    "Screens",
+    "Examples",
 ];
-/// Which of them has the code files.
+/// Where they are in that list.
+pub const MODEL_FOLDER: usize = 2;
+pub const MATERIAL_FOLDER: usize = 3;
+pub const IMAGE_FOLDER: usize = 4;
+pub const SKY_FOLDER: usize = 5;
 pub const CODE_FOLDER: usize = 6;
+pub const REUSABLE_FOLDER: usize = 7;
+pub const SOUND_FOLDER: usize = 8;
+pub const SCREEN_FOLDER: usize = 9;
+const EXAMPLE_FOLDER: usize = 10;
 
 pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()
@@ -2350,16 +2735,26 @@ fn known_picture(
     })
 }
 
-fn shape_picture(ui: &Ui, shape: Shape) -> Option<egui::TextureHandle> {
+pub fn shape_picture(ui: &Ui, shape: Shape) -> Option<egui::TextureHandle> {
     let name = format!("shape {}", shape.name());
     known_picture(ui, &name, || scenes::shape_picture(shape))
 }
 
 /// A picture of an example.
 pub fn example_picture(ui: &Ui, name: &str, rect: Rect) {
-    let Some(texture) = known_picture(ui, name, || scenes::picture(name)) else {
-        return;
-    };
+    if let Some(texture) = known_picture(ui, name, || scenes::picture(name)) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+pub fn template_picture(ui: &Ui, template: &Template, rect: Rect) {
+    let name = format!("template {}", template.name);
+    if let Some(texture) = known_picture(ui, &name, || template.picture()) {
+        fill_with(ui, &texture, rect);
+    }
+}
+
+fn fill_with(ui: &Ui, texture: &egui::TextureHandle, rect: Rect) {
     // Fills the place, without the parts that don't fit.
     let [width, height] = texture.resolution().map(|size| size as f32);
     let shown = (rect.width() / rect.height()) / (width / height);
@@ -2497,7 +2892,7 @@ pub fn presets(ui: &mut Ui, settings: &mut Settings, enabled: bool) {
             shown = format!("Quality: {shown}");
         }
         if menu_item(ui, &shown, &scale, current == Some(*name), enabled) {
-            *settings = preset;
+            settings.choose(name);
         }
     }
 }
@@ -2541,7 +2936,6 @@ pub struct Technique {
     pub title: &'static str,
     pub about: &'static str,
     pub more: &'static str,
-    pub is_light: bool,
 }
 
 /// About the size that upscaling starts from.
@@ -2568,120 +2962,120 @@ pub fn why_not(technique: &str) -> &'static str {
     }
 }
 /// The techniques that need them.
-pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
+pub const NEEDS_RAYS: [&str; 5] = [
+    "gi",
+    "demandprobes",
+    "simpleleaves",
+    "manylights",
+    "rayreflections",
+];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 29] = [
+pub const EXPLAINED: [Technique; 33] = [
     Technique {
         name: "sun",
         title: "Sun",
         about: "Direct light from the sun.",
         more: "Without it, only lamps and the sky light the scene.",
-        is_light: true,
     },
     Technique {
         name: "lights",
         title: "Lamps",
         about: "Direct light from the lamps in the scene.",
         more: "How strong and how far a lamp shines is set on each lamp.",
-        is_light: true,
     },
     Technique {
         name: "sky",
         title: "Sky",
         about: "Light from the sky.",
-        more: "Fills the shadows. Without Bounced light, not even a roof blocks it.",
-        is_light: true,
+        more: "Fills the shadows. Without Bounced Light, not even a roof blocks it.",
     },
     Technique {
         name: "gi",
-        title: "Bounced light",
+        title: "Bounced Light",
         about: "Light bounces from one surface to the next.",
         more: "A red wall colors what is next to it, and a closed room is dark. Follows changes \
                within about a second. Needs a graphics card with ray queries.",
-        is_light: true,
     },
     Technique {
         name: "demandprobes",
-        title: "Demand-driven probes",
+        title: "Demand-Driven Probes",
         about: "Spends the rays of bounced light where the picture needs them.",
-        more: "Needs Bounced light. More accurate indoors, with a quarter of the rays. Little to see \
+        more: "Needs Bounced Light. More accurate indoors, with a quarter of the rays. Little to see \
                in the open. Older light may show after a quick turn.",
-        is_light: true,
     },
     Technique {
         name: "lampshadows",
-        title: "Lamp shadows",
+        title: "Lamp Shadows",
         about: "Shadows cast by the two lamps that light most of what is around the camera.",
         more: "Each of the two lamps draws the scene in six directions.",
-        is_light: true,
     },
     Technique {
         name: "manylights",
-        title: "Shadows for every lamp",
-        about: "Every lamp casts shadows, however many there are.",
-        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames \
-               smooth the result. Replaces Lamp shadows. Needs a graphics card with ray queries.",
-        is_light: true,
+        title: "Many Lights",
+        about: "Every lamp casts shadows, however many there are, and soft ones if it has a Source Radius.",
+        more: "Each pixel looks for one lamp whether something is in the way, and earlier frames smooth \
+               the result. Replaces Lamp Shadows, except in fog. Needs a graphics card with ray queries.",
     },
     Technique {
         name: "shadows",
-        title: "Shadows",
+        title: "Sun Shadows",
         about: "Shadows cast by the sun, sharper near the camera.",
         more: "Uses cascaded shadow maps.",
-        is_light: true,
     },
     Technique {
         name: "gtao",
-        title: "Contact shading",
+        title: "Ambient Occlusion",
         about: "Darkens the light from all around where things block it.",
         more: "Corners and the foot of objects look darker, as they do in real light.",
-        is_light: true,
     },
     Technique {
         name: "reflections",
         title: "Reflections",
         about: "Smooth surfaces mirror what else is in the picture.",
         more: "Only what the camera sees can be mirrored. Everything else comes from the sky and \
-               the bounced light, as without it.",
-        is_light: true,
+               the bounced light, as without it, or from Ray Reflections.",
+    },
+    Technique {
+        name: "rayreflections",
+        title: "Ray Reflections",
+        about: "Mirrors what is outside of the picture, too.",
+        more: "Where Reflections finds nothing in the picture, a ray looks for what is there: behind \
+               the camera, below a table, around a corner. What it finds mirrors only the sky and the \
+               bounced light itself. Glass and what has Emissive are missing in it, and water and glass \
+               don't mirror with it yet.",
     },
     Technique {
         name: "virtualizedgeometry",
-        title: "Virtualized geometry",
+        title: "Virtualized Geometry",
         about: "Draws each part of a mesh only as detailed as can be seen.",
         more: "Meshes are cut into clusters, which takes a moment the first time. Shadows still \
                use the whole meshes.",
-        is_light: false,
     },
     Technique {
         name: "showclusters",
-        title: "Show clusters",
+        title: "Show Clusters",
         about: "Gives each cluster of virtualized geometry a color of its own.",
-        more: "Only does something while Virtualized geometry is on.",
-        is_light: false,
+        more: "Only does something while Virtualized Geometry is on.",
     },
     Technique {
         name: "virtualtexturing",
-        title: "Virtual texturing",
+        title: "Virtual Texturing",
         about: "Only keeps the parts of images that can be seen in graphics memory.",
         more: "Shows images with up to 4096 instead of 2048 pixels on each side. What comes into \
                view can be blurry for a moment.",
-        is_light: false,
     },
     Technique {
         name: "culling",
-        title: "Skip what is out of view",
+        title: "Skip What Is Out of View",
         about: "Only draws what the camera can see.",
         more: "Changes the speed, not the picture.",
-        is_light: false,
     },
     Technique {
         name: "lod",
-        title: "Simpler meshes far away",
+        title: "Simpler Meshes Far Away",
         about: "Draws simpler meshes where nobody can tell.",
         more: "Helps most in scenes with a great many objects.",
-        is_light: false,
     },
     Technique {
         name: "impostors",
@@ -2690,114 +3084,122 @@ pub const EXPLAINED: [Technique; 29] = [
         more: "Each picture is taken once, from all around. Worth it in large scenes with detailed \
                models. Simple shapes, glowing things, materials made of nodes and images that repeat \
                every meter keep their meshes.",
-        is_light: false,
+    },
+    Technique {
+        name: "voxeltrees",
+        title: "Voxel Trees",
+        about: "Draws distant leaves as voxels the size of a pixel.",
+        more: "Trees keep their full shape far away, and the leaves need no images with holes there. \
+               Close leaves, trunks, materials made of nodes and Virtual Shadows keep their meshes.",
+    },
+    Technique {
+        name: "simpleleaves",
+        title: "Simple Leaves",
+        about: "Light that bounces sees simple leaves, made from voxels.",
+        more: "They cover as much as the real ones and have no holes, so rays find them sooner. Leaves with materials made of nodes stay as they are. Only with \
+               Bounced Light and without Many Lights, whose shadows show single leaves.",
     },
     Technique {
         name: "virtualshadows",
-        title: "Virtual shadows",
+        title: "Virtual Shadows",
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
-               something moves. Replaces the usual shadow map of Shadows, which has to be on, except \
-               on water, smoke and dust, and in fog that light shines through. \
+               something moves. Replaces the usual shadow map of Sun Shadows, which has to be on, except \
+               on water and particles, and in fog that light shines through. \
                Needs a graphics card with clip distances.",
-        is_light: true,
     },
     Technique {
         name: "volumetrics",
-        title: "Fog and clouds",
+        title: "Fog and Clouds",
         about: "Light shines through fog, and clouds drift across the sky.",
         more: "Shows beams of light where the sun or a lamp shines past something, fog that lies low, \
                and clouds with their shadows. World has the settings for them. Path tracing shows \
                even fog instead, and no clouds.",
-        is_light: true,
     },
     Technique {
         name: "wind",
         title: "Wind",
         about: "Trees and grass sway in the wind.",
         more: "Moves everything whose Sway is above 0, while the scene plays. World says how the \
-               wind blows. Bounced light, impostors and path tracing show plants standing still.",
-        is_light: false,
+               wind blows. Bounced light and path tracing show plants standing still.",
     },
     Technique {
         name: "occlusion",
-        title: "Occlusion culling",
+        title: "Occlusion Culling",
         about: "Skips objects that are hidden behind others.",
         more: "Draws what the last frame showed, then compares everything else with that. The \
-               picture stays the same. Virtualized geometry doesn't use it.",
-        is_light: false,
+               picture stays the same. Virtualized Geometry and Voxel Trees don't use it.",
     },
     Technique {
         name: "contactshadows",
-        title: "Contact shadows",
+        title: "Contact Shadows",
         about: "Fine shadows where things touch.",
         more: "Looks for small things next to each point that are too fine for the other shadows. \
-               For the sun with Shadows on, and for the lamps of Lamp shadows. Only sees what is in \
+               For the sun with Sun Shadows on, and for the lamps of Lamp Shadows. Only sees what is in \
                the picture.",
-        is_light: true,
     },
     Technique {
         name: "subsurface",
-        title: "Subsurface scattering",
+        title: "Subsurface Scattering",
         about: "Light gets into skin and wax, which makes them soft.",
-        more: "For objects whose Subsurface is above 0, and materials with the Shading Model \
+        more: "For objects whose Scatter Radius is above 0, and materials with the Shading Model \
                Subsurface. Light comes out next to where it went in, red light the furthest. Only \
                sees what is in the picture. Path tracing always shows it.",
-        is_light: true,
     },
     Technique {
         name: "depthoffield",
-        title: "Depth of field",
+        title: "Depth of Field",
         about: "Blurs what is out of focus.",
         more: "Each camera has its own aperture and focus distance. The view of the editor focuses \
                on what is in its middle. Path tracing shows everything sharp.",
-        is_light: false,
     },
     Technique {
         name: "motionblur",
-        title: "Motion blur",
+        title: "Motion Blur",
         about: "Blurs what moves, as in a film.",
         more: "Also when the camera moves. The shutter is open half of the time from one picture to \
                the next. Path tracing and saved pictures show everything sharp.",
-        is_light: false,
     },
     Technique {
         name: "autoexposure",
-        title: "Automatic exposure",
+        title: "Automatic Exposure",
         about: "Shows dark places brighter and bright ones darker.",
         more: "Gets used to the light like an eye, faster when it gets brighter. A night still looks \
                darker than a day. Exposure in the World tab makes everything brighter or darker than \
                that. Works with path tracing too.",
-        is_light: true,
     },
     Technique {
         name: "streaming",
-        title: "World streaming",
+        title: "World Streaming",
         about: "Only keeps detailed models in graphics memory where the camera is close.",
         more: "The simplest version of every model stays, so distant things never disappear. For \
                worlds with many different models. Path tracing always has all of them.",
-        is_light: false,
+    },
+    Technique {
+        name: "hierarchicalinstancing",
+        title: "Hierarchical Instancing",
+        about: "Keeps a branch that a tree repeats only once in graphics memory.",
+        more: "Finds twigs and leaves that a model has hundreds of times, and draws close trees from \
+               them. Light rays and Virtual Shadows use simpler trees. Does nothing for models that don't \
+               repeat, or together with World Streaming. Path tracing always has whole trees.",
     },
     Technique {
         name: "film",
-        title: "Film look",
+        title: "Film Look",
         about: "The look of the World tab: glow, tones and colors.",
         more: "Costs nothing while the look is Plain. Path-traced pictures have it too.",
-        is_light: false,
     },
     Technique {
         name: "clusters",
-        title: "Lamp clusters",
+        title: "Lamp Clusters",
         about: "Only lights a pixel with the lamps that reach it.",
         more: "Helps in scenes with many lamps.",
-        is_light: false,
     },
     Technique {
         name: "upscaling",
         title: "Upscaling",
-        about: "Draws the picture smaller, then enlarges it to full size. That gives you more frames per second.",
-        more: "The size is set with Drawn at: 60% means 60% of the width and height. Earlier frames then make the picture sharp again. Off, every pixel of the window is drawn, which looks best but is slower.",
-        is_light: false,
+        about: "Draws the picture smaller, then enlarges it to full size with earlier frames. That gives you more frames per second.",
+        more: "The size is set with Resolution: 60% means 60% of the width and height. At 100%, it smooths edges. Off, every pixel of the window is drawn. Uses MetalFX on a Mac.",
     },
 ];
 
@@ -2919,7 +3321,7 @@ pub mod tests {
         let button = find(&draw(&mut editor, &context, Vec::new()), "4 m/s").unwrap();
         click(&mut editor, &context, button, PointerButton::Primary);
         assert!(editor.shows_speeds);
-        for name in ["Camera speed", "Scroll speed"] {
+        for name in ["Camera Speed", "Scroll Speed"] {
             let texts = draw(&mut editor, &context, Vec::new());
             let from = find(&texts, name).unwrap() + vec2(110.0, 0.0);
             let to = from + vec2(40.0, 0.0);
@@ -3186,24 +3588,50 @@ pub mod tests {
         for clipped in &output.shapes {
             if let egui::Shape::Text(text) = &clipped.shape {
                 names.push(text.galley.text().to_string());
-                if ["Cloud height", "Wind direction"].contains(&text.galley.text()) {
+                if ["Cloud Height", "Wind Direction"].contains(&text.galley.text()) {
                     assert!(!text.galley.elided, "{}", text.galley.text());
                 }
             }
         }
-        assert!(names.iter().any(|name| name == "Wind direction"));
+        assert!(names.iter().any(|name| name == "Wind Direction"));
     }
 
     #[test]
-    fn a_long_menu_can_be_scrolled_in_a_small_window() {
-        let size = vec2(1040.0, 420.0);
+    fn the_console_shows_the_newest_of_many_messages() {
         let mut editor = Editor::new(None, None);
         editor.run_now(Command::New);
+        editor.messages.clear();
+        for number in 0..900 {
+            let level = if number % 2 == 0 {
+                Level::Info
+            } else {
+                Level::Warning
+            };
+            editor.say(level, format!("Message {number}"));
+        }
+        editor.open_below(Below::Console);
         let context = egui::Context::default();
         apply_style(&context);
-        draw_in(&mut editor, &context, Vec::new(), size);
-        let texts = draw_in(&mut editor, &context, Vec::new(), size);
-        let at = texts.iter().find(|(text, _)| text == "Object").unwrap().1;
+        let seen = |editor: &mut Editor| -> Vec<String> {
+            (0..3).for_each(|_| drop(draw(editor, &context, Vec::new())));
+            let texts = draw(editor, &context, Vec::new()).into_iter();
+            let texts = texts.map(|(text, _)| text);
+            texts.filter(|text| text.starts_with("Message ")).collect()
+        };
+        let all = seen(&mut editor);
+        assert_eq!(all.last().unwrap(), "Message 899");
+        // Those out of sight cost nothing.
+        assert!(all.len() > 3 && all.len() < 60, "{}", all.len());
+        editor.searches[2] = "message 12".into();
+        let found = seen(&mut editor);
+        assert_eq!(found.last().unwrap(), "Message 129");
+        assert!(found.iter().all(|text| text.starts_with("Message 12")));
+    }
+
+    /// Clicks on a text in a window of this size, and says where it is.
+    fn click_on(editor: &mut Editor, context: &egui::Context, name: &str, size: Vec2) -> Pos2 {
+        let texts = draw_in(editor, context, Vec::new(), size);
+        let at = texts.iter().find(|(text, _)| text == name).unwrap().1;
         for pressed in [true, false] {
             let event = egui::Event::PointerButton {
                 pos: at,
@@ -3212,9 +3640,27 @@ pub mod tests {
                 modifiers: Default::default(),
             };
             let events = vec![egui::Event::PointerMoved(at), event];
-            draw_in(&mut editor, &context, events, size);
+            draw_in(editor, context, events, size);
         }
+        draw_in(editor, context, Vec::new(), size);
+        at
+    }
+
+    /// An editor in a window of this size with the Object menu open, and where its name is.
+    fn with_object_menu(size: Vec2) -> (Editor, egui::Context, Pos2) {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
         draw_in(&mut editor, &context, Vec::new(), size);
+        let at = click_on(&mut editor, &context, "Object", size);
+        (editor, context, at)
+    }
+
+    #[test]
+    fn a_long_menu_can_be_scrolled_in_a_small_window() {
+        let size = vec2(1040.0, 420.0);
+        let (mut editor, context, at) = with_object_menu(size);
         let inside = at + vec2(20.0, 120.0);
         let last = |texts: &Texts| {
             let found = texts.iter().find(|(text, _)| text == "Exact Camera View");
@@ -3239,28 +3685,13 @@ pub mod tests {
     #[test]
     fn a_long_menu_is_whole_in_a_tall_window() {
         let size = vec2(1600.0, 1000.0);
-        let mut editor = Editor::new(None, None);
-        editor.run_now(Command::New);
-        let context = egui::Context::default();
-        apply_style(&context);
-        draw_in(&mut editor, &context, Vec::new(), size);
-        let texts = draw_in(&mut editor, &context, Vec::new(), size);
-        let at = texts.iter().find(|(text, _)| text == "Object").unwrap().1;
-        for pressed in [true, false] {
-            let event = egui::Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            };
-            let events = vec![egui::Event::PointerMoved(at), event];
-            draw_in(&mut editor, &context, events, size);
-        }
-        draw_in(&mut editor, &context, Vec::new(), size);
+        let (mut editor, context, _) = with_object_menu(size);
+        click_on(&mut editor, &context, "Add", size);
         let texts = draw_in(&mut editor, &context, Vec::new(), size);
         let has = |name: &str| texts.iter().any(|(text, _)| text == name);
         // egui leaves out what is scrolled out of view.
-        assert!(has("Add Plane") && has("Move Object to Camera"));
+        assert!(has("Move Object to Camera"));
+        assert!(has("Add Plane") && has("Add Ambient Sound"));
     }
 
     #[test]
@@ -3270,11 +3701,11 @@ pub mod tests {
         let context = egui::Context::default();
         apply_style(&context);
         for _ in 0..60 {
-            editor.frame_rate.count(1.0 / 50.0);
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         let seen = |editor: &mut Editor| {
             let texts = draw(editor, &context, Vec::new());
-            texts.iter().any(|(text, _)| text == "50 fps  20.0 ms")
+            texts.iter().any(|(text, _)| text == "50 fps  CPU 3.0 ms")
         };
         assert!(!seen(&mut editor));
         editor.show_frame_rate = true;
@@ -3285,18 +3716,50 @@ pub mod tests {
         editor.frame_rate.worked(0.004);
         editor.frame_rate.worked(0.006);
         for _ in 0..30 {
-            editor.frame_rate.count(1.0 / 50.0);
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         let text = editor.frame_rate.text().unwrap();
-        assert_eq!(text, "50 fps  20.0 ms  GPU 5.0 ms");
+        assert_eq!(text, "50 fps  CPU 3.0 ms  GPU 5.0 ms");
+        // Three of four are made up.
+        for _ in 0..40 {
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 4);
+        }
+        let text = editor.frame_rate.text().unwrap();
+        assert!(text.starts_with("200 fps  50 drawn  CPU 3.0 ms"), "{text}");
         // A pause says nothing about the speed.
-        editor.frame_rate.count(30.0);
+        editor.frame_rate.count(30.0, Some(0.003), 1);
         assert_eq!(editor.frame_rate.text(), None);
         // The mouse moves over a static picture.
         for _ in 0..90 {
             editor.frame_rate.rest(1.0 / 60.0);
         }
         assert!(editor.frame_rate.text().unwrap().starts_with("1 fps"));
+    }
+
+    #[test]
+    fn path_tracing_shows_its_samples_instead_of_the_frame_rate() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        let context = egui::Context::default();
+        apply_style(&context);
+        for _ in 0..60 {
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
+        }
+        editor.can_path_trace = true;
+        let mut seen = |path_tracing, show_frame_rate, full_window| {
+            editor.path_tracing = path_tracing;
+            editor.path_samples = path_tracing.then_some((10, 1024));
+            editor.show_frame_rate = show_frame_rate;
+            editor.full_window = full_window;
+            let texts = draw(&mut editor, &context, Vec::new());
+            let count = |part: &str| texts.iter().filter(|(text, _)| text.contains(part)).count();
+            (count(" fps"), count("10 of 1,024 samples"))
+        };
+        for full_window in [false, true] {
+            assert_eq!(seen(false, true, full_window), (1, 0));
+            assert_eq!(seen(true, true, full_window), (0, 1));
+            assert_eq!(seen(true, false, full_window), (0, 1));
+        }
     }
 
     #[test]
@@ -3450,7 +3913,7 @@ pub mod tests {
             ("7", egui::Key::Enter, 1.0),
             ("rough", egui::Key::Enter, 1.0),
         ] {
-            let at = value_of(&mut editor, &context, "Rough");
+            let at = value_of(&mut editor, &context, "Roughness");
             // Pressed and let go within one frame, as when a computer is slow.
             let press = |pressed| Event::PointerButton {
                 pos: at,
@@ -3472,7 +3935,7 @@ pub mod tests {
         let context = egui::Context::default();
         let mut editor = new_scene(&context);
         let roughness = |editor: &Editor| editor.document.objects[1].roughness;
-        let from = value_of(&mut editor, &context, "Rough");
+        let from = value_of(&mut editor, &context, "Roughness");
         let before = roughness(&editor);
         let to = from + vec2(-60.0, 0.0);
         drag(&mut editor, &context, from, to);
@@ -3490,12 +3953,12 @@ pub mod tests {
         let mut editor = new_scene(&context);
         let shows = |texts: &Texts, name: &str| texts.iter().any(|(text, _)| text == name);
         let texts = draw(&mut editor, &context, Vec::new());
-        assert!(shows(&texts, "Rough") && !shows(&texts, "Bounce"));
+        assert!(shows(&texts, "Roughness") && !shows(&texts, "Bounce"));
         editor.side_searches[0] = "bounce".into();
         let texts = draw(&mut editor, &context, Vec::new());
         // Also in a section that is folded.
         assert!(shows(&texts, "Bounce") && shows(&texts, "Physics"));
-        assert!(!shows(&texts, "Rough") && !shows(&texts, "Material "));
+        assert!(!shows(&texts, "Roughness") && !shows(&texts, "Material "));
         // It can be changed there.
         let at = value_of(&mut editor, &context, "Bounce");
         drag(&mut editor, &context, at, at + vec2(50.0, 0.0));

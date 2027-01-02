@@ -17,7 +17,7 @@ use crate::{
     document::Object,
     editor::{Editor, Level},
     editor_ui::grouped,
-    path_settings::PathSettings,
+    path_settings::{Method, PathSettings},
     renderer::Frame,
 };
 
@@ -137,6 +137,20 @@ pub enum Source {
     Viewport(UVec2),
 }
 
+impl Source {
+    /// For a picture of everything around. Other methods look for what they know of a place in the
+    /// picture before, where a usual camera would show it.
+    fn around(self) -> Self {
+        match self {
+            Self::PathTraced(paths) => Self::PathTraced(PathSettings {
+                method: Method::BruteForce,
+                ..paths
+            }),
+            other => other,
+        }
+    }
+}
+
 /// A picture to draw and save.
 #[derive(Clone)]
 pub struct Still {
@@ -238,6 +252,7 @@ impl Pictures {
         self.current.as_ref().map(|(_, still)| still)
     }
 
+    /// Call when another scene is opened: its cameras have nothing to do with these.
     pub fn forget_scene(&mut self) {
         self.jobs.clear();
         self.chosen = None;
@@ -380,17 +395,34 @@ impl Editor {
         if self.pictures.is_drawing() {
             return;
         }
+        let traced = self.still_paths(output.samples);
         let source = match output.path_traced && self.can_path_trace {
-            true => self.still_paths(output.samples),
+            true => traced,
             false => Source::Realtime,
         };
         let width = output.width.clamp(*WIDTHS.start(), *WIDTHS.end());
-        let cameras = cameras.iter().filter_map(|&index| self.camera_at(index));
+        let mut cameras: Vec<_> = (cameras.iter())
+            .filter_map(|&index| self.camera_at(index))
+            .collect();
+        if cameras.iter().any(|camera| camera.panorama) && !self.can_path_trace {
+            self.alert = Some(format!(
+                "360° pictures are always path traced. {}",
+                crate::path_settings::NEEDED
+            ));
+            cameras.retain(|camera| !camera.panorama);
+            if cameras.is_empty() {
+                return;
+            }
+        }
+        let cameras = cameras.into_iter();
         let stills = cameras.map(|camera| {
             let still = Still {
-                frame: self.still_frame(camera.as_camera()),
+                frame: self.still_frame(camera.as_picture()),
                 size: UVec2::new(width, camera.picture_height(width)),
-                source,
+                source: match camera.panorama {
+                    true => traced.around(),
+                    false => source,
+                },
                 folder: output.folder(),
                 name: output.name_for(&self.shown_scene(), &camera),
             };
@@ -659,5 +691,27 @@ mod tests {
         // What arrives too late is nobody's picture.
         editor.finish_still(Err("too late".into()));
         assert!(editor.alert.is_none());
+    }
+
+    #[test]
+    fn a_picture_of_everything_around_is_path_traced() {
+        let mut editor = editor();
+        editor.can_path_trace = true;
+        editor.pictures.output.path_traced = false;
+        let index = editor.document.objects.len();
+        let mut camera = Object::new(Shape::Camera);
+        camera.panorama = true;
+        editor.document.objects.push(camera);
+        editor.render(&[index]);
+        let still = editor.pictures.next().unwrap();
+        assert_eq!(still.size.x, still.size.y * 2);
+        assert!(still.frame.camera.is_panorama());
+        assert!(matches!(still.source, Source::PathTraced(_)));
+        // The viewport shows what is in front of it.
+        assert!(!editor.camera_at(index).unwrap().as_camera().is_panorama());
+        editor.pictures.forget_scene();
+        editor.can_path_trace = false;
+        editor.render(&[index]);
+        assert!(!editor.pictures.is_drawing() && editor.alert.is_some());
     }
 }

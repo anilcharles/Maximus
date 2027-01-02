@@ -26,6 +26,8 @@ pub struct Mesh {
     /// What each vertex is before its bones move it. Empty if it has none. `vertices` are where the
     /// bones hold them when nothing plays.
     pub skin: Vec<SkinVertex>,
+    /// What the file calls its material, to tell the parts of a model apart. Can be empty.
+    pub name: String,
     /// Drawn from behind as well, for thin things such as leaves.
     pub two_sided: bool,
     /// The color of its material has holes, such as the space between needles.
@@ -139,10 +141,7 @@ impl Mesh {
 
     /// Puts its vertices where the bones that it follows are.
     pub fn follow(&mut self, joints: &[Mat4]) {
-        for (vertex, skin) in self.vertices.iter_mut().zip(&self.skin) {
-            let (position, normal) = skin.moved(joints);
-            (vertex.position, vertex.normal) = (position.to_array(), normal.to_array());
-        }
+        bend(&mut self.vertices, &self.skin, joints);
         let first = self.skin.first().map(|skin| skin.joints[0] as usize);
         if first.is_some_and(|joint| joints[joint].determinant() < 0.0) {
             // A mirrored mesh would be inside out.
@@ -199,6 +198,38 @@ impl Mesh {
             self.simplify();
         }
         self
+    }
+
+    /// True if only the places and directions of its points differ from another one, also in its simpler
+    /// versions.
+    pub fn has_triangles_of(&self, other: &Self) -> bool {
+        self.vertices.len() == other.vertices.len()
+            && [self.cutout, self.two_sided, self.tiled]
+                == [other.cutout, other.two_sided, other.tiled]
+            && self.skin.is_empty()
+            && other.skin.is_empty()
+            && self.uvs == other.uvs
+            && self.indices == other.indices
+            && self.lods.len() == other.lods.len()
+            && (self.lods.iter().zip(&other.lods))
+                .all(|(a, b)| a.error == b.error && a.indices == b.indices)
+    }
+
+    /// The simpler versions of another mesh that has the same triangles, if they fit. That is quick, and
+    /// good enough while it is being shaped.
+    pub fn with_lods_of(mut self, other: &Self) -> Self {
+        let count = self.vertices.len();
+        if other.vertices.len() != count || other.indices != self.indices {
+            return self.with_lods();
+        }
+        self.own_vertices = Some(count);
+        self.lods.clone_from(&other.lods);
+        self
+    }
+
+    /// True if it is made of many loose leaves or blades.
+    pub fn is_loose(&self) -> bool {
+        self.piece.is_some()
     }
 
     /// Takes the simpler versions away again, to use less memory.
@@ -315,17 +346,17 @@ impl Mesh {
 
     /// Without simpler versions, and with every vertex where its bones move it.
     pub fn bent(&self, joints: &[Mat4]) -> Self {
-        let mut bent = Self {
-            lods: Vec::new(),
+        let mut vertices = self.own_vertices().to_vec();
+        bend(&mut vertices, &self.skin, joints);
+        Self {
+            uvs: self.uvs[..self.uvs.len().min(vertices.len())].to_vec(),
+            vertices,
+            indices: self.indices.clone(),
             skin: Vec::new(),
-            ..self.clone()
+            lods: Vec::new(),
+            name: self.name.clone(),
+            ..*self
         }
-        .without_lods();
-        for (vertex, skin) in bent.vertices.iter_mut().zip(&self.skin) {
-            let (position, normal) = skin.moved(joints);
-            (vertex.position, vertex.normal) = (position.into(), normal.into());
-        }
-        bent
     }
 
     /// How far a ray goes until it hits the mesh, in lengths of `along`. From "Fast, Minimum Storage
@@ -336,6 +367,7 @@ impl Mesh {
 
     /// Also which triangle that is.
     pub fn hit_triangle(&self, from: Vec3, along: Vec3) -> Option<(usize, f32)> {
+        const EDGE: f32 = 1e-4;
         let mut nearest: Option<(usize, f32)> = None;
         for (index, triangle) in self.indices.as_chunks::<3>().0.iter().enumerate() {
             let corner = |i: usize| Vec3::from(self.vertices[triangle[i] as usize].position);
@@ -346,7 +378,8 @@ impl Mesh {
             let turned = (from - a).cross(ab);
             let v = along.dot(turned) * scale;
             let distance = ac.dot(turned) * scale;
-            let is_hit = u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.0;
+            // A bit more than the triangle, or a ray could slip through between two of them.
+            let is_hit = u.min(v) >= -EDGE && u + v <= 1.0 + EDGE && distance > 0.0;
             if is_hit && nearest.is_none_or(|(_, nearest)| distance < nearest) {
                 nearest = Some((index, distance));
             }
@@ -382,6 +415,14 @@ impl Mesh {
         let center = (low + high) / 2.0;
         let radius = points().map(|p| p.distance(center)).fold(0.0, f32::max);
         (center, radius)
+    }
+}
+
+/// Moves vertices to where the bones that they follow are.
+fn bend(vertices: &mut [Vertex], skin: &[SkinVertex], joints: &[Mat4]) {
+    for (vertex, skin) in vertices.iter_mut().zip(skin) {
+        let (position, normal) = skin.moved(joints);
+        (vertex.position, vertex.normal) = (position.to_array(), normal.to_array());
     }
 }
 
@@ -428,6 +469,15 @@ pub fn plane() -> Mesh {
     };
     mesh.quad(Vec3::ZERO, Vec3::Y, 0.5);
     mesh
+}
+
+/// An upright square for lamps: what shines, and its back.
+pub fn panel() -> [Mesh; 2] {
+    [(0.0, Vec3::NEG_Z), (0.001, Vec3::Z)].map(|(behind, normal)| {
+        let mut mesh = Mesh::default();
+        mesh.quad(Vec3::Z * behind, normal, 0.5);
+        mesh
+    })
 }
 
 /// A ball with radius 1.
@@ -606,9 +656,35 @@ pub fn side_of(normal: Vec3) -> u32 {
     axis * 2 + 1 + u32::from(normal[axis as usize] < 0.0)
 }
 
+/// How far a ray goes until it is in a box, in lengths of `along`.
+pub fn hit_box(from: Vec3, along: Vec3, [low, high]: [Vec3; 2]) -> Option<f32> {
+    let (a, b) = ((low - from) / along, (high - from) / along);
+    // Straight along a side, 0 / 0 would be no number, and the ray would miss a box that it touches.
+    let stays = along.cmpeq(Vec3::ZERO) & from.cmpge(low) & from.cmple(high);
+    let enter = Vec3::select(stays, Vec3::NEG_INFINITY, a.min(b)).max_element();
+    let leave = Vec3::select(stays, Vec3::INFINITY, a.max(b)).min_element();
+    (enter <= leave && leave > 0.0).then_some(enter.max(0.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rays_along_a_side_hit_the_box() {
+        let sides = [Vec3::NEG_ONE, Vec3::ONE];
+        for x in [-1.0, 0.0, 1.0] {
+            for z in [-1.0, 1.0] {
+                let from = Vec3::new(x, 5.0, z);
+                assert_eq!(hit_box(from, Vec3::NEG_Y, sides), Some(4.0));
+                assert_eq!(hit_box(from, Vec3::Y, sides), None);
+                assert_eq!(
+                    hit_box(from * Vec3::new(1.1, 1.0, 1.1), Vec3::NEG_Y, sides),
+                    None
+                );
+            }
+        }
+    }
 
     #[test]
     fn simpler_versions_get_smaller_and_less_exact() {

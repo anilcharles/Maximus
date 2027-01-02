@@ -1,0 +1,58 @@
+---
+import Details from '../../components/Details.astro';
+import Feature from '../../components/Feature.astro';
+import Shot from '../../components/Shot.astro';
+import wood from '../../assets/editor-wood.jpg';
+import other from '../../assets/editor-wood-2.jpg';
+import rules from '../../assets/wood-rules.jpg';
+---
+<Feature id="procedural-generation" docs="#landscapes" how="How to fill a landscape">
+  <div class="wrap big"><Shot first src={wood} alt="The Maximus editor with a wood of firs, ferns, mossy rocks and grass inside an orange box, and the rules that made it on the right" /></div>
+  <div class="wrap facts">
+    <div><h2>Place a box</h2><p>The ground that runs through the box gets covered. Move the box or make it larger, and the wood follows.</p></div>
+    <div><h2>Choose what grows</h2><p>Each layer has its own models: tall firs, young firs, rocks, ferns, grass. Use the shapes that come with Maximus, or models you imported.</p></div>
+    <div><h2>Set the rules</h2><p>Say how dense a layer is, how large its objects get, how steep the ground may be, and how far they keep from the layers above.</p></div>
+  </div>
+  <section class="wrap feature rules">
+    <div><h2>Rules, not thousands of clicks.</h2><p>This wood was placed by five layers. Ferns stand close together but leave room for the trunks. Rocks lean with the slope. Firs stay off steep ground.</p><p>Want to move one tree by hand? Turn into Objects makes each of them an object of its own.</p></div>
+    <Shot half src={rules} opens={wood} alt="The rules for the firs: density, spacing, clearance, size, slope, height and coverage" />
+  </section>
+  <section class="wrap wide">
+    <h2>Another number, another forest.</h2><p>The same rules with a new seed. Every seed gives the same arrangement each time, so you can always go back.</p>
+    <Shot src={other} alt="The same scene in the editor with another seed: the firs, ferns and rocks stand in other places" />
+  </section>
+  <Details title={'Every rule of a layer'} text={'The same rules work for a garden and for a valley.'} items={[
+    ['Density', 'How many there are at most on 100 square meters.'],
+    ['Spacing', 'The least distance between two of them.'],
+    ['Clearance', 'The least distance to things of the layers above. That is how ferns leave room for trunks.'],
+    ['Size', 'The smallest and the largest. Each one gets a size in between.'],
+    ['Slope', 'How steep the ground may be, from level to a wall.'],
+    ['Height', 'Between which heights something grows, for a tree line or a shore.'],
+    ['Coverage', 'How much of the ground has any. Less than all leaves clearings.'],
+    ['Patches', 'How large those clearings and groups are.'],
+    ['Lean', 'Whether things stand upright or lean with the ground.'],
+    ['Sink', 'How deep they stand in the ground, so that no root hangs in the air.'],
+    ['Turned', 'Turns each one another way, so that copies don\'t look like copies.'],
+    ['Solid', 'Whether the player and falling things bump into them.'],
+  ]} />
+  <Details title={'What a layer can place'} items={[
+    ['Built-in plants and rocks', 'Trees, grass and rocks that are there from the start.'],
+    ['Your models', 'Scanned firs, houses, barrels or anything else from Assets.'],
+    ['Objects of the scene', 'Something you made yourself, with its material.'],
+    ['Several at once', 'Up to 64 different things in one layer, each with a share that says how often it is chosen.'],
+  ]} />
+  <Details title={'How you work with it'} items={[
+    ['Up to 32 layers', 'Turn each on or off, copy it, or move it up. Layers further up get their place first.'],
+    ['Choose the ground', 'Let things stand on everything in the box, or only on one object, such as the terrain.'],
+    ['It follows the land', 'Change the terrain or move the box, and everything is placed again.'],
+    ['Up to 50,000 things in a layer', 'Put several layers or boxes together for more.'],
+    ['The seed', 'A number for the arrangement. Press Next until you like what you see.'],
+    ['Turn into Objects', 'Ends the rules and gives you every tree as an object of its own, up to 20,000 of them.'],
+  ]} />
+  <Details title={'How it fits with the rest'} items={[
+    ['Terrain', 'Lay a box over the mountains, and woods cover the slopes that suit them.'],
+    ['Wind', 'With Wind on, plants sway while the scene plays. Each says itself how much.'],
+    ['Large worlds', 'Simpler versions far away and impostors keep a wood with many trees quick to draw.'],
+    ['Path tracing', 'The whole wood is in the final picture, with the light that falls through it.'],
+  ]} />
+</Feature>

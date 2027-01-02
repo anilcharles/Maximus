@@ -20,7 +20,7 @@ fn view_position(pixel: vec2i) -> vec3f {
     let inside = clamp(pixel, vec2i(0), vec2i(frame.size.xy) - 1);
     let distance = view_distance(textureLoad(depth_texture, inside, 0));
     let place = (vec2f(inside) + 0.5) * frame.size.zw * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
-    return vec3f(place * frame.slopes.xy * distance, -distance);
+    return vec3f(picture_slope(place) * distance, -distance);
 }
 
 @compute @workgroup_size(8, 8)
@@ -70,7 +70,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
                 let to_there = view_position(there) - center;
                 let distance = length(to_there);
                 let weight = saturate(2.0 - 2.0 * distance / RADIUS);
-                horizon = max(horizon, mix(lowest, dot(to_there, view) / max(distance, 1e-4), weight));
+                let found = mix(lowest, dot(to_there, view) / max(distance, 1e-4), weight);
+                // Light comes in behind thin things, such as grass: the horizon sinks again once
+                // there is something lower behind them.
+                horizon = select(mix(horizon, found, 0.2), found, found > horizon);
             }
             var h = side * acos(clamp(horizon, -1.0, 1.0));
             h = n + clamp(h - n, -PI * 0.5, PI * 0.5);

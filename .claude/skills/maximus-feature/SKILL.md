@@ -32,7 +32,7 @@ description: What the owner of Maximus wants from its features and interface. Us
 
 - A person can do it in the editor, without writing Rust or using the command line.
 - It can be undone, and it is saved in the scene file. Scenes saved earlier still open.
-- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`, generators: `src/procedural_tools.rs`, terrain and volumes: `src/scenery_tools.rs`, code: `src/script_tools.rs`), by numbers and
+- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`, generators: `src/procedural_tools.rs`, terrain and volumes: `src/scenery_tools.rs`, smoke, fire and rain: `src/particle_tools.rs`, sounds: `src/sound_tools.rs`, `src/made_tools.rs` and `src/mixer_tools.rs`, screens: `src/screen_tools.rs`, code: `src/script_tools.rs`), by numbers and
   names instead of the mouse. Tests stop working when a new `Command`, property or part of a scene has no tool.
 - It has a menu entry. If it has a key, the menu shows it and `CONTROLS` lists it.
 - Follow their conventions, but don't copy their icons, logos or code.
@@ -44,21 +44,33 @@ Decided on 29 December 2026 from the documentation of all three, and approved by
 mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
 
 - **Toolbar** across the top: save, undo and redo; a field that finds anything (Cmd K); Play, Pause, Step and Stop in the middle;
-  Render Queue and quality on the right.
+  Render Queue, quality and Agents on the right.
 - **Hierarchy** on the left: search, an add button, icons, an eye to hide, rename, a right-click menu.
 - **Viewport** in the middle: icon tools, snapping, the speeds of the camera and of scrolling, views, and a choice of Realtime, Path
   Traced or Static (like Realtime, with the game paused, and only drawn again when something changes).
 - **Inspector** on the right, full height: sections that fold (Transform, Material, Light), X Y Z in
   one row, and an arrow that resets a changed value. World and Render are tabs beside it. Each of the three
   has a search. Numbers with limits are bars that are dragged or clicked to type, never sliders
-  with a handle. Sections where nothing is set start folded. Render has the techniques in groups,
+  with a handle. Sections where nothing is set start folded. Add Script and
+  Add Sound are below the last section. Render has the techniques in groups,
   with what they cost.
-- **Assets, Console and Animation** along the bottom. Assets can be dragged into the scene. The panel
+- **Agents** at the far right, right of the Inspector, full height (Shift Cmd B): a tab for each AI agent or terminal, a
+  page that starts them, and below the name of the selected object and Undo. Closed until it is opened. Approved by the owner
+  as a mockup on 1 January 2027.
+- **Assets, Console, Animation and Mixer** along the bottom. Assets can be dragged into the scene. Files are
+  imported into Assets first and placed from there. Where a panel lets a person choose a new file, it
+  is imported into Assets too. No file gets into a scene without being there. The panel
   folds to its tabs (Cmd B).
 - **Cameras** follow Unreal: a big camera body in the scene, Pilot, previews with a pin, and a menu in
   the viewport. Screenshots and the Render Queue save PNG files.
-- **Playing** happens inside the editor. Stop puts everything back as it was.
-- **Keys:** Q W E R for select, move, rotate and scale; F to focus; Cmd or Ctrl D to duplicate; hold
+- **Playing** happens inside the editor. Stop puts everything back as it was, except what was changed
+  in the Mixer.
+- **Sound Cues** open in a tab of their own, like materials, with the same nodes: preview and details at
+  the left, the list of nodes at the right. Synths have the same. Music has a grid there, with sections
+  as columns and layers as rows, and no list.
+- **Screens** (menus, health bars) open in a tab too: the tree of their parts at the left, the picture in
+  the middle, where parts are dragged, and the details at the right. Try lets buttons be pressed there.
+- **Keys:** Q W E R for select, move, rotate and scale; T to measure; F to focus; Cmd or Ctrl D to duplicate; hold
   W A S D to move, also with the right mouse button to fly (a short tap on W is the Move tool, and the
   wheel sets the speed while flying); drag to turn around.
 - **Look:** a professional tool. Neutral dark grays, blue for what is selected in lists, orange
@@ -69,7 +81,8 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
 
 1. Tried in the real window, not only in tests. Look at a screenshot.
 2. The checks in `CONTRIBUTING.md` pass, and the checklists that fit are followed.
-3. The `match-checker` subagent has run, as `CLAUDE.md` asks.
+3. The `critic` and `match-checker` subagents have run, as `CLAUDE.md` asks, and what `critic` marked
+   **now** is built.
 4. The installed app is updated with the `update-app` skill.
 5. The answer says in plain words what works, what was not checked, and what is still missing.
 

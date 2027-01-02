@@ -1,7 +1,6 @@
 //! The sun and the sky in the editor: adding them, their inspectors, the sun's arrow in the
-//! viewport and the skies in Assets.
+//! viewport.
 
-use crate::material_editor::Asset;
 use std::path::{Path, PathBuf};
 
 use egui::{Align2, Color32, Painter, Popup, Pos2, Stroke, Ui, vec2};
@@ -10,9 +9,10 @@ use glam::Vec3;
 
 use crate::{
     animation::Property,
+    daylight::{CITIES, Daylight, clock},
     document::{Object, Shape},
     editor::{Command, Editor, Level},
-    editor_ui::tile,
+    file_assets::{FileAct, FileKind},
     file_window::Purpose,
     sky::{SkySettings, SkySource},
     widgets::*,
@@ -39,11 +39,16 @@ impl Editor {
         }
     }
 
-    /// Makes the sky show an HDRI, adding a sky if there is none.
+    /// Makes the sky show an HDRI, adding a sky if there is none. The file is imported first.
     pub fn set_hdri(&mut self, path: &Path) {
-        if let Err(error) = self.library.load_environment(path) {
-            return self.fail(error);
-        }
+        let file = self.import_file(path).and_then(|id| {
+            let file = self.document.file(id).ok_or("It is gone.")?;
+            Ok(file.file.clone())
+        });
+        let file = match file {
+            Ok(file) => file,
+            Err(error) => return self.fail(error),
+        };
         let index = match self.far_object(Shape::Sky) {
             Some(index) => index,
             None => {
@@ -55,7 +60,7 @@ impl Editor {
         object.hidden = false;
         let sky = object.sky.get_or_insert_default();
         sky.source = SkySource::Hdri;
-        sky.file = Some(path.to_path_buf());
+        sky.file = Some(file);
         self.selected = vec![index];
     }
 
@@ -89,6 +94,7 @@ impl Editor {
             }
         };
         let sun = &mut self.document.objects[index];
+        sun.daylight = None;
         sun.set_sun(height, around);
         sun.color = color.to_array();
     }
@@ -100,7 +106,22 @@ impl Editor {
             let sky = self.document.objects[index].sky.as_ref();
             sky.is_some_and(|sky| sky.source == SkySource::Physical)
         });
-        section(ui, "Direction", |ui| {
+        section(ui, "Position", |ui| {
+            let places = ["Angle", "Place and Time"];
+            property(ui, "Set By", false, |ui| {
+                let chosen = Some(usize::from(sun.daylight.is_some()));
+                match choices(ui, &places, chosen) {
+                    Some(0) => sun.daylight = None,
+                    Some(_) if sun.daylight.is_none() => {
+                        sun.daylight = Some(Daylight::default());
+                        sun.follow_daylight();
+                    }
+                    _ => {}
+                }
+            });
+            if sun.daylight.is_some() {
+                return daylight_rows(ui, sun, physical);
+            }
             let ((mut height, mut around), (usual_height, usual_around)) = (sun.sun(), usual.sun());
             let before = (height, around);
             self.mark(ui, Property::Rotation, key);
@@ -163,7 +184,7 @@ impl Editor {
                 SkySource::Color => {
                     color(ui, "Above", &mut sky.zenith, usual.zenith);
                     color(ui, "Horizon", &mut sky.horizon, usual.horizon);
-                    number(ui, "Sun haze", &mut sky.haze, usual.haze, 0.0..=1.0, true);
+                    number(ui, "Sun Haze", &mut sky.haze, usual.haze, 0.0..=1.0, true);
                 }
                 SkySource::Physical => {
                     ui.label(soft(
@@ -176,11 +197,27 @@ impl Editor {
                         .map(|name| name.to_string_lossy().into_owned());
                     property(ui, "File", false, |ui| {
                         let name = name.unwrap_or_else(|| "None".into());
-                        ui.add(egui::Label::new(soft(name)).truncate());
+                        let width = ui.available_width();
+                        let button = drop_button_with(
+                            ui,
+                            None,
+                            &crate::procedural_ui::shortened(&name),
+                            width,
+                        );
+                        Popup::menu(&button).show(|ui| {
+                            for known in self.document.files_of_kind(FileKind::Hdri) {
+                                let chosen = sky.file.as_ref() == Some(&known.file);
+                                if menu_item(ui, &known.name, "", chosen, true) {
+                                    let place = FileAct::Place(known.id, None);
+                                    self.commands.push(Command::File(place));
+                                }
+                            }
+                            menu_line(ui);
+                            if menu_item(ui, "Import…", "", false, true) {
+                                self.commands.push(Command::ChooseHdri);
+                            }
+                        });
                     });
-                    if ui.button("Choose File…").clicked() {
-                        self.commands.push(Command::ChooseHdri);
-                    }
                     number(ui, "Rotation", &mut sky.turn, 0.0, 0.0..=360.0, false);
                     property(ui, "Background", false, |ui| {
                         check(ui, &mut sky.background, "");
@@ -247,40 +284,6 @@ impl Editor {
         );
     }
 
-    /// The tiles of the Skies folder: the HDRI that is used, and one to choose another.
-    pub fn sky_tiles(&mut self, ui: &mut Ui, found: &dyn Fn(&str) -> bool, enabled: bool) {
-        if let Some(file) = self.sky_file().filter(|_| self.example.is_none()) {
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            if found(&name) {
-                let response = tile(ui, &name, Some(crate::icons::SKY), enabled);
-                if enabled {
-                    response.dnd_set_drag_payload(Asset::Hdri);
-                }
-                if response.dragged()
-                    && let Some(point) = ui.ctx().pointer_latest_pos()
-                {
-                    let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
-                    let square = egui::Rect::from_center_size(point, egui::Vec2::splat(28.0));
-                    let painter = ui.ctx().layer_painter(layer);
-                    crate::icons::SKY.paint(&painter, square, egui::Color32::WHITE);
-                }
-                if response
-                    .on_hover_text("Click, or drag into the scene, to light it with this")
-                    .clicked()
-                {
-                    self.commands.push(Command::SetHdri(file));
-                }
-            }
-        }
-        let name = "Import…";
-        if self.folder == 5
-            && found(name)
-            && tile(ui, name, Some(crate::icons::PLUS), enabled).clicked()
-        {
-            self.commands.push(Command::ChooseHdri);
-        }
-    }
-
     /// The HDRI file of the sky, whether the sky shows it now or not.
     pub fn sky_file(&self) -> Option<PathBuf> {
         let index = self.far_object(Shape::Sky)?;
@@ -296,6 +299,111 @@ impl Editor {
     pub fn sun_direction(&self) -> Option<Vec3> {
         let index = self.far_object(Shape::Sun)?;
         Some(self.document.objects[index].toward_sun())
+    }
+}
+
+/// Where and when the scene is, and where that puts the sun.
+fn daylight_rows(ui: &mut Ui, sun: &mut Object, physical: bool) {
+    let (height, around) = sun.sun();
+    let Some(daylight) = &mut sun.daylight else {
+        return;
+    };
+    let before = daylight.clone();
+    let usual = Daylight::default();
+    property(ui, "Place", false, |ui| {
+        let name = daylight.city.as_deref().unwrap_or("Other").to_string();
+        Popup::menu(&drop_button(ui, &name)).show(|ui| {
+            tall_menu(ui, |ui| {
+                if menu_item(ui, "Other", "", daylight.city.is_none(), true) {
+                    daylight.leave_city();
+                }
+                menu_line(ui);
+                for (name, ..) in CITIES {
+                    let chosen = daylight.city.as_deref() == Some(name);
+                    if menu_item(ui, name, "", chosen, true) {
+                        daylight.go_to(name);
+                    }
+                }
+            });
+        });
+    });
+    if daylight.city.is_none() {
+        let latitude = &mut daylight.latitude;
+        number(ui, "Latitude", latitude, 0.0, -90.0..=90.0, false);
+        let longitude = &mut daylight.longitude;
+        number(ui, "Longitude", longitude, 0.0, -180.0..=180.0, false);
+        let offset = &mut daylight.utc_offset;
+        number(ui, "UTC Offset", offset, 0.0, -12.0..=14.0, false);
+    }
+    property(ui, "Date", false, |ui| {
+        let mut day = f32::from(daylight.day_of_year());
+        let scale = Scale {
+            limits: 1.0..=365.0,
+            room: Room::Even,
+        };
+        let shown = daylight.clone();
+        let words = |day: f32| {
+            let mut shown = shown.clone();
+            shown.set_day_of_year(day.round() as i16);
+            shown.day_name()
+        };
+        let about = "Drag through the year, or click and type the number of the day.";
+        let bar = value_bar_as(ui, &mut day, scale, "", None, &words).on_hover_text(about);
+        if bar.changed() {
+            daylight.set_day_of_year(day.round() as i16);
+        }
+    });
+    property(ui, "", false, |ui| {
+        // The days that studies of the sun are made for: day and night are equal, the longest day
+        // and the shortest.
+        const DAYS: [(i8, i8); 3] = [(3, 21), (6, 21), (12, 21)];
+        let now = (daylight.month, daylight.day);
+        let chosen = DAYS.iter().position(|day| *day == now);
+        if let Some(clicked) = tight_choices(ui, &["21 Mar", "21 Jun", "21 Dec"], chosen) {
+            (daylight.month, daylight.day) = DAYS[clicked];
+        }
+    });
+    property(ui, "Time", false, |ui| {
+        let scale = Scale {
+            limits: 0.0..=24.0,
+            room: Room::Even,
+        };
+        let hour = &mut daylight.hour;
+        let about = "What the clocks there show, with summer time. Drag through the day, or type \
+                     15.5 for half past three.";
+        let bar = value_bar_as(ui, hour, scale, "", None, &clock).on_hover_text(about);
+        if bar.dragged() && bar.changed() {
+            // Steps of five minutes.
+            *hour = (*hour * 12.0).round() / 12.0;
+        }
+    });
+    let north = &mut daylight.north;
+    number(ui, "North", north, usual.north, -180.0..=180.0, false);
+    let changed = *daylight != before;
+    let (real_height, real_around) = daylight.sun();
+    let light = match daylight.rise_and_set() {
+        Some([rise, set]) => format!("Sunrise {}, sunset {}.", clock(rise), clock(set)),
+        None if real_height > 0.0 => "The sun doesn't set that day.".into(),
+        None => "The sun doesn't rise that day.".into(),
+    };
+    let up = format!("The sun is {real_height:.0}° high.");
+    ui.label(soft(format!("{light} {up}")));
+    let away = (real_around - around + 540.0).rem_euclid(360.0) - 180.0;
+    let is_turned =
+        (real_height - height).abs() > 0.1 || away.abs() * real_height.to_radians().cos() > 0.1;
+    if changed {
+        sun.follow_daylight();
+    } else if is_turned {
+        // With the handles, or by the keys of a clip.
+        ui.label(soft("It was turned by hand since."));
+        if ui.button("Back to This Time").clicked() {
+            sun.follow_daylight();
+        }
+    }
+    if !physical {
+        ui.label(soft(
+            "Set Source of the Sky to Physical, so that the light changes with the time too.",
+        ));
     }
 }
 

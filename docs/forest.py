@@ -226,9 +226,9 @@ def main():
         "view": {"from": [0.1, 1.2 + height(0, 1.5), 1.5], "to": [0.0, 2.2, -9.0]},
         "world": {
             # A misty morning. "physical_sky" is for clear days, and makes the mist too blue.
-            "sun_height": 24, "sun_direction": 192, "sun_strength": 3.8, "sun_color": [1.0, 0.80, 0.55],
-            "zenith": [0.30, 0.48, 0.80], "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.012,
-            "exposure": 1.25,
+            "sun_height": 18, "sun_direction": 192, "sun_strength": 6.5, "sun_color": [1.0, 0.74, 0.45],
+            "zenith": [0.30, 0.48, 0.80], "horizon": [0.60, 0.66, 0.66], "haze": 0.11, "fog": 0.014,
+            "exposure": 1.05, "film_tone": True, "contrast": 1.1,
         },
         "objects": objects,
     }

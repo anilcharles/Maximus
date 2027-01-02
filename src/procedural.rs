@@ -7,7 +7,12 @@
 //! it, like the plants in "Realistic Modeling and Rendering of Plant Ecosystems" (Deussen et al.,
 //! 1998). The grid belongs to the world, so points stay where they are when the box grows.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    sync::Arc,
+    time::Instant,
+};
 
 use glam::{Mat4, Quat, Vec2, Vec3, vec2, vec3};
 use serde::{Deserialize, Serialize};
@@ -23,7 +28,7 @@ pub const MOST_PLACED: usize = 50_000;
 /// The most layers that a generator has, and things in a layer.
 pub const MOST_LAYERS: usize = 32;
 pub const MOST_THINGS: usize = 64;
-/// How many results are remembered, for generators whose surroundings didn't change.
+/// How many results are remembered at least, for generators whose surroundings didn't change.
 const REMEMBERED: usize = 64;
 /// The most cells along each side of the grid that finds the triangles below a point.
 const MOST_CELLS: usize = 512;
@@ -219,7 +224,7 @@ impl Generation {
                 (within(layer.patch, PATCH), "a wrong patch"),
                 (within(layer.lean, [0.0, 1.0]), "a wrong lean"),
                 (within(layer.sink, SINK), "a wrong sink"),
-                (layer.things.len() <= MOST_THINGS, "too many things"),
+                (layer.things.len() <= MOST_THINGS, "too many objects"),
             ];
             if let Some((_, what)) = numbers.iter().find(|(is_right, _)| !is_right) {
                 return wrong(what);
@@ -271,12 +276,20 @@ struct Known {
 
 /// The latest results. The last one was used last.
 #[derive(Default)]
-pub struct Cache(RefCell<Vec<Known>>);
+pub struct Cache {
+    known: RefCell<Vec<Known>>,
+    rests: Cell<bool>,
+}
 
 impl Cache {
     /// For when models are read again.
     pub fn clear(&self) {
-        self.0.borrow_mut().clear();
+        self.known.borrow_mut().clear();
+    }
+
+    /// While it rests, things stay where they are, even if the ground below them changes.
+    pub fn rest(&self, rests: bool) {
+        self.rests.set(rests);
     }
 }
 
@@ -319,8 +332,14 @@ impl Library {
         let Some(generation) = &generator.generation else {
             return Arc::default();
         };
+        let mut known = self.made.known.borrow_mut();
+        if self.made.rests.get() {
+            let same = |known: &&Known| makes_the_same(&known.generator, generator);
+            if let Some(known) = known.iter().rev().find(same) {
+                return known.made.clone();
+            }
+        }
         let surfaces = self.surfaces(document, generator);
-        let mut known = self.made.0.borrow_mut();
         let found = known.iter().position(|known| {
             makes_the_same(&known.generator, generator)
                 && known.surfaces.len() == surfaces.len()
@@ -340,9 +359,12 @@ impl Library {
         let made = Arc::new(make(self, generator, generation, &surfaces));
         let count = made.objects.len();
         log::debug!("placed {count} things in {:?}", start.elapsed());
-        if known.len() >= REMEMBERED {
-            known.remove(0);
-        }
+        // Room for all of them, or each would push out the one that is asked for next, and all would
+        // be made again in every frame.
+        let objects = document.objects.iter();
+        let count = objects.filter(|o| o.generation.is_some()).count();
+        let extra = (known.len() + 1).saturating_sub(REMEMBERED.max(count * 2));
+        known.drain(..extra);
         known.push(Known {
             generator: generator.clone(),
             surfaces: surfaces.into_iter().cloned().collect(),
@@ -849,6 +871,22 @@ mod tests {
     }
 
     #[test]
+    fn many_generators_are_all_remembered() {
+        let mut document = scene(Layer::default());
+        let generator = document.objects[1].clone();
+        for number in 0..REMEMBERED {
+            let mut other = generator.clone();
+            other.generation.as_mut().unwrap().seed = number as u32 + 10;
+            document.objects.push(other);
+        }
+        let library = Library::new();
+        let first = library.all_made(&document);
+        let again = library.all_made(&document);
+        assert_eq!(first.len(), REMEMBERED + 1);
+        assert!(first.iter().zip(&again).all(|(a, b)| Arc::ptr_eq(a, b)));
+    }
+
+    #[test]
     fn a_larger_box_leaves_things_where_they_were() {
         let mut document = scene(Layer {
             spacing: 0.0,
@@ -995,6 +1033,7 @@ mod tests {
             model: Some(folder.join("fir.glb")),
             ..Object::new(Shape::Model)
         };
+        with_model.register_files();
         with_model.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains(r#""model": "fir.glb""#) && text.len() < 10_000);

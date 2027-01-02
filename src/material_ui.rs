@@ -11,8 +11,10 @@ use glam::UVec2;
 use crate::{
     document::Object,
     editor::{Command, Editor},
-    editor_ui::{COMMAND, SHIFT, count, empty, label_at, tile},
+    editor_ui::{COMMAND, IMAGE_FOLDER, MATERIAL_FOLDER, SHIFT, count, empty, label_at, tile},
     editor_windows::{dialog_frame, heading},
+    file_assets::FileAct,
+    file_ui::icon_of,
     graph_ui::{TINTS, addition_row, color_parts, group_color, is_found, kind_row, paint_color},
     icons,
     material_editor::{Act, Asset, Edit},
@@ -396,7 +398,7 @@ impl Editor {
             let (mut translucent, mut subsurface) = (graph.translucent, graph.subsurface);
             if graph.shading == Shading::Foliage {
                 let hint = "How much light shines through to the other side, as in a leaf";
-                wide_property(ui, "Light Through", NAMES, false, |ui| {
+                wide_property(ui, "Translucency", NAMES, false, |ui| {
                     value_bar(ui, &mut translucent, 0.01..=1.0, false, "", Some(0.4))
                         .on_hover_text(hint);
                 });
@@ -411,7 +413,7 @@ impl Editor {
                 let is_off = !self.settings.has("subsurface");
                 if is_off {
                     ui.label(soft(
-                        "Realtime doesn't show this yet, because Subsurface scattering is off.",
+                        "Realtime doesn't show this yet, because Subsurface Scattering is off.",
                     ));
                     turn_on = ui.button("Turn On in Render").clicked();
                 }
@@ -446,25 +448,25 @@ impl Editor {
         for edit in edits {
             self.edit_nodes(edit);
         }
+        let Some(facts) = self.shown_facts() else {
+            return;
+        };
         section(ui, "Parameters", |ui| {
-            let parameters = graph.parameters();
-            let owners = graph.flat().owners;
-            if parameters.is_empty() {
+            if facts.parameters.is_empty() {
                 let text = "None yet. A parameter is a value that Material Instances can change.";
                 ui.label(soft(text));
             }
-            for node in parameters {
+            for (node, name) in &facts.parameters {
                 let row = Row {
                     icon: None,
-                    text: &node.title(),
+                    text: name,
                     right: "",
                     selected: false,
                     dim: false,
                     indent: 0.0,
                 };
                 if row.show(ui, 22.0, 0.0).clicked() {
-                    // One in a function leads to the node that uses that.
-                    self.go_to_node(owners.get(&node.id).copied().unwrap_or(node.id));
+                    self.go_to_node(*node);
                 }
             }
         });
@@ -862,14 +864,11 @@ impl Editor {
         if !self.materials.show_code {
             return;
         }
-        let Some((_, graph)) = self.shown_graph() else {
+        let Some(facts) = self.shown_facts() else {
             return;
         };
-        let compiled = graph.compile(None);
+        let (compiled, images) = (&facts.compiled, &facts.images);
         let cost = compiled.cost();
-        let mut images: Vec<_> = graph.images().collect();
-        images.sort_unstable();
-        images.dedup();
         let code = compiled.code.replace('#', "1");
         let mut open = true;
         egui::Window::new("Shader Code")
@@ -905,11 +904,11 @@ impl Editor {
     }
 
     fn graph_toolbar(&mut self, ui: &mut Ui) {
-        let Some((id, graph)) = self.shown_graph() else {
+        let (Some(id), Some(facts)) = (self.materials.shown, self.shown_facts()) else {
             return;
         };
         let editable = self.can_edit();
-        let unused = !graph.unused().is_empty();
+        let unused = facts.has_unused;
         let is_waiting = (self.document.material(id)).is_some_and(|known| known.is_waiting());
         bar(ui, 32.0, PANEL, 6.0, |ui| {
             let hint = format!("Save, and apply  {COMMAND}S");
@@ -978,10 +977,8 @@ impl Editor {
     }
 
     fn messages_height(&self) -> f32 {
-        let open = match self.shown_graph() {
-            Some((_, graph)) if self.materials.show_problems => {
-                graph.compile(None).problems.len().min(5)
-            }
+        let open = match self.shown_facts() {
+            Some(facts) if self.materials.show_problems => facts.compiled.problems.len().min(5),
             _ => 0,
         };
         26.0 + 22.0 * open as f32
@@ -989,13 +986,10 @@ impl Editor {
 
     /// Below the nodes: what is wrong with them, and what they use.
     fn graph_messages(&mut self, ui: &mut Ui) {
-        let Some((_, graph)) = self.shown_graph() else {
+        let Some(facts) = self.shown_facts() else {
             return;
         };
-        let compiled = graph.compile(None);
-        let mut images: Vec<_> = graph.images().collect();
-        images.sort_unstable();
-        images.dedup();
+        let (compiled, images) = (&facts.compiled, &facts.images);
         let errors = compiled.problems.iter().filter(|p| p.is_error).count();
         if self.materials.show_problems {
             for problem in compiled.problems.iter().take(5) {
@@ -1139,9 +1133,7 @@ impl Editor {
         let enabled = editable && in_graph && !nodes.is_empty();
         let collapse = Act::Collapse(id, nodes);
         act(self, ui, "Collapse to Function", "", enabled, collapse);
-        let unused = self
-            .shown_graph()
-            .is_some_and(|(_, graph)| !graph.unused().is_empty());
+        let unused = self.shown_facts().is_some_and(|facts| facts.has_unused);
         let clean = Act::Edit(id, Edit::Clean);
         act(self, ui, "Clean Graph", "", in_graph && unused, clean);
         menu_line(ui);
@@ -1357,8 +1349,14 @@ impl Editor {
     pub fn asset_inspector(&mut self, ui: &mut Ui, asset: Asset) {
         let rename = std::mem::take(&mut self.rename);
         match asset {
-            Asset::Shape(_) | Asset::Hdri => {}
+            Asset::Shape(_) => {}
+            Asset::File(id) => self.file_inspector(ui, id, rename),
             Asset::Code(id) => self.code_inspector(ui, id, rename),
+            Asset::Group(id) => self.group_inspector(ui, id, rename),
+            Asset::Sound(id) => self.sound_inspector(ui, id, rename),
+            Asset::Screen(id) => self.screen_inspector(ui, id, rename),
+            Asset::Attenuation(id) => self.attenuation_inspector(ui, id, rename),
+            Asset::Reusable(id) => self.reusable_inspector(ui, id, rename),
             Asset::Material(id) => {
                 let Some(material) = self.document.material(id).cloned() else {
                     return;
@@ -1392,6 +1390,30 @@ impl Editor {
                             }
                         });
                     }
+                });
+                section(ui, "Scenes", |ui| {
+                    let needed = self.document.shared().materials.contains(&id);
+                    // Something shared needs it, so there is no choice.
+                    let is_fixed = needed && !material.shared;
+                    property(ui, "In All", false, |ui| {
+                        let mut shared = needed;
+                        ui.add_enabled_ui(!is_fixed, |ui| {
+                            check(ui, &mut shared, "");
+                        });
+                        if shared != needed {
+                            self.act(Act::Share(id, shared));
+                        }
+                    });
+                    ui.label(soft(match (needed, is_fixed) {
+                        (_, true) => {
+                            "Every scene of the project has it, because a reusable object or \
+                                      another material for all scenes needs it."
+                        }
+                        (true, _) => {
+                            "Every scene of the project has it, and a change is made in all."
+                        }
+                        _ => "Only this scene has it. Tick this to use it in every scene.",
+                    }));
                 });
                 section(ui, "Used By", |ui| {
                     let users = self.document.users(id);
@@ -1429,7 +1451,7 @@ impl Editor {
                     } else {
                         ui.label(soft("The file could not be read."));
                     }
-                    property(ui, "Used by", false, |ui| {
+                    property(ui, "Used By", false, |ui| {
                         let readers = self.document.readers(id).join(", ");
                         let text = match readers.is_empty() {
                             true => "No material".into(),
@@ -1449,7 +1471,7 @@ impl Editor {
         }
         let editable = self.can_edit();
         let own = self.seen_asset_folder();
-        if matches!(self.folder, 0 | 2) || own.is_some() {
+        if matches!(self.folder, 0 | MATERIAL_FOLDER) || own.is_some() {
             let mut materials = self.document.materials.clone();
             materials.retain(|known| own.is_none() || known.folder == own);
             materials.sort_by_key(|material| material.name.to_lowercase());
@@ -1499,7 +1521,7 @@ impl Editor {
                 response.on_hover_text(format!("{}\n{hint}", material.name));
             }
         }
-        if matches!(self.folder, 0 | 3) || own.is_some() {
+        if matches!(self.folder, 0 | IMAGE_FOLDER) || own.is_some() {
             let mut images = self.document.images.clone();
             images.retain(|known| own.is_none() || known.folder == own);
             images.sort_by_key(|image| image.name.to_lowercase());
@@ -1525,7 +1547,7 @@ impl Editor {
         }
     }
 
-    fn asset_tile(
+    pub fn asset_tile(
         &mut self,
         ui: &mut Ui,
         name: &str,
@@ -1534,6 +1556,7 @@ impl Editor {
     ) -> Response {
         let icon = match (asset, picture) {
             (Asset::Image(_), None) => Some(icons::IMAGE),
+            (Asset::File(id), None) => (self.document.file(id)).map(|file| icon_of(file.kind)),
             _ => None,
         };
         let response = tile(ui, name, icon, true);
@@ -1571,12 +1594,17 @@ impl Editor {
         }
         if response.dragged()
             && let Some(point) = ui.ctx().pointer_latest_pos()
-            && let Some(picture) = picture
         {
             let layer = egui::LayerId::new(egui::Order::Tooltip, response.id);
             let painter = ui.ctx().layer_painter(layer);
             let square = Rect::from_center_size(point, Vec2::splat(44.0));
-            painter.image(picture, square, WHOLE, Color32::from_white_alpha(230));
+            match (picture, icon) {
+                (Some(picture), _) => {
+                    painter.image(picture, square, WHOLE, Color32::from_white_alpha(230));
+                }
+                (None, Some(icon)) => icon.paint(&painter, square.shrink(8.0), Color32::WHITE),
+                (None, None) => {}
+            }
         }
         response
     }
@@ -1585,7 +1613,10 @@ impl Editor {
     pub fn drop_on_scene(&mut self, ui: &Ui, response: &Response) {
         let point = ui.input(|input| input.pointer.latest_pos());
         let Some(point) = point else { return };
-        if self.drop_code(ui, response, point) {
+        if self.drop_code(ui, response, point)
+            || self.drop_reusable(ui, response, point)
+            || self.drop_sound(ui, response, point)
+        {
             return;
         }
         let hovered = response.dnd_hover_payload::<Asset>();
@@ -1621,13 +1652,14 @@ impl Editor {
                 self.commands.push(Command::Select(Some(index)));
             }
             (Asset::Image(id), Some(index)) => self.act(Act::FromImage(id, vec![index])),
-            (Asset::Hdri, _) => {
-                if let Some(file) = self.sky_file() {
-                    self.commands.push(Command::SetHdri(file));
-                }
+            (Asset::File(id), _) => {
+                let place = FileAct::Place(id, Some(point));
+                self.commands.push(Command::File(place));
             }
-            // See `drop_code`.
-            (Asset::Code(_), _) | (_, None) => {}
+            // See `drop_code`, `drop_reusable` and `drop_sound`.
+            (Asset::Code(_) | Asset::Reusable(_) | Asset::Sound(_) | Asset::Attenuation(_), _)
+            | (Asset::Group(_) | Asset::Screen(_), _)
+            | (_, None) => {}
         }
     }
 
@@ -1786,7 +1818,7 @@ pub fn document_tab(
 }
 
 /// A button that is only text until the mouse is over it.
-fn flat_button(ui: &mut Ui, text: &str) -> Response {
+pub fn flat_button(ui: &mut Ui, text: &str) -> Response {
     ui.scope(|ui| {
         let widget = &mut ui.visuals_mut().widgets.inactive;
         widget.weak_bg_fill = Color32::TRANSPARENT;
@@ -1797,7 +1829,7 @@ fn flat_button(ui: &mut Ui, text: &str) -> Response {
 }
 
 /// A button that opens a list, as wide as there is room.
-fn wide_drop(ui: &mut Ui, text: &str) -> Response {
+pub fn wide_drop(ui: &mut Ui, text: &str) -> Response {
     let size = vec2(ui.available_width().max(40.0), 24.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let edge = if response.hovered() { EDGE } else { LINE };
@@ -1831,7 +1863,7 @@ pub fn asset_name(
     })
 }
 
-fn big_picture(ui: &mut Ui, picture: Option<TextureId>) {
+pub fn big_picture(ui: &mut Ui, picture: Option<TextureId>) {
     let size = vec2(ui.available_width(), 132.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let square = Rect::from_center_size(rect.center(), Vec2::splat(120.0));

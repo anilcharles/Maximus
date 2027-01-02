@@ -11,6 +11,7 @@ use glam::UVec2;
 
 use crate::{gpu::Gpu, pictures::free_file};
 
+/// What pictures are drawn to: 8-bit sRGB colors, like the ones in files.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// The colors of a picture: red, green and blue for each pixel.
@@ -81,6 +82,25 @@ impl Picture {
             .count()
     }
 
+    /// The average of every `times` x `times` pixels, as light and not as it is stored.
+    pub fn smaller(&self, times: u32) -> Self {
+        let size = self.size / times;
+        let light = |value: u8| (f32::from(value) / 255.0).powf(2.2);
+        let mut rgb = Vec::new();
+        for (y, x) in (0..size.y).flat_map(|y| (0..size.x).map(move |x| (y, x))) {
+            for part in 0..3 {
+                let places =
+                    (0..times * times).map(|i| (x * times + i % times, y * times + i / times));
+                let sum: f32 = places
+                    .map(|(x, y)| light(self.rgb[((y * self.size.x + x) * 3 + part) as usize]))
+                    .sum();
+                let average = (sum / (times * times) as f32).powf(1.0 / 2.2);
+                rgb.push((average * 255.0).round() as u8);
+            }
+        }
+        Self { size, rgb }
+    }
+
     /// `difference` for one of `count` parts next to each other.
     pub fn part_difference(&self, other: &Self, part: u32, count: u32) -> f32 {
         let columns = self.size.x * part / count..self.size.x * (part + 1) / count;
@@ -129,6 +149,7 @@ impl Canvas {
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
@@ -168,7 +189,7 @@ impl Picture {
         Ok(Self { size, rgb })
     }
 
-    /// The same part as the texture has it, with four bytes for each pixel. Also returns how many
+    /// The same part as the texture has it. Also returns how many
     /// bytes there are from one row to the next.
     pub fn read_rows(
         gpu: &Gpu,
@@ -176,7 +197,8 @@ impl Picture {
         corner: UVec2,
         size: UVec2,
     ) -> Result<(u32, Vec<u8>), Box<dyn Error>> {
-        let bytes_per_row = (size.x * 4).next_multiple_of(256); // As copies require.
+        let pixel = texture.format().block_copy_size(None).unwrap_or(4);
+        let bytes_per_row = (size.x * pixel).next_multiple_of(256); // As copies require.
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picture"),
             size: u64::from(bytes_per_row) * u64::from(size.y),
@@ -236,7 +258,13 @@ impl Picture {
     }
 
     /// Saves it as a new file in a folder, whatever is there already. Returns where it is.
-    pub fn save_new(&self, folder: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    /// `is_around` says that it shows everything around the camera.
+    pub fn save_new(
+        &self,
+        folder: &Path,
+        name: &str,
+        is_around: bool,
+    ) -> Result<PathBuf, Box<dyn Error>> {
         fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let create = |path: &Path| match fs::File::create_new(path) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => None,
@@ -244,7 +272,7 @@ impl Picture {
         };
         let (path, file) = free_file(folder, name, create);
         let file = file.map_err(|error| format!("{}: {error}", path.display()))?;
-        self.write(file).inspect_err(|_| {
+        self.write_as(file, is_around).inspect_err(|_| {
             // Half a picture is of no use.
             let _ = fs::remove_file(&path);
         })?;
@@ -253,11 +281,23 @@ impl Picture {
 
     /// Writes it as a PNG file.
     pub fn write(&self, to: impl Write) -> Result<(), Box<dyn Error>> {
+        self.write_as(to, false)
+    }
+
+    fn write_as(&self, to: impl Write, is_around: bool) -> Result<(), Box<dyn Error>> {
         let mut png = png::Encoder::new(BufWriter::new(to), self.size.x, self.size.y);
         png.set_color(png::ColorType::Rgb);
         png.set_depth(png::BitDepth::Eight);
         // The colors are for this kind of screen.
         png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        if is_around {
+            // Google's Photo Sphere XMP, by which viewers know that one can look around in it.
+            let UVec2 { x, y } = self.size;
+            let about = format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GPano="http://ns.google.com/photos/1.0/panorama/" GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True" GPano:FullPanoWidthPixels="{x}" GPano:FullPanoHeightPixels="{y}" GPano:CroppedAreaImageWidthPixels="{x}" GPano:CroppedAreaImageHeightPixels="{y}" GPano:CroppedAreaLeftPixels="0" GPano:CroppedAreaTopPixels="0"/></rdf:RDF></x:xmpmeta>"#
+            );
+            png.add_itxt_chunk("XML:com.adobe.xmp".into(), about)?;
+        }
         let mut writer = png.write_header()?;
         writer.write_image_data(&self.rgb)?;
         writer.finish()?;

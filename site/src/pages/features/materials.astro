@@ -1,0 +1,61 @@
+---
+import Details from '../../components/Details.astro';
+import Feature from '../../components/Feature.astro';
+import Shot from '../../components/Shot.astro';
+import editor from '../../../../assets/material-editor.png';
+import nodes from '../../assets/nodes.jpg';
+import { NODES } from '../../engine';
+import balls from '../../assets/balls.jpg';
+---
+<Feature id="materials" docs="#materials" how="How to make a material">
+  <div class="wrap big"><Shot first src={editor} alt="The Material Editor of Maximus with a brick material that has moss on it: a preview, its settings and its nodes" /></div>
+  <div class="wrap facts">
+    <div><h2>Made of nodes</h2><p>Connect images, noise and math by wire. Search for a node by name, and change its values right where it is.</p></div>
+    <div><h2>Any surface</h2><p>Glass, skin, hair, leaves, car paint, velvet and brushed metal each have a way that light acts on them.</p></div>
+    <div><h2>Real bumps</h2><p>Connect an image of heights, and the surface itself moves. Its outline and its shadows change too.</p></div>
+  </div>
+  <section class="wrap feature">
+    <div><h2>Build once, use everywhere.</h2><p>Collapse nodes into a function and drop it into other materials. Change the function, and they all follow.</p><p>An instance is a copy with its own colors and numbers.</p></div>
+    <Shot half src={nodes} opens={editor} alt="The nodes of a brick material with moss on it" />
+  </section>
+  <section class="wrap wide">
+    <h2>Six surfaces, one light.</h2><p>Car paint, glass, gold, velvet, brushed steel and wax, each made of a few values and path traced in Maximus.</p>
+    <Shot src={balls} alt="Six balls in a row on a dark, glossy floor: red car paint, glass, gold, blue velvet, brushed steel and wax" />
+  </section>
+  <Details title={'How light acts on it'} text={'Seven shading models, chosen from a list.'} items={[
+    ['Default Lit', 'Metal, stone, wood, plastic and most other things.'],
+    ['Clear Coat', 'A second, clear layer on top, for car paint and lacquered wood.'],
+    ['Cloth', 'Soft fibers that are bright at the edges, for velvet and wool.'],
+    ['Hair', 'Strands that shine in two bands, one of them in their own color, and let light through.'],
+    ['Subsurface', 'Light gets inside and comes out nearby, for skin, wax and marble.'],
+    ['Two Sided Foliage', 'Light shines through to the other side, for leaves and paper.'],
+    ['Unlit', 'Only shows its own light, for screens and signs.'],
+  ]} />
+  <Details title={'Solid or see-through'} items={[
+    ['Opaque', 'Solid things.'],
+    ['Masked', 'With holes cut out by an image, such as a fence or a leaf.'],
+    ['Translucent', 'Glass, water and plastic. Opacity, the color of the glass and how much it bends the view are yours to set, and roughness makes it frosted.'],
+    ['Additive', 'Adds its light to what is behind it, for beams and holograms.'],
+  ]} />
+  <Details title={'What a material can say'} items={[
+    ['Base Color', 'The color of the surface.'],
+    ['Metallic and Specular', 'Whether it is metal, and how much anything else mirrors.'],
+    ['Roughness', 'From a mirror to chalk.'],
+    ['Anisotropy', 'Stretches highlights, as on brushed metal.'],
+    ['Normal', 'Small bumps that only the light sees.'],
+    ['Displacement', 'Real bumps that change the outline and the shadows.'],
+    ['Emissive Color', 'Light of its own.'],
+    ['Ambient Occlusion', 'An image of shade for cracks and corners.'],
+  ]} />
+  <Details title="Every node" text={`${NODES.reduce((sum, [, names]) => sum + names.split(', ').length, 0)} nodes in ${NODES.length} groups. Search for one by name, or drag from a pin to see what fits.`} items={NODES} />
+  <Details title={'The Material Editor'} items={[
+    ['Live preview', 'See the material on a ball or another shape while you connect it.'],
+    ['Values in the nodes', 'Drag a number or click it to type, without opening anything.'],
+    ['Parameters', 'Give a number, a color, an image or a switch a name, and instances can change it.'],
+    ['Instances', 'Copies with values of their own, which follow the material in everything else.'],
+    ['Functions', 'Nodes folded into one, for use in many materials.'],
+    ['Notes', 'Comments, names and points to lead a wire around others keep a large graph readable.'],
+    ['Align and clean up', 'Line nodes up, hide what is unrelated, or remove what leads nowhere.'],
+    ['Shader Code and Cost', 'Shows how much work a material is for the graphics card.'],
+  ]} />
+</Feature>

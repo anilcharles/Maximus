@@ -10,6 +10,7 @@ use egui::{
 use crate::{
     demo_ui::{demo_about, demo_command, demo_hint, demo_state},
     demos::V8,
+    dlss,
     editor::{Command, Editor, Mode, Page, Request},
     editor_ui::{
         COMMAND, DRAWN_AT, DRAWN_AT_NEEDS, EXPLAINED, SHIFT, capitalized, example_picture,
@@ -20,7 +21,7 @@ use crate::{
     pictures::home,
     scenes::{self, SCENES},
     settings::{PRESETS, Settings},
-    technique_ui::NOT_TRACED,
+    technique_ui::{GROUPS as TECHNIQUE_GROUPS, NOT_TRACED},
     widgets::*,
 };
 
@@ -31,7 +32,21 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         "Editing",
         &[
             ("Q / W / E / R", "Select / move / rotate / scale"),
+            (
+                "T",
+                "Measure: click two points, or drag from one to the other",
+            ),
             ("Click", "Select"),
+            (
+                "Drag while sculpting terrain",
+                "Shape it. Shift smooths, and ⌘ raises instead of lowering or the other way around",
+            ),
+            (
+                "⌘ + click while flattening",
+                "Take the height of that place",
+            ),
+            ("Alt + drag while sculpting", "Turn around the scene"),
+            ("[ / ] while sculpting terrain", "Smaller or larger brush"),
             ("Shift or ⌘ + click", "Add to what is selected, or take out"),
             ("Shift + drag", "Select what has its middle in a box"),
             (
@@ -50,7 +65,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Put back what is dragged, end a box, stop piloting, or select nothing",
+                "Put back what is dragged or shaped, stop sculpting, clear what is measured, end a box, stop piloting, or select nothing",
             ),
             (
                 "Click the right mouse button",
@@ -65,7 +80,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("H", "Hide or show"),
             (
                 "Drop a file on the window",
-                "Import a 3D model, an image or a code file, or open a project",
+                "Import a 3D model, an HDRI, an image, a sound or a script, or open a project",
             ),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo"),
             ("Drag a value, or click it", "Change it, or type a number"),
@@ -85,10 +100,9 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Drag with Q, or ⇧ and drag", "Select with a box"),
             ("Alt and drag with Q", "Turn around the scene"),
             ("⇧ and drag an arrow", "Pull new faces out"),
-            (
-                "⇧ E / I / B",
-                "Extrude / inset / bevel, then move and click",
-            ),
+            ("⇧ E", "Extrude, then move and click"),
+            ("I", "Inset, then move and click"),
+            ("B", "Bevel, then move and click"),
             ("C", "Cut around the mesh, at the edge you click"),
             ("Click, or Enter", "Keep what a tool is doing"),
             ("Right click, or Esc", "Take it back"),
@@ -97,7 +111,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Delete",
                 "Delete the selected faces, or those at the selected points and edges",
             ),
-            ("F", "Look at what is selected"),
+            ("F", "Focus on what is selected"),
             ("Esc", "Select nothing, then stop"),
         ],
     ),
@@ -122,7 +136,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "The speed above the viewport",
                 "How fast W A S D and scrolling move the view",
             ),
-            ("F", "Look at what is selected, or at everything"),
+            ("F", "Focus on what is selected, or on everything"),
         ],
     ),
     (
@@ -144,7 +158,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Give the mouse back, then stop. In the full window, stop at once",
+                "Give the mouse back, then stop. In the full window, stop at once. With a pause menu, open that first",
             ),
             (
                 "Other keys",
@@ -171,11 +185,52 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Player with a controller",
+        &[
+            ("Left stick / right stick", "Walk / look around"),
+            (
+                "Press the left stick",
+                "Run, until it is let go to the middle",
+            ),
+            ("A, or the cross", "Jump"),
+            (
+                "Start, in an exported game",
+                "Open the menu. The stick, A and B work in it",
+            ),
+        ],
+    ),
+    (
         "Code",
         &[
             ("Double click a file in Assets", "Open it"),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo what was typed"),
             ("Tab", "Move to the right"),
+        ],
+    ),
+    (
+        "Screens",
+        &[
+            ("Double click a screen in Assets", "Open it"),
+            ("Alt + click a part", "Select the panel around it"),
+            ("Esc", "The same, and then nothing"),
+            ("Arrow keys / with Shift", "Move the part by 1 / by 10"),
+            ("Alt while resizing", "Change both sides"),
+            (
+                "⌘ C / ⌘ X / ⌘ V / ⌘ D",
+                "Copy / cut / paste / duplicate a part",
+            ),
+            ("Arrow keys and Enter, in Try", "Choose and press buttons"),
+        ],
+    ),
+    (
+        "Menus in a game",
+        &[
+            (
+                "Arrow keys or W A S D",
+                "Choose a button, or change a slider",
+            ),
+            ("Enter or Space", "Press it"),
+            ("Esc", "Open the pause menu, or close a screen"),
         ],
     ),
     (
@@ -221,6 +276,38 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Sound Cue and synth",
+        &[
+            ("Enter", "Play it, or stop it"),
+            ("Right click", "Search for a node to add, or change one"),
+            ("Drag from a pin", "Connect, or add a node that fits"),
+            ("Drop a wire on a node", "Add an input to it"),
+            ("⌘ + drag from an input", "Move the end of a wire"),
+            ("Alt + click a pin or a wire", "Disconnect"),
+            ("Drag / click a value in a node", "Change it / type it"),
+            ("⌘ C / ⌘ X / ⌘ V", "Copy / cut / paste nodes"),
+            ("C", "Put a comment around the selected nodes"),
+            ("F2, or double click a node", "Give it a name"),
+            ("Double click a cue in a node", "Open it"),
+            ("F", "Show what is selected, or everything"),
+        ],
+    ),
+    (
+        "Music",
+        &[
+            ("Enter", "Play it, or stop it"),
+            ("Click the play button of a section", "Go there on the beat"),
+            (
+                "Click a loop, a layer or a section",
+                "Change it in the details",
+            ),
+            ("Drop a sound on a place", "Play it there"),
+            ("F2", "Give what is selected another name"),
+            ("Delete", "Take away what is selected"),
+            ("Esc", "Select nothing"),
+        ],
+    ),
+    (
         "Files and windows",
         &[
             ("⌘ N / ⌘ O", "New / open"),
@@ -228,6 +315,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("⌘ ,", "Settings"),
             ("⌘ K", "Find an object, a command or a technique"),
             ("⌘ B", "Fold the panel at the bottom, or open it"),
+            ("⇧ ⌘ B", "Open or close the panel where AI agents run"),
             ("F11", "Fullscreen"),
             ("⌘ + / ⌘ - / ⌘ 0", "Larger / smaller / normal text"),
             ("⌘ Q", "Quit"),
@@ -251,10 +339,10 @@ impl Editor {
             let place = name.with_min_x(name.left() + 40.0);
             text_in(ui, place, Align::Min, "Maximus", name_font(20.0), BRIGHT);
             ui.add_space(10.0);
-            if wide_button(ui, icons::PLUS, "New project…", true, width).clicked() {
+            if wide_button(ui, icons::PLUS, "New Project…", true, width).clicked() {
                 self.commands.push(Command::NewProject);
             }
-            if wide_button(ui, icons::FOLDER, "Open…", false, width).clicked() {
+            if wide_button(ui, icons::FOLDER, "Open Project…", false, width).clicked() {
                 self.commands.push(Command::Open);
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -265,10 +353,7 @@ impl Editor {
                     let row = Row {
                         icon: Some(icon),
                         text: name,
-                        right: "",
-                        selected: false,
-                        dim: false,
-                        indent: 0.0,
+                        ..Row::default()
                     };
                     if row.show(ui, 26.0, 0.0).clicked() {
                         self.commands.push(command);
@@ -452,13 +537,9 @@ impl Editor {
         };
         let window = ctx.content_rect().size();
         let size = vec2(880.0, 600.0).min(window - vec2(48.0, 48.0));
-        let frame = Frame::new()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0, EDGE))
-            .corner_radius(5);
         let modal = Modal::new(Id::unique("settings"))
             .backdrop_color(Color32::from_black_alpha(150))
-            .frame(frame)
+            .frame(window_frame())
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let title = rect.with_max_y(rect.top() + 30.0);
@@ -477,27 +558,20 @@ impl Editor {
                 painter.hline(foot.x_range(), foot.top(), line);
                 let name = title.shrink2(vec2(12.0, 0.0));
                 text_in(ui, name, Align::Min, "Settings", bold(13.0), BRIGHT);
-                let corner =
-                    Rect::from_min_size(title.right_top() - vec2(31.0, -3.0), vec2(27.0, 24.0));
-                let close = inside(ui, corner, |ui| {
-                    icon_button(ui, icons::CLOSE, "Close  Esc", Look::Plain, true).clicked()
-                });
+                let close = close_button(ui, title);
                 inside(ui, left.shrink2(vec2(0.0, 6.0)), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (name, other) in [
                         ("Render", Page::Render),
                         ("Path Tracing", Page::PathTracing),
-                        ("Controls", Page::Controls),
+                        ("Keys and Mouse", Page::Controls),
                         ("AI Tools", Page::AiTools),
                         ("Updates", Page::Updates),
                     ] {
                         let row = Row {
-                            icon: None,
                             text: name,
-                            right: "",
                             selected: page == other,
-                            dim: false,
-                            indent: 0.0,
+                            ..Row::default()
                         };
                         if row.show(ui, 26.0, 4.0).clicked() {
                             self.settings_page = Some(other);
@@ -538,7 +612,7 @@ impl Editor {
     }
 
     fn render_page(&mut self, ui: &mut Ui, rect: Rect) {
-        let about = rect.with_min_y(rect.bottom() - 58.0);
+        let about = rect.with_min_y(rect.bottom() - 76.0);
         inside(
             ui,
             rect.with_max_y(about.top()).shrink2(vec2(12.0, 10.0)),
@@ -547,15 +621,14 @@ impl Editor {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let used = !self.is_path_tracing();
                     self.option_if(ui, used, 0, |editor, ui| {
-                        setting_name(ui, "Preset");
+                        setting_name(ui, "Quality");
                         let names: Vec<_> =
                             PRESETS.iter().map(|(name, _)| capitalized(name)).collect();
                         let names: Vec<_> = names.iter().map(String::as_str).collect();
                         let current = editor.settings.preset();
                         let current = PRESETS.iter().position(|(name, _)| Some(*name) == current);
                         if let Some(clicked) = choices(ui, &names, current) {
-                            let preset = Settings::parse(PRESETS[clicked].0);
-                            editor.settings = preset.expect("presets are known");
+                            editor.settings.choose(PRESETS[clicked].0);
                         }
                         if current.is_none() {
                             ui.add_space(8.0);
@@ -563,14 +636,19 @@ impl Editor {
                         }
                     });
                     self.option(ui, 1, |editor, ui| {
-                        setting_name(ui, "Rendering");
+                        setting_name(ui, "Mode");
                         editor.mode_buttons(ui);
                     });
-                    for (title, is_light) in [("Lighting", true), ("Speed and sharpness", false)] {
+                    let is_free = used && !self.uses_dlss();
+                    self.option_if(ui, is_free, 2, |editor, ui| {
+                        setting_name(ui, "Resolution");
+                        ui.allocate_ui(vec2(330.0, 22.0), |ui| editor.scale(ui));
+                    });
+                    for (title, names) in TECHNIQUE_GROUPS {
                         ui.add_space(12.0);
                         group_heading(ui, title);
                         for (index, technique) in EXPLAINED.iter().enumerate() {
-                            if technique.is_light != is_light {
+                            if !names.contains(&technique.name) {
                                 continue;
                             }
                             let used = self.is_used(technique.name);
@@ -610,7 +688,7 @@ impl Editor {
     }
 
     fn path_page(&mut self, ui: &mut Ui, rect: Rect) {
-        let about = rect.with_min_y(rect.bottom() - 58.0);
+        let about = rect.with_min_y(rect.bottom() - 76.0);
         let list = rect.with_max_y(about.top()).shrink2(vec2(12.0, 10.0));
         // The rows of the other page have numbers too.
         self.explained = self.explained.min(OPTIONS.len() - 1);
@@ -650,7 +728,7 @@ impl Editor {
                 }
                 ui.add_space(12.0);
                 ui.label(soft(match self.can_path_trace {
-                    true => "These change the picture while Rendering is set to Path Traced.",
+                    true => "These change the picture while Mode is set to Path Traced.",
                     false => NEEDED,
                 }));
             });
@@ -666,10 +744,10 @@ impl Editor {
             ui.spacing_mut().button_padding = vec2(12.0, 5.0);
             check(ui, &mut settings.on, "Let AI tools use the editor");
             ui.label(soft(
-                "An AI tool such as Claude Code can then look at the open scene, change it, model \
-                 objects, make materials, write and run its code, play it, import models and images, take pictures, render from \
+                "For AI tools outside of Maximus: those in the Agents panel connect by themselves. An AI tool such as Claude Code can then look at the open scene, change it, model \
+                 objects, make materials, write and run its code, play it, import models, images, HDRIs and sounds, take pictures, render from \
                  cameras, change how the scene is drawn, and open and save scenes. You see what it \
-                 changes, and can undo its changes to the objects, materials and code of a scene. Only programs on this computer that \
+                 changes, and can undo its changes to the objects, materials, sounds and code of a scene. Only programs on this computer that \
                  have the key can connect.",
             ));
             ui.add_space(14.0);
@@ -766,10 +844,19 @@ impl Editor {
                     let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
                     text_in(ui, bottom, Align::Min, version, font(SMALL), SOFT);
                     ui.add_space(8.0);
-                    ui.label("A 3D game engine in Rust.");
+                    ui.label("An open-source game engine, written in Rust.");
+                    ui.label(soft("Maximus is under the MIT License."));
                     ui.label(soft(
-                        "The fonts Lato and Poppins are under the SIL Open Font License.",
+                        "The fonts Lato and Poppins are under the SIL Open Font License, Hack and \
+                         DejaVu Sans Mono under the Bitstream Vera and MIT Licenses.",
                     ));
+                    if dlss::IS_BUILT_IN {
+                        ui.label(soft(
+                            "This program contains NVIDIA DLSS. NVIDIA, GeForce RTX and NVIDIA DLSS are \
+                             trademarks and/or registered trademarks of NVIDIA Corporation in the \
+                             U.S. and other countries. © NVIDIA Corporation. All rights reserved.",
+                        ));
+                    }
                     ui.add_space(8.0);
                     ui.button("Close").clicked()
                 });
@@ -796,7 +883,7 @@ impl Editor {
                 .show(ctx, |ui| {
                     ui.set_width(300.0);
                     heading(ui, what);
-                    ui.label(soft("The editor waits for the window that asks for one."));
+                    ui.label(soft("The editor waits for the window that asks for it."));
                     ui.add_space(10.0);
                     ui.button("Cancel").clicked()
                 });
@@ -807,9 +894,11 @@ impl Editor {
             return self.check_file_window();
         }
         self.new_project_dialog(ctx);
+        self.export_dialog(ctx);
         self.closing_dialog(ctx);
         self.shader_window(ctx);
         self.delete_scene_dialog(ctx);
+        self.end_agent_dialog(ctx);
         self.waiting.as_ref()?;
         let question = format!("Save the changes to {}?", self.name());
         let modal = Modal::new(Id::unique("unsaved"))
@@ -847,12 +936,15 @@ impl Editor {
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
             || self.new_project.is_some()
+            || self.export_window.is_some()
             || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about
             || self.settings_page.is_some()
             || self.updates.window.is_some()
             || self.materials.closing.is_some()
+            || self.agents.closing.is_some()
+            || self.agents.leaving.is_some()
             || self.scenes.deleting.is_some()
             || self.pictures.screen.is_some()
             || self.finder.is_some()
@@ -865,7 +957,7 @@ fn first_keys(ui: &mut Ui, size: Vec2) {
     let keys = [
         ("Move around", "W A S D, right mouse"),
         ("Move, rotate, scale", "W  E  R"),
-        ("Look at selected", "F"),
+        ("Focus on selected", "F"),
         ("Find anything", &find),
         ("Play and stop", "F5, Esc"),
     ];
@@ -893,11 +985,7 @@ fn first_keys(ui: &mut Ui, size: Vec2) {
 }
 
 pub fn dialog_frame() -> Frame {
-    Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(5)
-        .inner_margin(Margin::same(16))
+    window_frame().inner_margin(Margin::same(16))
 }
 
 pub fn heading(ui: &mut Ui, text: &str) {
@@ -975,18 +1063,27 @@ fn controls_page(ui: &mut Ui, rect: Rect) {
 fn explanation(index: usize) -> (&'static str, &'static str, String) {
     let (title, first, more) = match index {
         0 => (
-            "Preset",
+            "Quality",
             "Ready-made choices, from the fastest to the best looking.",
             "Changing an option below makes it Custom.",
         ),
         1 => (
-            "Rendering",
+            "Mode",
             "Realtime is for working and playing.",
             "Path Traced follows light, and gets better while nothing moves. It only uses Sun, Lamps, \
-             Sky, Automatic exposure and Film look. Static looks like Realtime, but pauses the \
+             Sky, Automatic Exposure and Film Look. Static looks like Realtime, but pauses the \
              game and hardly uses the graphics card until something changes.",
         ),
-        2 => ("Drawn at", DRAWN_AT, DRAWN_AT_NEEDS),
+        2 => (
+            "Resolution",
+            "How large the picture is drawn before Upscaling enlarges it, in percent of the final width and height.",
+            if dlss::IS_BUILT_IN {
+                "Only used with Upscaling, which still gives a sharp picture at a lower size. With DLSS on in the \
+                 Render tab, its mode sets the size."
+            } else {
+                "Only used with Upscaling, which still gives a sharp picture at a lower size."
+            },
+        ),
         _ => {
             let technique = &EXPLAINED[index - 3];
             let with = PRESETS.iter().filter(|(name, _)| {

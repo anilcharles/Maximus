@@ -455,7 +455,7 @@ impl Editor {
                     (Some(mesh.clone()), mesh)
                 }
                 None => {
-                    let text = "Trees, grass, lamps, decals, water, smoke, dust, sparks, cameras, imported models, terrain, post process volumes and generators can't be edited. \
+                    let text = "Trees, grass, lamps, decals, water, smoke, fire, sparks, dust, rain, snow, cameras, imported models, terrain, post process volumes, sounds and generators can't be edited. \
                                 Choose another object or shape.";
                     self.say(Level::Warning, text);
                     self.alert = Some(text.into());
@@ -464,6 +464,9 @@ impl Editor {
             },
         };
         self.selected = vec![index];
+        if self.tool == Tool::Measure {
+            self.tool = Tool::Move;
+        }
         self.editing = Some(MeshEdit {
             index,
             shape,
@@ -943,7 +946,7 @@ impl Editor {
             let part = ((point - from).dot(along) / along.length_sq().max(1e-3)).clamp(0.0, 1.0);
             let far = point.distance(from + along * part);
             // Further away, the same part of a line looks shorter.
-            let depth = |place: Vec3| (place - self.camera.position).dot(self.camera.forward());
+            let depth = |place: Vec3| (place - self.camera.position).dot(self.camera.film());
             let [near, end] = places.map(depth);
             let real = part * near / (end + part * (near - end)).max(1e-6);
             (far < reach).then_some((edge, real, far))

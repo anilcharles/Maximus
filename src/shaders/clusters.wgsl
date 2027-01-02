@@ -20,10 +20,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // A box around the block, as seen from the camera.
     let near = cluster_distance(place.z);
     let far = cluster_distance(place.z + 1u);
-    let a = (vec2f(place.xy) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy;
-    let b = (vec2f(place.xy + 1u) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy;
+    let rise = vec2f(0.0, frame.previous_jitter.z);
+    let a = (vec2f(place.xy) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy - rise;
+    let b = (vec2f(place.xy + 1u) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy - rise;
     let low = min(a * near, a * far);
     let high = max(b * near, b * far);
+
+    let middle = 0.5 * vec3f(low + high, near + far);
+    let radius = 0.5 * length(vec3f(high - low, far - near));
 
     let words = cluster_words();
     for (var word = 0u; word < words; word++) {
@@ -34,7 +38,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             let center = (frame.view * vec4f(lights[i].position, 1.0)).xyz * vec3f(1.0, -1.0, -1.0);
             let nearest = clamp(center, vec3f(low, near), vec3f(high, far));
             let offset = center - nearest;
-            if dot(offset, offset) < lights[i].range * lights[i].range {
+            let direction = (frame.view * vec4f(lights[i].direction, 0.0)).xyz * vec3f(1.0, -1.0, -1.0);
+            if dot(offset, offset) < lights[i].range * lights[i].range
+                && !is_beside_lamp(lights[i], direction, middle - center, radius) {
                 bits |= 1u << (i - first);
             }
         }

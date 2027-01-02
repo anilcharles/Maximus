@@ -1,4 +1,4 @@
-//! The materials and images of a scene, which its objects share.
+//! The materials and images of a scene, which its objects share. Some belong to all scenes of the project: see shared.rs.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -25,18 +25,22 @@ pub struct ImageAsset {
 const HEIGHTS: [&str; 5] = ["height", "heightmap", "disp", "displacement", "bump"];
 
 impl ImageAsset {
+    /// Its name and that of its file, to look for words in them.
+    fn all_names(&self) -> String {
+        let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
+        format!("{} {file}", self.name).to_lowercase()
+    }
+
     /// Whether it says how high a surface is, going by its name.
     pub fn is_height(&self) -> bool {
-        let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
-        let name = format!("{} {file}", self.name).to_lowercase();
+        let name = self.all_names();
         let mut words = name.split(|letter: char| !letter.is_alphanumeric());
         words.any(|word| HEIGHTS.contains(&word))
     }
 
     /// How it is most likely meant, going by its name.
     pub fn reading(&self) -> &'static str {
-        let file = self.file.file_stem().unwrap_or_default().to_string_lossy();
-        let name = format!("{} {file}", self.name).to_lowercase();
+        let name = self.all_names();
         let words = name.split(|letter: char| !letter.is_alphanumeric());
         let has = |known: &[&str]| words.clone().any(|word| known.contains(&word));
         if has(&HEIGHTS) {
@@ -75,6 +79,9 @@ pub struct MaterialAsset {
     /// Which of `Document::asset_folders` it is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Every scene of the project has it. Those that reusable objects need are shared anyway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -171,10 +178,16 @@ pub struct Graphs {
     pub glow: bool,
     /// Some have what only few materials have: see `Compiled::traits`.
     pub traits: bool,
+    /// Some are hair.
+    pub hair: bool,
     /// Some are see-through.
     pub see_through: bool,
     /// Light gets into some materials, also into those without nodes.
     pub scatters: bool,
+    /// Something can be pressed in: see tracks.rs.
+    pub soft: bool,
+    /// Surfaces can be wet or have snow on them: see weather.rs.
+    pub weather: bool,
 }
 
 impl Graphs {
@@ -188,6 +201,7 @@ impl Graphs {
         self.change |= compiled.changes;
         self.glow |= compiled.glows;
         self.traits |= compiled.traits;
+        self.hair |= compiled.hair;
         self.see_through |= compiled.see_through;
         Some(self.count)
     }
@@ -232,7 +246,7 @@ impl Graphs {
             }
         }
         format!(
-            "const HAS_TRAITS = {};\nconst HAS_GLASS = {};\n{}\n{}
+            "const HAS_WEATHER = {};\nconst HAS_TRAITS = {};\nconst HAS_GLASS = {};\nconst HAS_HAIR = {};\n{}\n{}
             fn run_graph(number: u32, v: u32, p: GraphPlace) -> GraphResult {{
                 switch number {{
                     {colors}
@@ -255,8 +269,10 @@ impl Graphs {
             fn graph_is_solid(number: u32, v: u32, p: GraphPlace) -> bool {{
                 return graph_mask(number, v, p) >= parameters[v].x;
             }}\n",
+            self.weather,
             self.traits || self.see_through,
             self.see_through,
+            self.hair,
             include_str!("shaders/graph.wgsl"),
             self.code,
         )
@@ -266,8 +282,9 @@ impl Graphs {
     /// take too long to get a larger shader ready.
     pub fn path_code(&self) -> String {
         format!(
-            "const HAS_SCATTER = {};\n{}",
+            "const HAS_SCATTER = {};\nconst HAS_TRACKS = {};\n{}",
             self.scatters,
+            self.soft,
             self.shader_code()
         )
     }
@@ -391,6 +408,7 @@ mod tests {
                 name: "Test".into(),
                 source,
                 folder: None,
+                shared: false,
             })
         };
         let instance = |id, parent, shine: Option<f32>| {

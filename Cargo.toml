@@ -2,12 +2,18 @@
 name = "maximus"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [features]
 # Lets --bench compare its pictures with the references. Only needed for measuring.
 flip = ["dep:nv-flip"]
+# Upscaling and made-up frames by NVIDIA's DLSS. Needs ./get-dlss.sh first. Its license does not allow
+# NVIDIA's files in an open-source project, so nothing that is released has this.
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
 
 [dependencies]
+alacritty_terminal = { version = "0.26", default-features = false }
+ash = { version = "0.38", default-features = false }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 base64 = "0.23"
 bcdec_rs = "0.2"
@@ -19,7 +25,7 @@ exr = { version = "1", default-features = false }
 flate2 = "1.2"
 getrandom = "0.4"
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
-gltf = { version = "1.4", default-features = false, features = ["extensions", "import", "KHR_texture_transform", "names", "utils"] }
+gltf = { version = "1.4", default-features = false, features = ["extensions", "import", "KHR_materials_emissive_strength", "KHR_texture_transform", "names", "utils"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
@@ -27,6 +33,7 @@ half = "2.7"
 image = { version = "0.25", default-features = false, features = ["exr", "hdr", "jpeg", "png", "tga"] }
 intel_tex_2 = "0.5"
 jiff = "1"
+kira = { version = "0.12", default-features = false, features = ["cpal", "flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 libloading = "0.8"
 log = "0.4"
 meshopt = "0.7"
@@ -39,6 +46,7 @@ rmcp = { version = "3", default-features = false, features = ["server", "transpo
 schemars = "1"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = "1.0.157"
+symphonia = { version = "0.6", default-features = false, features = ["flac", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 ufbx = "0.11"
@@ -46,19 +54,31 @@ ureq = { version = "3.6", default-features = false, features = ["platform-verifi
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
 wgpu = "31"
 winit = "0.30"
+gilrs = "0.11.2"
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+dlss_wgpu = { version = "7.0.0", optional = true }
+uuid = { version = "1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
-ash = { version = "0.38", default-features = false }
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSEnumerator", "NSString", "NSURL", "NSUserDefaults"] }
 objc2-metal = "0.3"
 objc2-metal-fx = "0.3"
 # Lets the processor follow light: see src/processor.rs.
 wgpu = { version = "31", features = ["vulkan-portability"] }
+
+# Gives an exported game its name and its icon.
+[target.'cfg(windows)'.dependencies]
+editpe = { version = "0.2", default-features = false, features = ["std", "images"] }
+
+# The icon of the program.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [lints.rust]
 # The rules of the game are proven with Kani, which sets this.
@@ -70,3 +90,16 @@ wasmi = { opt-level = 3 }
 wasmi_core = { opt-level = 3 }
 wasmi_ir = { opt-level = 3 }
 wasmi_collections = { opt-level = 3 }
+# So do sounds, which would stutter.
+kira = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }
+symphonia-codec-vorbis = { opt-level = 3 }
+symphonia-bundle-mp3 = { opt-level = 3 }
+symphonia-bundle-flac = { opt-level = 3 }
+symphonia-codec-pcm = { opt-level = 3 }
+symphonia-format-ogg = { opt-level = 3 }
+symphonia-format-riff = { opt-level = 3 }
+# And the photos on models, which tests open too.
+image = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+zune-core = { opt-level = 3 }

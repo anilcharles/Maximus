@@ -6,9 +6,11 @@ name: Release
 #   maximus-macos-arm64.tar.gz, maximus-windows-x64.zip, maximus-linux-x64.tar.gz
 # maximus-windows-x64.tar.gz has the same as the zip, for updates.
 #
-# Last, "Offer the update" attaches maximus-update.txt, a signed list of these files. From then
+# After that, "Offer the update" attaches maximus-update.txt, a signed list of these files. From then
 # on, the installed versions offer the release. Without the secret UPDATE_SIGNING_KEY there is no
 # list, and they don't. CONTRIBUTING.md says how to make that key.
+#
+# "Show it on the website" builds the website again, whose Download page then has the new files.
 #
 # To rebuild the files of an existing release:
 #   gh workflow run release.yml --ref v0.2.0 -f tag=v0.2.0
@@ -70,11 +72,18 @@ jobs:
         with: { ref: "${{ needs.release-please.outputs.tag }}" }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { toolchain: stable, targets: "${{ matrix.target }}" }
+      - name: The header files for sound
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
       - run: cargo build --locked --release --target "$TARGET"
       - run: ./get-denoiser.sh "$TARGET"
-      - name: What the processor needs to follow light, which Linux has as a package
+      - run: ./get-steam-audio.sh "$TARGET"
+      - name: What the processor needs to follow light, and on Windows some graphics cards. Linux has it as a package
         if: runner.os != 'Linux'
         run: ./get-cpu-renderer.sh "$TARGET"
+      - name: Microsoft's runtime, which the denoiser needs
+        if: runner.os == 'Windows'
+        run: .github/windows_runtime.sh
       - name: The Mac program is for Apple silicon and signed
         if: runner.os == 'macOS'
         run: |
@@ -82,29 +91,42 @@ jobs:
           archs=$(lipo -archs "$program")
           [ "$archs" = arm64 ] || { echo "::error::built for '$archs' instead of arm64"; exit 1; }
           # Apple silicon Macs refuse to start a program without a signature.
-          codesign --verify --verbose "$program" target/oidn/lib/*.dylib target/cpu-renderer/lib/*.dylib
+          codesign --verify --verbose "$program" target/oidn/lib/*.dylib target/cpu-renderer/lib/*.dylib target/steam-audio/lib/*.dylib
           mkdir "$NAME"
           .github/mac_app.sh "$program" "$TAG" "$NAME"
       - name: Pack and attach to the release
         run: |
           mkdir -p "$NAME"
-          cp README.md "$NAME/"
+          cp README.md LICENSE "$NAME/"
           case "$RUNNER_OS" in
             Windows)
               cp "target/$TARGET/release/maximus.exe" "$NAME/"
-              cp -R target/oidn target/cpu-renderer "$NAME/"
+              cp -R target/oidn target/cpu-renderer target/steam-audio "$NAME/"
               7z a "$NAME.zip" "$NAME"
               gh release upload "$TAG" "$NAME.zip" --clobber
               ;;
             Linux)
               cp "target/$TARGET/release/maximus" "$NAME/"
-              cp -R target/oidn "$NAME/"
+              cp -R target/oidn target/steam-audio "$NAME/"
               ;;
           esac
           # Without it, a Mac adds files of its own.
           export COPYFILE_DISABLE=1
           tar czf "$NAME.tar.gz" "$NAME"
           gh release upload "$TAG" "$NAME.tar.gz" --clobber
+
+  website:
+    needs: [release-please, build]
+    # Also when one system failed: the page offers the files that are there.
+    if: ${{ !cancelled() && needs.release-please.outputs.tag != '' }}
+    name: Show it on the website
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
 
   offer:
     needs: [release-please, build]

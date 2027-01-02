@@ -146,8 +146,7 @@ impl Editor {
             },
             right: &right,
             selected: notice.new,
-            dim: false,
-            indent: 0.0,
+            ..Row::default()
         };
         let response = row.show(ui, 26.0, 8.0);
         self.open_from(ui, &response, &notice.text);
@@ -718,13 +717,9 @@ fn update_modal(
     body: impl FnOnce(&mut Ui),
     buttons: &[(&str, Click, Side)],
 ) -> (Option<Click>, bool) {
-    let frame = Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, EDGE))
-        .corner_radius(5);
     let modal = Modal::new(Id::unique("update"))
         .backdrop_color(Color32::from_black_alpha(150))
-        .frame(frame)
+        .frame(window_frame())
         .show(ctx, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -733,11 +728,7 @@ fn update_modal(
             ui.painter().rect_filled(top, 5.0, STRIP);
             let name = top.shrink2(vec2(12.0, 0.0));
             text_in(ui, name, Align::Min, "Update Maximus", bold(13.0), BRIGHT);
-            let corner = Rect::from_min_size(top.right_top() - vec2(31.0, -3.0), vec2(27.0, 24.0));
-            let close = inside(ui, corner, |ui| {
-                icon_button(ui, icons::CLOSE, "Close  Esc", Look::Plain, true)
-            });
-            if close.clicked() {
+            if close_button(ui, top) {
                 click = Some(Click::Close);
             }
             Frame::new()
@@ -860,7 +851,7 @@ fn news(ui: &mut Ui, release: &Release) {
     }
 }
 
-fn progress_line(ui: &Ui, rect: Rect, part: f32) {
+pub fn progress_line(ui: &Ui, rect: Rect, part: f32) {
     ui.painter().rect_filled(rect, 3.0, FIELD);
     let part = rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0));
     ui.painter().rect_filled(part, 3.0, FOCUS);
@@ -897,26 +888,32 @@ pub fn open_outside(what: &std::ffi::OsStr) {
     } else {
         Program::new("xdg-open")
     };
-    run(program.arg(what));
+    run_or_log(program.arg(what));
 }
 
 /// Shows a file in its folder.
-fn show_file(path: &Path) {
+pub fn show_file(path: &Path) {
     if cfg!(target_os = "macos") {
-        run(Program::new("open").arg("-R").arg(path));
+        run_or_log(Program::new("open").arg("-R").arg(path));
     } else if cfg!(windows) {
         let mut select = std::ffi::OsString::from("/select,");
         select.push(path);
-        run(Program::new("explorer").arg(select));
+        run_or_log(Program::new("explorer").arg(select));
     } else if let Some(folder) = path.parent() {
         open_outside(folder.as_os_str());
     }
 }
 
-fn run(program: &mut Program) {
-    match program.spawn() {
-        // On Linux, one that nobody waits for would stay in the list of programs.
-        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(error) => log::warn!("could not open it: {error}"),
+fn run_or_log(program: &mut Program) {
+    if let Err(error) = run(program) {
+        log::warn!("could not open it: {error}");
     }
+}
+
+/// Starts a program that goes on by itself.
+pub fn run(program: &mut Program) -> std::io::Result<()> {
+    let mut child = program.spawn()?;
+    // On Linux, one that nobody waits for would stay in the list of programs.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }

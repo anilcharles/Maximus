@@ -6,9 +6,6 @@
 // are used again on the other side.
 
 // Must match probes.rs.
-const PROBE_COUNT = vec3i(16, 8, 16);
-const PROBES_PER_LEVEL = 2048u;
-const PROBES = PROBES_PER_LEVEL * PROBE_LEVELS;
 // How many probes are next to each other in the textures.
 const PROBE_COLUMNS = 128u;
 // The texels of a probe in each direction, with an edge of 1.

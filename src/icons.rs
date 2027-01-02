@@ -51,6 +51,8 @@ pub const SNAP: Icon = Icon(
     "M3 2.5L3 8.2C3 10.96 5.24 13.2 8 13.2C10.76 13.2 13 10.96 13 8.2L13 2.5L10 2.5 \
      L10 8.1C10 9.2 9.1 10.1 8 10.1C6.9 10.1 6 9.2 6 8.1L6 2.5ZM3 5L6 5M10 5L13 5",
 );
+pub const MEASURE: Icon =
+    Icon("M1.8 10.6L10.6 1.8L14.2 5.4L5.4 14.2ZM4 8.4L5.5 9.9M6.2 6.2L8.4 8.4M8.4 4L9.9 5.5");
 pub const EYE: Icon = Icon(
     "M1.5 8C1.5 8 4 3.8 8 3.8C12 3.8 14.5 8 14.5 8C14.5 8 12 12.2 8 12.2 \
      C4 12.2 1.5 8 1.5 8ZM6.2 8C6.2 7.01 7.01 6.2 8 6.2C8.99 6.2 9.8 7.01 9.8 8 \
@@ -101,6 +103,35 @@ pub const TREE: Icon = Icon(
 pub const GRASS: Icon =
     Icon("M8 13.5C8 9 7.5 6 6 3M5 13.5C5 11 4 8.5 2 7M11 13.5C11 10 11.8 7.5 14 5.5");
 pub const TERRAIN: Icon = Icon("M1.5 12.5L6 4.5L9 9.5L11 6.5L14.5 12.5ZM4.6 7L6 8L7.4 6.9");
+/// A loudspeaker with waves.
+pub const SOUND: Icon = Icon(
+    "M2.2 6L4.8 6L8.2 3L8.2 13L4.8 10L2.2 10ZM10.3 6C11.3 7.1 11.3 8.9 10.3 10\
+     M12.2 4.2C14.3 6.3 14.3 9.7 12.2 11.8",
+);
+/// A Sound Cue: two boxes whose lines meet in a third.
+pub const CUE: Icon = Icon(
+    "M1.8 2.8L5.8 2.8L5.8 6.4L1.8 6.4ZM1.8 9.6L5.8 9.6L5.8 13.2L1.8 13.2Z \
+     M10.6 6.2L14.2 6.2L14.2 9.8L10.6 9.8ZM5.8 4.6L8.2 4.6L8.2 11.4L5.8 11.4M8.2 8L10.6 8",
+);
+/// A synth: a wave that changes its shape.
+pub const SYNTH: Icon = Icon(
+    "M1.5 10.5C2.2 4.5 4 2.8 5.2 6C6.2 8.8 6.6 13.2 8.2 13C9.8 12.8 9 3.2 10.6 3.2\
+     L12.2 3.2L12.2 12.6L14.5 12.6",
+);
+/// Music: sections beside each other, and layers below each other.
+pub const MUSIC: Icon = Icon(
+    "M2 2.5L6.6 2.5L6.6 6.6L2 6.6ZM9.4 2.5L14 2.5L14 6.6L9.4 6.6Z\
+     M2 9.4L6.6 9.4L6.6 13.5L2 13.5ZM9.4 9.4L14 9.4L14 13.5L9.4 13.5Z",
+);
+/// Three sliders of a mixer.
+pub const GROUP: Icon = Icon("M3 13.5L3 8M8 13.5L8 2.5M13 13.5L13 6");
+pub const LOWER: Icon = Icon("M8 3L8 12.5M4.2 8.8L8 12.6L11.8 8.8");
+/// Rings that get weaker.
+pub const REACH: Icon = Icon(
+    "M7 8C7 7.45 7.45 7 8 7C8.55 7 9 7.45 9 8C9 8.55 8.55 9 8 9C7.45 9 7 8.55 7 8Z\
+     M5.2 5.2C3.7 6.7 3.7 9.3 5.2 10.8M10.8 5.2C12.3 6.7 12.3 9.3 10.8 10.8\
+     M3.4 3.4C0.9 5.9 0.9 10.1 3.4 12.6M12.6 3.4C15.1 5.9 15.1 10.1 12.6 12.6",
+);
 /// A box with a soft one around it.
 pub const VOLUME: Icon = Icon(
     "M5 5.5L8 4L11 5.5L11 10.5L8 12L5 10.5ZM5 5.5L8 7L11 5.5M8 7L8 12M2 4.5L2 2.5L4 2.5M12 2.5\
@@ -126,6 +157,20 @@ pub const SMOKE: Icon = Icon(
 );
 pub const DUST: Icon = Icon(
     "M4 4L4.8 4M9 2.8L9.8 2.8M12.4 6.4L13.2 6.4M6.6 7.4L7.4 7.4M2.8 10L3.6 10M10 10.4L10.8 10.4M6 13L6.8 13M13 13.2L13.8 13.2",
+);
+pub const FIRE: Icon = Icon(
+    "M8 1.8C8.6 4.6 12.4 6.4 12.4 10C12.4 12.6 10.4 14.2 8 14.2C5.6 14.2 3.6 12.6 3.6 10C3.6 8.2 4.6 7.2 5.4 \
+     6C5.8 7 6.2 7.4 6.8 7.6C7.4 5.6 6.8 3.6 8 1.8M8 14.2C6.8 14.2 6.2 13.2 6.2 12.2C6.2 11 7.4 10.4 8 9.2C8.6 \
+     10.4 9.8 11 9.8 12.2C9.8 13.2 9.2 14.2 8 14.2",
+);
+pub const RAIN: Icon = Icon(
+    "M4.4 9.2C2.8 9.2 1.8 8.2 1.8 6.8C1.8 5.4 2.8 4.4 4.2 4.4C4.6 2.8 6 1.8 7.8 1.8C9.8 1.8 11.2 3 11.6 \
+     4.6C13.2 4.6 14.2 5.6 14.2 7C14.2 8.4 13.2 9.2 11.8 9.2L4.4 9.2M5.4 11.2L4.6 13.8M8.4 11.2L7.6 13.8M11.4 11.2L10.6 \
+     13.8",
+);
+pub const SNOW: Icon = Icon(
+    "M8 1.8L8 14.2M2.6 4.9L13.4 11.1M13.4 4.9L2.6 11.1M6.2 2.8L8 4.4L9.8 2.8M6.2 13.2L8 11.6L9.8 13.2M2.6 7L4.9 \
+     6.2L4.4 3.9M13.4 9L11.1 9.8L11.6 12.1M13.4 7L11.1 6.2L11.6 3.9M2.6 9L4.9 9.8L4.4 12.1",
 );
 pub const SPARKS: Icon = Icon(
     "M8 14.2L8 10.4M6.6 9.4L4.4 6.2M9.4 9.4L11.6 6.2M8 7.6L8 3.4M4.8 11L2.2 10M11.2 11L13.8 10M3.4 \
@@ -177,6 +222,15 @@ pub const ERROR: Icon = Icon(
 pub const EMPTY: Icon = Icon("");
 pub const IMAGE: Icon = Icon("M2 3L14 3L14 13L2 13ZM2 11L6 7L9 10L11 8L14 11M10.2 5.8L10.3 5.8");
 pub const CODE: Icon = Icon("M5.2 4.2L1.6 8L5.2 11.8M10.8 4.2L14.4 8L10.8 11.8M9.1 3L6.9 13");
+/// What players see over the game, and its parts.
+pub const SCREEN: Icon =
+    Icon("M1.8 3L14.2 3L14.2 11L1.8 11ZM5.5 13.5L10.5 13.5M4.5 5.8L8 5.8M4.5 8.2L10 8.2");
+pub const PANEL: Icon = Icon("M2 3L14 3L14 13L2 13ZM2 6L14 6M6.5 6L6.5 13");
+pub const LETTER: Icon = Icon("M3.5 5L3.5 3L12.5 3L12.5 5M8 3L8 13M6 13L10 13");
+pub const BAR: Icon = Icon("M1.8 6L14.2 6L14.2 10L1.8 10ZM8.5 6L8.5 10");
+pub const BUTTON: Icon = Icon("M1.8 4.5L14.2 4.5L14.2 11.5L1.8 11.5ZM5.5 8L10.5 8");
+pub const SLIDER: Icon = Icon("M1.8 6.5L14.2 6.5L14.2 9.5L1.8 9.5ZM1.8 8L9 8M9 4L9 12");
+pub const SWITCH: Icon = Icon("M3 3L13 3L13 13L3 13ZM5.5 8L7.3 10L10.7 6");
 pub const MATERIAL: Icon = Icon(
     "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
      C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM5 7.2 \
@@ -191,6 +245,10 @@ pub const FIT: Icon = Icon(
     "M2.5 6L2.5 2.5L6 2.5M10 2.5L13.5 2.5L13.5 6M13.5 10L13.5 13.5L10 13.5 \
      M6 13.5L2.5 13.5L2.5 10M5.5 5.5L10.5 5.5L10.5 10.5L5.5 10.5Z",
 );
+/// Nothing, where something else is drawn.
+pub const NONE: Icon = Icon("M8 8");
+pub const AGENT: Icon = Icon("M2 3L14 3L14 13L2 13ZM4.6 6L6.8 8L4.6 10M8.4 10.4L11.4 10.4");
+pub const SHELL: Icon = Icon("M3 4.5L6.5 8L3 11.5M8 11.5L13 11.5");
 pub const CLOSE: Icon = Icon("M4 4L12 12M12 4L4 12");
 pub const GEAR: Icon = Icon(
     "M5.8 8C5.8 6.78 6.78 5.8 8 5.8C9.22 5.8 10.2 6.78 10.2 8 \

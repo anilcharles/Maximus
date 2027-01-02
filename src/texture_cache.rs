@@ -15,10 +15,10 @@ use std::{
 use image::RgbaImage;
 
 /// The start of every file. Change it when images are made or compressed in another way.
-const VERSION: &[u8; 8] = b"MXBC7 01";
+const VERSION: &[u8; 8] = b"MXBC7 02";
 const EXTENSION: &str = "bc7";
 /// The most bytes that all files take. The ones that weren't used for the longest time go first.
-const MOST_BYTES: u64 = 2 << 30;
+const MOST_BYTES: u64 = 8 << 30;
 
 pub struct TextureCache {
     folder: PathBuf,
@@ -27,19 +27,27 @@ pub struct TextureCache {
 impl TextureCache {
     /// In the place for files that can be made again, if this computer has one.
     pub fn of_this_computer() -> Option<Self> {
+        Self::of_program(Path::new(match cfg!(target_os = "linux") {
+            true => "maximus",
+            false => "Maximus",
+        }))
+    }
+
+    /// The same for another program, such as an exported game.
+    pub fn of_program(name: &Path) -> Option<Self> {
         let folder = |name| {
             let value = std::env::var_os(name).filter(|value| !value.is_empty());
             value.map(PathBuf::from)
         };
         let base = if cfg!(target_os = "macos") {
-            folder("HOME")?.join("Library/Caches/Maximus")
+            folder("HOME")?.join("Library/Caches").join(name)
         } else if cfg!(windows) {
-            folder("LOCALAPPDATA")?.join("Maximus/cache")
+            folder("LOCALAPPDATA")?.join(name).join("cache")
         } else {
             let cache = folder("XDG_CACHE_HOME");
             cache
                 .or_else(|| Some(folder("HOME")?.join(".cache")))?
-                .join("maximus")
+                .join(name)
         };
         Some(Self::new(base.join("textures")))
     }

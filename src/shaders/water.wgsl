@@ -1,4 +1,6 @@
 //#use clouds
+//#use sun_reaches
+//#use picture_below
 // Draws water on the lit picture, with waves, what is below it and what it mirrors.
 
 @group(0) @binding(1) var<storage, read> waters: array<Object>;
@@ -109,32 +111,6 @@ struct FragmentOutput {
     @location(1) motion: vec2f,
 }
 
-fn sun_reaches(position: vec3f) -> f32 {
-    if !uses(USE_SHADOWS) {
-        return 1.0;
-    }
-    for (var i = 0u; i < CASCADES; i++) {
-        let clip = (views[i + 1u].view_projection * vec4f(position, 1.0)).xyz;
-        let place = clip.xy * vec2f(0.5, -0.5) + 0.5;
-        if all(place > vec2f(0.004)) && all(place < vec2f(0.996)) && clip.z < 1.0 {
-            return textureSampleCompareLevel(shadow_map, shadow_sampler, place, i, clip.z + 0.0005);
-        }
-    }
-    return 1.0;
-}
-
-fn distance_below(uv: vec2f) -> f32 {
-    let size = vec2f(textureDimensions(depth_below));
-    let pixel = vec2u(clamp(uv * size, vec2f(0.0), size - 1.0));
-    return view_distance(textureLoad(depth_below, pixel, 0));
-}
-
-// xy: the place in the picture, z: how far away
-fn on_picture(position: vec3f) -> vec3f {
-    let clip = frame.view_projection * vec4f(position, 1.0);
-    return vec3f(clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5, clip.w);
-}
-
 // What is mirrored of the picture. a: how much of that is known
 fn mirrored(position: vec3f, direction: vec3f, shift: f32) -> vec4f {
     var before = 0.0;
@@ -217,7 +193,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         }
         var sun = vec3f(0.0);
         if uses(USE_SUN) {
-            sun = frame.sun_color.rgb * sun_reaches(in.position + vec3f(0.0, 0.02, 0.0))
+            sun = frame.sun_color.rgb * sun_reaches(in.position + vec3f(0.0, 0.02, 0.0), 0.0005)
                 * cloud_shadow(in.position);
             arrives += sun * max(frame.sun_direction.y, 0.0);
         }

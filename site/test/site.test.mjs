@@ -40,12 +40,37 @@ test('links from the repository to the website exist', () => {
   assert.deepEqual(links.filter((link) => broken(new URL(link).pathname + new URL(link).hash, BASE)), []);
 });
 
-test('every scene has its pictures', () => {
-  for (const scene of ['outdoor', 'night', 'stress'])
-    for (const width of [960, 1920, 3840]) assert.ok(isFile(`${BASE}img/scenes/${scene}-high-${width}.webp`), `${scene} ${width}`);
+test('the summit has its pictures, and the menu leads to pages', () => {
+  for (const width of [960, 1920, 2880, 3840]) assert.ok(isFile(`${BASE}img/scenes/mountains-high-${width}.webp`), `${width}`);
+  const menu = pages.get(BASE).match(/<nav aria-label="Main">([\s\S]*?)<\/nav>/)[1];
+  for (const [, link] of menu.matchAll(/ href="([^"]+)"/g)) assert.ok(!link.includes('#'), link);
 });
 
-test('the Assets page offers every file of every model, and has what the viewer loads', () => {
+test('the menu and the front page lead to the downloads, one for each system', () => {
+  for (const page of [BASE, `${BASE}docs/`]) assert.ok(pages.get(page).includes(`href="${BASE}download/"`), page);
+  const workflow = read('.github/workflows/release.yml');
+  const page = pages.get(BASE + 'download/');
+  const files = [...read('site/src/release.ts').matchAll(/ file: '(maximus-([a-z0-9-]+)\.[a-z.]+)'/g)];
+  assert.equal(files.length, 3);
+  for (const [, , name] of files) assert.ok(workflow.includes(`{ name: ${name},`), name);
+  // The files of a version, and a word for each that is missing or still being built. Or that there is none yet.
+  const offered = files.filter(([, file]) => page.includes(`/${file}"`)).length;
+  if (offered) assert.equal(offered + page.split('Not available in this version').length - 1, files.length);
+  else assert.ok(page.includes('The first version is not out yet'));
+});
+
+test('every feature has a page, which the list of features shows', () => {
+  const ids = [...read('site/src/features.ts').matchAll(/ id: '([^']+)'/g)].map((m) => m[1]);
+  assert.ok(ids.length);
+  for (const id of ids) {
+    assert.ok(pages.has(`${BASE}features/${id}/`), id);
+    assert.ok(pages.get(BASE + 'features/').includes(`href="${BASE}features/${id}/"`), id);
+  }
+});
+
+// The page is off as long as its file is called _assets.astro.
+const off = !fs.existsSync(path.join(root, 'src/pages/assets.astro')) && 'the Assets page is off';
+test('the Assets page offers every file of every model, and has what the viewer loads', { skip: off }, () => {
   const { tag, viewer, models } = JSON.parse(read('site/src/models.json'));
   assert.equal(read('site/public/shade/version.txt'), viewer, 'run models/shade.mjs: the shadows belong to another version of the models');
   const page = pages.get(BASE + 'assets/');

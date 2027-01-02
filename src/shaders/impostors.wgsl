@@ -21,7 +21,7 @@ const MARGIN = 1.06;
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
 @group(0) @binding(3) var<storage, read> impostors: array<Impostor>;
-@group(0) @binding(4) var<storage, read> stand_ins: array<u32>;
+@group(0) @binding(4) var<storage, read> stand_ins: array<StandIn>;
 @group(0) @binding(5) var<uniform> view: View;
 @group(0) @binding(6) var<storage, read_write> count: Count;
 @group(0) @binding(7) var<storage, read_write> found: array<u32>;
@@ -47,19 +47,20 @@ struct Count {
 
 // The ball around what an object shows as an impostor. Its radius is 0 if the object has none in this frame.
 fn ball_of(id: u32) -> vec4f {
-    if id >= arrayLength(&objects) || stand_ins[id] == 0u {
+    if id >= arrayLength(&objects) || stand_ins[id].impostor == 0u {
         return vec4f(0.0);
     }
     let object = objects[id];
-    let impostor = impostors[stand_ins[id] - 1u];
+    let impostor = impostors[stand_ins[id].impostor - 1u];
     let center = transform_point(object.model, impostor.center);
     let radius = impostor.radius * largest_scale(object.model);
-    if !is_impostor(stand_ins[id], center, radius) {
+    if !is_impostor(stand_ins[id].impostor, center, radius) {
         return vec4f(0.0);
     }
     if uses(USE_CULLING) {
+        let reach = radius + sway_reach(object, center, radius);
         for (var i = 0u; i < 6u; i++) {
-            if dot(view.planes[i], vec4f(center, 1.0)) < -radius {
+            if dot(view.planes[i], vec4f(center, 1.0)) < -reach {
                 return vec4f(0.0);
             }
         }
@@ -102,7 +103,7 @@ fn vs_main(
 ) -> VertexOutput {
     let number = chosen[instance];
     let object = objects[number];
-    let impostor = impostors[stand_ins[number] - 1u];
+    let impostor = impostors[stand_ins[number].impostor - 1u];
     let center = transform_point(object.model, impostor.center);
     let radius = impostor.radius * largest_scale(object.model);
     let to_camera = frame.camera_position.xyz - center;
@@ -136,7 +137,9 @@ fn vs_main(
     }
 
     var out: VertexOutput;
-    out.clip_position = frame.view_projection * vec4f(world, 1.0);
+    // The picture leans with the wind, as far as the mesh bends at its top and bottom.
+    let leaning = swayed(object, object.model, world, frame.jitter.z);
+    out.clip_position = frame.view_projection * vec4f(leaning, 1.0);
     out.object = number;
     out.eye = eye;
     out.at = columns * (world - center) * inverse;
@@ -170,7 +173,7 @@ fn noise(pixel: vec2f) -> f32 {
 @fragment
 fn fs_main(in: VertexOutput) -> FragmentOutput {
     let object = objects[in.object];
-    let impostor = impostors[stand_ins[in.object] - 1u];
+    let impostor = impostors[stand_ins[in.object].impostor - 1u];
     let ray = in.at - in.eye;
     let edge = 0.5 * exp2(ceil(in.level)) / f32(IMPOSTOR_TILE);
     var color = vec4f(0.0);
@@ -235,9 +238,11 @@ fn fs_main(in: VertexOutput) -> FragmentOutput {
     // A little closer to the light, because the mesh casts the shadow and isn't exactly here.
     let surface = in.eye + ray * (far / color.a) + normalize(normal) * 0.03;
     let place = impostor.center + surface * impostor.radius;
-    let clip = frame.view_projection * vec4f(transform_point(object.model, place), 1.0);
-    let previous = frame.previous_view_projection
-        * vec4f(transform_point(object.previous_model, place), 1.0);
+    let world = swayed(object, object.model, transform_point(object.model, place), frame.jitter.z);
+    let before = swayed(object, object.previous_model,
+        transform_point(object.previous_model, place), frame.wind.z);
+    let clip = frame.view_projection * vec4f(world, 1.0);
+    let previous = frame.previous_view_projection * vec4f(before, 1.0);
     let material = materials[object.material];
     var out: FragmentOutput;
     out.depth = clip.z / clip.w;

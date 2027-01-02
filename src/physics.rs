@@ -1,20 +1,31 @@
 //! Objects that fall and collide while a scene plays, with the library Rapier.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     f32::consts::TAU,
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use glam::{Mat4, Quat, Vec3, vec3};
 use rapier3d::{
-    control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
-    parry::shape::{ConvexPolyhedron, TriMesh},
+    control::{
+        CharacterAutostep, CharacterLength, EffectiveCharacterMovement,
+        KinematicCharacterController,
+    },
+    parry::{
+        query::ShapeCastOptions,
+        shape::{self, ConvexPolyhedron, TriMesh},
+    },
     prelude::{
         ActiveCollisionTypes, CoefficientCombineRule, Collider, ColliderBuilder, Group,
-        InteractionGroups, InteractionTestMode, PhysicsWorld, Pose, QueryFilter, Ray,
-        RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation, SharedShape,
+        InteractionGroups, InteractionTestMode, PhysicsWorld, Pose, QueryFilter, QueryPipeline,
+        Ray, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation, SharedShape,
         Vector,
     },
 };
@@ -23,13 +34,19 @@ use crate::{
     animation::{Animated, Moves, Property},
     document::{Body, Document, Library, Object, Shape},
     game::Game,
+    limbs::Limbs,
+    ragdoll::{LIMBS, Ragdoll},
+    routes::{Route, Routes, Size},
     scene::{Motion, Placed, Scene},
     solid::SharedSolid,
+    sound_walls::{Piece, Solids},
+    surfaces::SoundsLike,
     terrain::SharedTerrain,
 };
 
 /// Steps are always this long, so that a slow computer gets the same result as a fast one.
 pub const STEP: f32 = 1.0 / 60.0;
+static STARTS: AtomicU64 = AtomicU64::new(0);
 /// Half of how thick a plane is, downwards from what is seen.
 const PLANE: f32 = 0.05;
 /// How far the surface that others collide with can be from the one that is seen.
@@ -42,6 +59,12 @@ const MOST_TRIANGLES: usize = 2_000_000;
 const APART: u32 = 6;
 /// Whatever a script moves further in one step was put there. It didn't go through what is between.
 const JUMP: f32 = 1.0;
+
+/// How far what walks stays away from everything else.
+const GAP: f32 = 0.02;
+/// How high and how deep a step is that it can go up, in meters.
+const STEP_HEIGHT: f32 = 0.35;
+const STEP_WIDTH: f32 = 0.2;
 
 /// Something that falls, or that a script moves.
 struct Falling {
@@ -70,6 +93,8 @@ impl Pushing {
     }
 }
 
+/// A world in which objects fall, push each other and are found by rays, for one run of a scene. Objects
+/// are known by their place in the list of the document. What generators place comes after those.
 pub struct Physics {
     world: PhysicsWorld,
     /// For each object of the document, if it falls.
@@ -88,13 +113,80 @@ pub struct Physics {
     time: f32,
     /// How long one step takes, evened out.
     cost: Duration,
+    /// A new one for every start.
+    number: u64,
+    surfaces: HashMap<RigidBodyHandle, SoundsLike>,
+    routes: Routes,
+    /// The bodies that nothing holds up, by the object that they belong to.
+    lying: BTreeMap<usize, Ragdoll>,
+}
+
+/// How much higher the step is that something would stand on a little further ahead, if there is one and
+/// room for it.
+fn step_up(
+    queries: &QueryPipeline,
+    shape: &dyn shape::Shape,
+    from: &Pose,
+    ahead: Vector,
+) -> Option<f32> {
+    let (from, turn) = (from.translation, from.rotation);
+    let cast = |from: Vector, way: Vector, far: f32| {
+        let options = ShapeCastOptions {
+            target_distance: GAP,
+            stop_at_penetration: false,
+            max_time_of_impact: far,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let from = Pose::from_parts(from, turn);
+        queries.cast_shape(&from, way, shape, options)
+    };
+    let (high, far) = (STEP_HEIGHT + GAP, STEP_WIDTH + GAP);
+    let (up, ahead) = (Vector::new(0.0, 1.0, 0.0), ahead.normalize());
+    let above = from + up * high;
+    if cast(from, up, high).is_some() || cast(above, ahead, far).is_some() {
+        return None;
+    }
+    let (_, hit) = cast(above + ahead * far, -up, high)?;
+    let is_floor = hit.normal1.y > 50_f32.to_radians().cos();
+    is_floor.then_some(high - hit.time_of_impact)
+}
+
+/// Where something lies on something else.
+pub struct Contact {
+    pub object: usize,
+    pub ground: usize,
+    pub points: Vec<Vec3>,
+    /// Of a ball.
+    pub radius: Option<f32>,
+    pub has_corners: bool,
+    pub turn: Quat,
+}
+
+/// A body that lies or falls.
+pub struct Lies {
+    pub object: usize,
+    /// Where its limbs are.
+    pub places: Vec<(Vec3, Quat)>,
+    pub lowest: f32,
+}
+
+/// Everything but what lies around.
+const STANDING: InteractionGroups = InteractionGroups::new(
+    Group::ALL,
+    Group::ALL.difference(LIMBS),
+    InteractionTestMode::And,
+);
+
+fn is_limb(collider: &Collider) -> bool {
+    collider.collision_groups().memberships == LIMBS
 }
 
 impl Physics {
-    /// Nothing if no object moves and none has a script, because then nothing can happen.
+    /// Nothing if no object moves and none has a script or a sound, because then nothing can happen.
     pub fn new(document: &Document, library: &Library) -> Option<Self> {
         let falls = |object: &Object| {
             object.body == Body::Moving
+                && object.attached.is_none()
                 && !object.hidden
                 && !matches!(
                     object.shape,
@@ -104,15 +196,26 @@ impl Physics {
                         | Shape::Smoke
                         | Shape::Dust
                         | Shape::Sparks
+                        | Shape::Fire
+                        | Shape::Rain
+                        | Shape::Snow
                         | Shape::Camera
                         | Shape::Sun
                         | Shape::Sky
                         | Shape::Generator
                         | Shape::Terrain
                         | Shape::Volume
+                        | Shape::Sound
                 )
         };
-        let scripted = document.has_running_scripts();
+        // Walls muffle sounds, so those have to know what is where too.
+        let heard = |object: &Object| object.sounds().next().is_some();
+        // What walks over soft ground has to find it.
+        let soft = document
+            .objects
+            .iter()
+            .any(|object| object.softness() > 0.0);
+        let scripted = soft || document.has_running_scripts() || document.objects.iter().any(heard);
         if !scripted && !document.objects.iter().any(falls) {
             return None;
         }
@@ -124,34 +227,44 @@ impl Physics {
         let mut hulls = Hulls::default();
         let made = library.all_made(document);
         let made = made.iter().flat_map(|made| &made.objects);
-        // Each size of a mesh needs its own triangles, so thousands of sizes become a few. None is
-        // off by more than 3%.
-        let made = made.map(|object| Object {
-            scale: object
-                .scale
-                .map(|side| ((side.log2() * 12.0).round() / 12.0).exp2()),
-            ..object.clone()
-        });
-        let made: Vec<_> = made.collect();
+        let mut surfaces = HashMap::new();
         let mut bodies = vec![None; document.objects.len()];
         let count = if scripted { bodies.len() } else { 0 };
-        for (index, object) in document.objects.iter().chain(&made).enumerate() {
+        for (index, object) in document.objects.iter().chain(made).enumerate() {
             falling.push(None);
             // A script can find, move and touch everything that has a place in the list.
             let is_scripted = index < count;
-            let is_missing = object.hidden || object.body == Body::None;
+            let is_missing =
+                object.hidden || object.body == Body::None || object.attached.is_some();
             if is_missing && !is_scripted {
                 continue;
             }
+            let rounded;
+            let object = match index < document.objects.len() {
+                true => object,
+                false => {
+                    rounded = with_rounded_size(object);
+                    &rounded
+                }
+            };
             // Keys can say that it starts somewhere else.
             let object = &document.posed(object, Moves::Game, 0.0);
-            let collider = collider(object, library, &mut hulls);
+            let mut collider = collider(object, library, &mut hulls);
+            if let Some(collider) = collider.as_mut().filter(|_| object.softness() > 0.0) {
+                // What stands on it is a bit lower than the surface that is seen.
+                let down =
+                    object.turn().inverse() * Vec3::NEG_Y * object.softness() * crate::tracks::SUNK;
+                collider.position.translation += Vector::from_array(down.to_array());
+            }
             if collider.is_none() && !is_scripted {
                 continue;
             }
             // A terrain never falls. It only moves with keys and scripts.
-            let moves =
-                object.body == Body::Moving && object.shape != Shape::Terrain && collider.is_some();
+            let is_held = is_scripted && library.hold(document, object).is_some();
+            let moves = object.body == Body::Moving
+                && !is_held
+                && object.shape != Shape::Terrain
+                && collider.is_some();
             let animated = Animated::new(document, object, Moves::Game)
                 .filter(|animated| animated.changes(&[Property::Location, Property::Rotation]));
             let pushes = animated.is_some() || object.motion().is_some();
@@ -170,6 +283,7 @@ impl Physics {
                 bodies[index] = Some(handle);
             }
             if let Some(collider) = collider {
+                surfaces.insert(handle, SoundsLike::of(document, object));
                 let collider = match moves {
                     true => collider.mass(object.mass),
                     false => collider,
@@ -182,7 +296,7 @@ impl Physics {
                     // Without a body nothing is stopped, but scripts hear of it.
                     let kinds = ActiveCollisionTypes::all() - ActiveCollisionTypes::FIXED_FIXED;
                     collider = (collider.user_data(index as u128 + 1))
-                        .sensor(object.body == Body::None)
+                        .sensor(object.body == Body::None || is_held)
                         .active_collision_types(kinds);
                 }
                 (world.colliders).insert_with_parent(collider, handle, &mut world.bodies);
@@ -220,7 +334,34 @@ impl Physics {
             steps: 0,
             time: 0.0,
             cost: Duration::ZERO,
+            number: STARTS.fetch_add(1, Ordering::Relaxed),
+            surfaces,
+            routes: Routes::default(),
+            lying: BTreeMap::new(),
         })
+    }
+
+    /// Something is in a hand now, or no longer, and then it is solid again and falls if it should.
+    /// While it is held, it goes through others, but scripts hear whom it touches.
+    pub fn hold(&mut self, index: usize, is_held: bool, body: Body) {
+        let Some(handle) = self.handle(index) else {
+            return;
+        };
+        if is_held {
+            self.take_over(index);
+        }
+        let falls = body == Body::Moving && !is_held;
+        let own = &mut self.world.bodies[handle];
+        own.set_body_type(
+            match falls {
+                true => RigidBodyType::Dynamic,
+                false => RigidBodyType::KinematicPositionBased,
+            },
+            true,
+        );
+        for collider in own.colliders().to_vec() {
+            self.world.colliders[collider].set_sensor(is_held || body == Body::None);
+        }
     }
 
     /// Goes on until `time`, in seconds since the start.
@@ -235,6 +376,9 @@ impl Physics {
         for falling in self.falling.iter_mut().flatten() {
             falling.before = place_of(&self.world.bodies, falling.handle);
         }
+        // What an animation moves, or what turns or circles all the time, is no wall.
+        let moving = self.pushing.iter().map(|pushing| pushing.handle);
+        self.routes.step(&self.world, &self.bodies, moving);
     }
 
     fn end_step(&mut self) {
@@ -244,6 +388,9 @@ impl Physics {
             self.world.bodies[pushing.handle].set_next_kinematic_position(next);
         }
         self.world.step();
+        for body in self.lying.values_mut() {
+            body.settle(&mut self.world);
+        }
         self.time += STEP;
         let took = start.elapsed();
         self.cost = match self.cost {
@@ -289,6 +436,47 @@ impl Physics {
         Some(Box::new(Placed::new(index, position, place)))
     }
 
+    /// Where things that fall lie on others, or roll over them, after the last step. Not for what rests.
+    pub fn contacts(&self) -> Vec<Contact> {
+        let world = &self.world;
+        let index = |collider: &Collider| (collider.user_data as usize).checked_sub(1);
+        let mut found = Vec::new();
+        for pair in (world.contact_pairs()).filter(|pair| pair.has_any_active_contact()) {
+            let colliders = [pair.collider1, pair.collider2].map(|one| world.colliders.get(one));
+            let [Some(a), Some(b)] = colliders else {
+                continue;
+            };
+            // On the second of them, in the world.
+            let points = pair.manifolds().iter().flat_map(|one| {
+                let place = b.position() * one.subshape_pos2().copied().unwrap_or_default();
+                let near = one.points.iter().filter(|point| point.dist < 0.02);
+                near.map(move |point| place * point.local_p2)
+            });
+            let points: Vec<_> = points
+                .map(|point| Vec3::from_array(point.to_array()))
+                .collect();
+            for (own, other) in [(a, b), (b, a)] {
+                let body = own.parent().and_then(|body| world.bodies.get(body));
+                let Some(body) = body.filter(|body| body.is_dynamic() && !body.is_sleeping())
+                else {
+                    continue;
+                };
+                let (Some(object), Some(ground)) = (index(own), index(other)) else {
+                    continue;
+                };
+                found.push(Contact {
+                    object,
+                    ground,
+                    points: points.clone(),
+                    radius: own.shape().as_ball().map(|ball| ball.radius),
+                    has_corners: own.shape().as_cuboid().is_some(),
+                    turn: place_from(body.position()).1,
+                });
+            }
+        }
+        found
+    }
+
     /// Notes which objects began to touch in the last step.
     fn find_touched(&mut self) {
         self.steps += 1;
@@ -323,12 +511,15 @@ impl Physics {
         self.touched.sort_unstable();
     }
 
+    /// The pairs that began to touch in the last step, the lower number first.
     pub fn touched(&self) -> &[(usize, usize)] {
         &self.touched
     }
 
     fn handle(&self, index: usize) -> Option<RigidBodyHandle> {
-        *self.bodies.get(index)?
+        // Without scripts, only what falls is known by its place in the list.
+        let falls = || Some(self.falling.get(index)?.as_ref()?.handle);
+        self.bodies.get(index).copied().flatten().or_else(falls)
     }
 
     /// Where an object is after the last step, or where a script just put it.
@@ -377,6 +568,7 @@ impl Physics {
         Some(is_new)
     }
 
+    /// In meters per second.
     pub fn velocity(&self, index: usize) -> Vec3 {
         let handle = self.handle(index);
         handle.map_or(Vec3::ZERO, |handle| {
@@ -396,7 +588,13 @@ impl Physics {
         }
     }
 
+    /// A short hit, in kilograms times meters per second: heavy things get slower than light ones. Does
+    /// nothing to what can't fall.
     pub fn push(&mut self, index: usize, push: Vec3) {
+        if let Some(body) = self.lying.get(&index) {
+            body.push(&mut self.world, push);
+            return;
+        }
         if let Some(body) = self.falling_body(index) {
             body.apply_impulse(Vector::from_array(push.to_array()), true);
         }
@@ -412,6 +610,7 @@ impl Physics {
             body.set_body_type(RigidBodyType::KinematicPositionBased, true);
         }
         let from = *body.next_position();
+        self.routes.walks(handle);
         let way = Vector::from_array((velocity * STEP).to_array());
         let collider = body.colliders().first().copied();
         let shape = collider.map(|collider| &self.world.colliders[collider]);
@@ -420,7 +619,8 @@ impl Physics {
             self.world.bodies[handle].set_next_kinematic_position(to);
             return Some((false, is_new));
         };
-        let groups = collider.collision_groups();
+        let mut groups = collider.collision_groups();
+        groups.filter -= LIMBS;
         let (shape, mass) = (collider.shared_shape().clone(), 60.0);
         let own = collider
             .position_wrt_parent()
@@ -437,10 +637,10 @@ impl Physics {
             false => SharedShape::cuboid(half.x, half.y, half.z),
         };
         let walker = KinematicCharacterController {
-            offset: CharacterLength::Absolute(0.02),
+            offset: CharacterLength::Absolute(GAP),
             autostep: Some(CharacterAutostep {
-                max_height: CharacterLength::Absolute(0.35),
-                min_width: CharacterLength::Absolute(0.2),
+                max_height: CharacterLength::Absolute(STEP_HEIGHT),
+                min_width: CharacterLength::Absolute(STEP_WIDTH),
                 include_dynamic_bodies: false,
             }),
             snap_to_ground: Some(CharacterLength::Absolute(0.25)),
@@ -456,7 +656,55 @@ impl Physics {
         let world = &mut self.world;
         let queries = world.query_pipeline_with_filter(filter());
         let start = from * own;
-        let moved = walker.move_shape(STEP, &queries, &*shape, &start, way, |hit| hits.push(hit));
+        let mut moved =
+            walker.move_shape(STEP, &queries, &*shape, &start, way, |hit| hits.push(hit));
+        // The way down that keeps it on the floor takes from the way ahead: it slides back on a slope, gets
+        // stuck at stairs when it is slow, and stops for good on a level floor whose normal is rounded to a
+        // bit less than 1. Along the floor it goes as far as it should, and it snaps to the floor anyway.
+        let level = way.with_y(0.0);
+        let missing = |moved: &EffectiveCharacterMovement| {
+            (moved.translation.with_y(0.0) - level).length() / level.length()
+        };
+        if way.y < 0.0 && level.length() > 1e-5 && missing(&moved) > 0.01 {
+            let normals = hits.iter().map(|hit| hit.hit.normal1);
+            let floor = normals.filter(|normal| normal.y > walker.max_slope_climb_angle.cos());
+            if let Some(floor) = floor.max_by(|a, b| a.y.total_cmp(&b.y)) {
+                let along = level.with_y(-floor.dot(level) / floor.y);
+                let mut others = Vec::new();
+                let other = walker.move_shape(STEP, &queries, &*shape, &start, along, |hit| {
+                    others.push(hit);
+                });
+                if other.grounded && missing(&other) < missing(&moved) {
+                    (moved, hits) = (other, others);
+                }
+            }
+            // Rapier only gets those up a step that reach far enough onto it at once. Others slide off its
+            // edge again, so they stay as high as the step until they are on it.
+            let filter = QueryFilter::exclude_dynamic().exclude_sensors();
+            let filter = filter.exclude_rigid_body(handle).groups(groups);
+            let fixed = world.query_pipeline_with_filter(filter);
+            if missing(&moved) > 0.3
+                && let Some(up) = step_up(&fixed, &*shape, &start, level)
+            {
+                // What is loose counts here, so that nobody goes into it.
+                let options = ShapeCastOptions {
+                    target_distance: GAP / 2.0,
+                    max_time_of_impact: 1.0,
+                    ..ShapeCastOptions::default()
+                };
+                let all = world.query_pipeline_with_filter(QueryFilter {
+                    groups: Some(groups),
+                    ..QueryFilter::default()
+                        .exclude_sensors()
+                        .exclude_rigid_body(handle)
+                });
+                let higher = Pose::from_translation(Vector::new(0.0, up, 0.0)) * start;
+                if all.cast_shape(&higher, level, &*shape, options).is_none() {
+                    moved.translation = level.with_y(up);
+                    moved.grounded = true;
+                }
+            }
+        }
         let mut queries = world.broad_phase.as_query_pipeline_mut(
             world.narrow_phase.query_dispatcher(),
             &mut world.bodies,
@@ -478,6 +726,161 @@ impl Physics {
         Some((moved.grounded, is_new))
     }
 
+    /// How high the floor is that an object stands on: where its lowest point is, or would be if it stood.
+    /// What walks stays a little above the floor.
+    pub fn floor_of(&self, index: usize, walks: bool) -> Option<f32> {
+        let (at, _) = self.place_now(index)?;
+        let body = &self.world.bodies[self.handle(index)?];
+        let collider = &self.world.colliders[*body.colliders().first()?];
+        let around = collider.shape().compute_local_aabb();
+        let own = collider.position_wrt_parent();
+        let middle = own.map_or(0.0, |own| own.translation.y) + around.center().y;
+        let gap = if walks { GAP } else { 0.0 };
+        Some(at.y + middle - around.half_extents().y - gap)
+    }
+
+    /// How high the first thing is that a ray down hits, and which way it looks. Crowds and bodies don't
+    /// count, and neither does anything that the ray starts in.
+    pub fn ground(&self, from: Vec3, far: f32, without: usize) -> Option<(f32, Vec3)> {
+        let ray = Ray::new(
+            Vector::from_array(from.to_array()),
+            Vector::new(0.0, -1.0, 0.0),
+        );
+        let mut groups = STANDING;
+        groups.filter -= Group::GROUP_2;
+        let mut filter = QueryFilter::default().exclude_sensors().groups(groups);
+        if let Some(own) = self.handle(without) {
+            filter = filter.exclude_rigid_body(own);
+        }
+        let queries = self.world.query_pipeline_with_filter(filter);
+        let (_, hit) = queries.cast_ray_and_get_normal(&ray, far, true)?;
+        let normal = Vec3::from_array(hit.normal.to_array());
+        let is_inside = hit.time_of_impact <= 0.0;
+        (!is_inside && normal.is_finite()).then_some((from.y - hit.time_of_impact, normal))
+    }
+
+    /// Nothing holds an object up any more: its limbs fall from where they are now, with the speed that they
+    /// had since `before`. Returns what `take_over` does.
+    pub fn collapse(
+        &mut self,
+        index: usize,
+        limbs: &Limbs,
+        [places, before]: [&[(Vec3, Quat)]; 2],
+        size: f32,
+    ) -> Option<bool> {
+        if self.lying.contains_key(&index) {
+            return Some(false);
+        }
+        let is_new = self.take_over(index)?;
+        let handle = self.handle(index)?;
+        let falls = self.world.bodies[handle].is_dynamic();
+        self.set_solid(index, false);
+        let mut body = Ragdoll::new(&mut self.world, limbs, places, before, size);
+        body.falls = falls;
+        self.lying.insert(index, body);
+        Some(is_new)
+    }
+
+    /// Takes the limbs away again, and the object is solid as before.
+    pub fn get_up(&mut self, index: usize) -> bool {
+        let Some(body) = self.lying.remove(&index) else {
+            return false;
+        };
+        let falls = body.falls;
+        body.remove(&mut self.world);
+        self.set_solid(index, true);
+        if falls && let Some(handle) = self.handle(index) {
+            self.world.bodies[handle].set_body_type(RigidBodyType::Dynamic, true);
+        }
+        true
+    }
+
+    pub fn is_lying(&self, index: usize) -> bool {
+        self.lying.contains_key(&index)
+    }
+
+    /// Everything that lies or falls.
+    pub fn all_lying(&self) -> Vec<Lies> {
+        let all = self.lying.iter().map(|(&index, body)| {
+            let places = body.places(&self.world);
+            Lies {
+                object: index,
+                lowest: body.lowest(&places),
+                places,
+            }
+        });
+        all.collect()
+    }
+
+    /// Another object has the body from now on.
+    pub fn give_body(&mut self, from: usize, to: usize) {
+        if let Some(body) = self.lying.remove(&from) {
+            self.take_over(to);
+            self.set_solid(to, false);
+            self.lying.insert(to, body);
+        }
+    }
+
+    /// Lets an object go where its body lies. Call it after a step.
+    pub fn lay(&mut self, index: usize, position: Vec3) {
+        if let Some(handle) = self.handle(index) {
+            let body = &mut self.world.bodies[handle];
+            let to = Pose::from_parts(Vector::from_array(position.to_array()), *body.rotation());
+            body.set_position(to, false);
+            if body.is_kinematic() {
+                body.set_next_kinematic_position(to);
+            }
+        }
+    }
+
+    fn set_solid(&mut self, index: usize, is_solid: bool) {
+        let Some(handle) = self.handle(index) else {
+            return;
+        };
+        let body = &mut self.world.bodies[handle];
+        if body.is_dynamic() {
+            body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        }
+        for collider in body.colliders().to_vec() {
+            self.world.colliders[collider].set_enabled(is_solid);
+        }
+    }
+
+    /// Where something that walks has to go next to get to a place without bumping into what stands
+    /// around.
+    pub fn way(&mut self, index: usize, to: Vec3) -> Route {
+        let Some((at, _)) = self.place_now(index) else {
+            return Route::None;
+        };
+        let Some(handle) = self.handle(index) else {
+            return Route::None;
+        };
+        // Nobody is in their own way.
+        self.routes.walks(handle);
+        let body = &self.world.bodies[handle];
+        let collider = body.colliders().first();
+        let collider = collider.map(|&collider| &self.world.colliders[collider]);
+        let (size, feet) = match collider {
+            Some(collider) => {
+                let around = collider.shape().compute_local_aabb();
+                let own = collider.position_wrt_parent();
+                let middle = own.map_or(0.0, |own| own.translation.y) + around.center().y;
+                let half = around.half_extents();
+                let size = Size::new(half.x.min(half.z), half.y * 2.0);
+                (size, half.y - middle)
+            }
+            None => (Size::new(0.3, 1.0), 0.0),
+        };
+        let from = at - Vec3::Y * (feet - 0.1);
+        let route = self.routes.find(&self.world, size, from, to);
+        self.routes.tidy();
+        match route {
+            // As high above the floor as it is itself.
+            Route::Next(next) if next != to => Route::Next(next + Vec3::Y * feet),
+            route => route,
+        }
+    }
+
     /// Others of the crowd no longer stop it. Game scripts keep them apart, and in a large crowd
     /// looking for every touch would take most of the time.
     pub fn join_crowd(&mut self, index: usize) {
@@ -495,6 +898,7 @@ impl Physics {
         self.scales.get(index).copied().unwrap_or(Vec3::ONE)
     }
 
+    /// Makes something larger or smaller while the game runs. Returns what `take_over` does.
     pub fn set_scale(&mut self, index: usize, scale: Vec3) -> Option<bool> {
         let is_new = self.take_over(index)?;
         // Nothing can grow back from nothing.
@@ -526,49 +930,74 @@ impl Physics {
         }
     }
 
+    pub fn is_hidden(&self, index: usize) -> bool {
+        let handle = self.handle(index);
+        handle.is_some_and(|handle| !self.world.bodies[handle].is_enabled())
+    }
+
     pub fn remove(&mut self, index: usize) {
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
+            self.routes.forget(handle);
+            self.surfaces.remove(&handle);
+            if let Some(body) = self.lying.remove(&index) {
+                body.remove(&mut self.world);
+            }
             self.falling[index] = None;
             self.pushing.retain(|pushing| pushing.handle != handle);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
         }
     }
 
-    /// Adds another one of an object behind the last one of the document.
-    pub fn copy(&mut self, index: usize) -> Option<()> {
-        let from = self.handle(index)?;
-        let new = self.bodies.len();
+    /// Adds another one of an object at a place of the document's list: behind the last one, or where
+    /// one was that is gone.
+    pub fn copy(&mut self, index: usize, to: usize) {
+        if to >= self.bodies.len() {
+            self.bodies.push(None);
+            self.scales.push(Vec3::ONE);
+            // What generators place comes after the objects of the document.
+            self.falling.insert(to, None);
+        }
+        self.scales[to] = self.scales[index];
+        let (Some(from), Some(place)) = (self.handle(index), self.place_now(index)) else {
+            return;
+        };
         let body = &self.world.bodies[from];
-        let place = self.place_now(index)?;
         let colliders = body.colliders().iter();
         let colliders = colliders.map(|&collider| self.world.colliders[collider].clone());
         let colliders: Vec<_> = colliders.collect();
-        let copy = RigidBodyBuilder::new(body.body_type())
+        // The copy of someone who lies stands.
+        let lies = self.lying.get(&index);
+        let kind = match lies.is_some_and(|lies| lies.falls) {
+            true => RigidBodyType::Dynamic,
+            false => body.body_type(),
+        };
+        let copy = RigidBodyBuilder::new(kind)
             .pose(pose(place))
             .linvel(body.linvel())
             .angvel(body.angvel())
             .ccd_enabled(body.is_ccd_enabled());
         let handle = self.world.bodies.insert(copy);
         for mut collider in colliders {
-            collider.user_data = new as u128 + 1;
+            collider.user_data = to as u128 + 1;
+            if lies.is_some() {
+                collider.set_enabled(true);
+            }
             self.world.insert_collider(collider, Some(handle));
         }
-        let scale = self.scales[index];
-        self.bodies.push(Some(handle));
-        self.scales.push(scale);
-        let falling = self.falling[index].is_some().then_some(Falling {
+        self.bodies[to] = Some(handle);
+        if let Some(like) = self.surfaces.get(&from) {
+            self.surfaces.insert(handle, *like);
+        }
+        self.falling[to] = self.falling[index].is_some().then_some(Falling {
             handle,
-            scale,
+            scale: self.scales[index],
             before: place,
         });
         let pushing = self.pushing.iter().find(|pushing| pushing.handle == from);
         if let Some(pushing) = pushing.cloned() {
             self.pushing.push(Pushing { handle, ..pushing });
         }
-        // What generators place comes after the objects of the document.
-        self.falling.insert(new, falling);
-        Some(())
     }
 
     /// The first object that a ray hits, where, which way its surface looks, and how far that is.
@@ -584,23 +1013,110 @@ impl Physics {
             Vector::from_array(from.to_array()),
             Vector::from_array(way.to_array()),
         );
-        let mut filter = QueryFilter::default().exclude_sensors();
+        let mut filter = QueryFilter::default().exclude_sensors().groups(STANDING);
         if let Some(own) = without.and_then(|index| self.handle(index)) {
             filter = filter.exclude_rigid_body(own);
         }
         let queries = self.world.query_pipeline_with_filter(filter);
         let (collider, hit) = queries.cast_ray_and_get_normal(&ray, far, true)?;
         let index = (self.world.colliders[collider].user_data as usize).checked_sub(1);
+        // Some models give a normal that is no number.
         let normal = Vec3::from_array(hit.normal.to_array());
+        let normal = match normal.is_finite() {
+            true => normal,
+            false => -way.normalize_or_zero(),
+        };
         Some((index, normal, hit.time_of_impact))
+    }
+
+    /// Changes when something solid comes, goes, gets another shape or starts to move. `without` doesn't count.
+    pub fn looks_of_solids(&self, without: Option<usize>) -> u64 {
+        let mut looks = DefaultHasher::new();
+        (self.number, without).hash(&mut looks);
+        let colliders = self.world.colliders.iter();
+        for (handle, collider) in colliders.filter(|(_, collider)| !is_limb(collider)) {
+            let body = collider.parent().map(|body| &self.world.bodies[body]);
+            let moves = body.is_some_and(|body| !body.is_fixed());
+            let is_there = body.is_none_or(|body| body.is_enabled()) && !collider.is_sensor();
+            let shape = Arc::as_ptr(&collider.shared_shape().0).cast::<u8>();
+            (handle, moves, is_there, shape).hash(&mut looks);
+        }
+        looks.finish()
+    }
+
+    /// Everything solid, for sounds that come back from it. At most so many of them can move.
+    pub fn solids(&self, without: Option<usize>, most: usize) -> Solids {
+        let without = without.and_then(|index| self.handle(index));
+        let mut solids = Solids::default();
+        for (handle, body) in self.world.bodies.iter() {
+            if !body.is_enabled() || Some(handle) == without {
+                continue;
+            }
+            let like = self.surfaces.get(&handle).copied().unwrap_or_default();
+            let colliders = body.colliders().iter();
+            let colliders = colliders.map(|&collider| &self.world.colliders[collider]);
+            let pieces = colliders
+                .filter(|collider| !collider.is_sensor() && !is_limb(collider))
+                .map(|collider| Piece {
+                    shape: collider.shared_shape().clone(),
+                    pose: match body.is_fixed() {
+                        true => *collider.position(),
+                        false => collider
+                            .position_wrt_parent()
+                            .copied()
+                            .unwrap_or(Pose::IDENTITY),
+                    },
+                    surface: like.surface(),
+                });
+            if body.is_fixed() {
+                solids.still.extend(pieces);
+            } else if solids.moving.len() < most {
+                let pieces: Vec<_> = pieces.collect();
+                if !pieces.is_empty() {
+                    solids.moving.push((handle, pieces));
+                }
+            }
+        }
+        solids
+    }
+
+    /// Where bodies are now. Those that are gone are far away.
+    pub fn places(&self, bodies: &[RigidBodyHandle]) -> Vec<(Vec3, Quat)> {
+        let place = |handle: &RigidBodyHandle| match self.world.bodies.get(*handle) {
+            Some(body) => place_from(body.position()),
+            None => (Vec3::splat(1e6), Quat::IDENTITY),
+        };
+        bodies.iter().map(place).collect()
+    }
+
+    /// A place on the side of an object that is turned to `to`, for a sound that comes from inside of it.
+    pub fn outside_of(&self, index: usize, place: Vec3, to: Vec3) -> Vec3 {
+        /// How far from its surface, in meters.
+        const GAP: f32 = 0.1;
+        let way = place - to;
+        let (Some(own), Some(way_to)) = (self.handle(index), way.try_normalize()) else {
+            return place;
+        };
+        let ray = Ray::new(
+            Vector::from_array(to.to_array()),
+            Vector::from_array(way_to.to_array()),
+        );
+        let is_own = |_, collider: &Collider| collider.parent() == Some(own);
+        let filter = QueryFilter::default().exclude_sensors().predicate(&is_own);
+        let queries = self.world.query_pipeline_with_filter(filter);
+        match queries.cast_ray(&ray, way.length(), true) {
+            Some((_, far)) => to + way_to * (far - GAP).max(0.0),
+            None => place,
+        }
     }
 
     /// Moves everything that falls to where it is now. Call for every frame, after `advance`.
     pub fn place(&self, scene: &mut Scene, time: f32) {
         let objects = scene.objects.iter_mut().map(|object| &mut object.motion);
         let lights = scene.lights.iter_mut().map(|light| &mut light.motion);
-        for motion in objects.chain(lights) {
-            let Some(Motion::Placed(placed)) = motion else {
+        let emitters = (scene.emitters.iter_mut()).map(|emitter| &mut emitter.source.motion);
+        for motion in objects.chain(lights).chain(emitters) {
+            let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };
             let (Some((position, turn)), Some(falling)) = (
@@ -631,6 +1147,7 @@ pub fn advance(physics: &mut Option<Physics>, game: &mut Option<Game>, time: f32
         if let Some(physics) = physics {
             physics.end_step();
             physics.find_touched();
+            game.follow(physics);
         }
         game.touch(physics);
     }
@@ -653,6 +1170,23 @@ fn place_from(pose: &Pose) -> (Vec3, Quat) {
     )
 }
 
+/// Each size of a mesh needs its own triangles, so the thousands of sizes that a generator makes
+/// become a few. None is off by more than 3%.
+fn with_rounded_size(object: &Object) -> Object {
+    let round = |side: f32| ((side.log2() * 12.0).round() / 12.0).exp2();
+    Object {
+        scale: object.scale.map(round),
+        ..object.clone()
+    }
+}
+
+/// The middle of a box around an object, and half of its size. A flat one gets some thickness.
+fn box_around(object: &Object, library: &Library) -> (Vector, Vec3) {
+    let [low, high] = library.corners(object).map(|corner| corner * object.scale);
+    let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
+    (Vector::from_array(((low + high) / 2.0).to_array()), half)
+}
+
 /// What an object collides with. Simpler than what is seen.
 fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<ColliderBuilder> {
     let scale = object.scale;
@@ -664,9 +1198,7 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
     };
     // A character is about as thick everywhere, whatever it does with its arms.
     if object.animator.is_some() && library.cast(object).is_some_and(|cast| cast.rig.bends) {
-        let [low, high] = library.corners(object).map(|corner| corner * scale);
-        let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
-        let middle = Vector::from_array(((low + high) / 2.0).to_array());
+        let (middle, half) = box_around(object, library);
         let radius = half.x.min(half.z);
         let around = match half.y > radius {
             true => ColliderBuilder::capsule_y(half.y - radius, radius),
@@ -684,6 +1216,10 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         Shape::Plane => ColliderBuilder::cuboid(scale.x / 2.0, PLANE, scale.z / 2.0)
             .translation(Vector::new(0.0, -PLANE, 0.0)),
         Shape::Cube => ColliderBuilder::cuboid(scale.x / 2.0, scale.y / 2.0, scale.z / 2.0),
+        Shape::Lamp if object.is_rectangular_lamp() => {
+            ColliderBuilder::cuboid(scale.x / 2.0, scale.y / 2.0, PLANE)
+                .translation(Vector::new(0.0, 0.0, PLANE))
+        }
         Shape::Sphere | Shape::Lamp if is_even(scale) => ColliderBuilder::ball(scale.x),
         // Short pieces, so that the hole stays open.
         Shape::Torus => {
@@ -721,11 +1257,15 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         | Shape::Smoke
         | Shape::Dust
         | Shape::Sparks
+        | Shape::Fire
+        | Shape::Rain
+        | Shape::Snow
         | Shape::Camera
         | Shape::Sun
         | Shape::Sky
         | Shape::Generator
-        | Shape::Volume => return None,
+        | Shape::Volume
+        | Shape::Sound => return None,
         Shape::Terrain => return hulls.surface(object, library),
         Shape::Sphere | Shape::Lamp | Shape::Post | Shape::Rock | Shape::Model => {
             let points = || {
@@ -738,9 +1278,7 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
                 Some(mut hull) => ColliderBuilder::new(hull.pop()?),
                 // A flat model, or one whose file is missing.
                 None => {
-                    let [low, high] = library.corners(object).map(|corner| corner * scale);
-                    let half = ((high - low) / 2.0).max(Vec3::splat(PLANE / 2.0));
-                    let middle = Vector::from_array(((low + high) / 2.0).to_array());
+                    let (middle, half) = box_around(object, library);
                     ColliderBuilder::cuboid(half.x, half.y, half.z).translation(middle)
                 }
             }
@@ -752,15 +1290,40 @@ fn is_even(scale: Vec3) -> bool {
     scale.max_element() - scale.min_element() < 1e-3 * scale.max_element()
 }
 
-/// Shapes without dents, at a scale of 1. Making one takes a moment, and a scene can have
-/// thousands of the same.
+/// The shapes that are known already. Making one takes a moment, and a scene can have thousands of
+/// the same.
 #[derive(Default)]
 struct Hulls {
+    /// Without dents, at a scale of 1.
     hulls: Vec<(Look, Vec<ConvexPolyhedron>)>,
+    scaled_hulls: BySize<Vec<SharedShape>>,
     /// At a scale of 1. One that is made larger needs more detail, so there is one for each
     /// doubling of the size.
     surfaces: Vec<(Look, f32, TriMesh)>,
-    scaled: Vec<(Look, Vec3, SharedShape)>,
+    scaled_surfaces: BySize<SharedShape>,
+}
+
+/// Finds what was made for a look at a scale. By the scale first, because that is quick to compare,
+/// and generators make many sizes of a few looks.
+struct BySize<T>(HashMap<[u32; 3], Vec<(Look, T)>>);
+
+impl<T> Default for BySize<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T: Clone> BySize<T> {
+    fn get(&self, scale: Vec3, look: &Look) -> Option<T> {
+        let known = self.0.get(&scale.to_array().map(f32::to_bits))?;
+        let found = known.iter().find(|(known, _)| known == look);
+        found.map(|(_, made)| made.clone())
+    }
+
+    fn add(&mut self, scale: Vec3, look: Look, made: T) {
+        let known = self.0.entry(scale.to_array().map(f32::to_bits));
+        known.or_default().push((look, made));
+    }
 }
 
 /// What decides how an object looks at a scale of 1: its shape, its model and the piece of it, or its
@@ -793,6 +1356,9 @@ impl Hulls {
         points: impl Fn() -> Vec<Vec<Vec3>>,
     ) -> Option<Vec<SharedShape>> {
         let (scale, look) = (object.scale, look(object));
+        if let Some(known) = self.scaled_hulls.get(scale, &look) {
+            return Some(known);
+        }
         let hulls = |scale: Vec3| -> Option<Vec<ConvexPolyhedron>> {
             let groups = points().into_iter().map(|group| {
                 let group = group.into_iter().map(|point| (point * scale).to_array());
@@ -806,7 +1372,7 @@ impl Hulls {
             let known = match self.hulls.iter().position(|(known, _)| *known == look) {
                 Some(index) => index,
                 None => {
-                    self.hulls.push((look, hulls(Vec3::ONE)?));
+                    self.hulls.push((look.clone(), hulls(Vec3::ONE)?));
                     self.hulls.len() - 1
                 }
             };
@@ -817,15 +1383,16 @@ impl Hulls {
         } else {
             hulls(scale)?
         };
-        Some(found.into_iter().map(SharedShape::new).collect())
+        let found: Vec<_> = found.into_iter().map(SharedShape::new).collect();
+        self.scaled_hulls.add(scale, look, found.clone());
+        Some(found)
     }
 
     /// The triangles of an object.
     fn surface(&mut self, object: &Object, library: &Library) -> Option<ColliderBuilder> {
         let (scale, look) = (object.scale, look(object));
-        let mut scaled = self.scaled.iter();
-        if let Some((.., known)) = scaled.find(|(a, b, _)| *b == scale && *a == look) {
-            return Some(ColliderBuilder::new(known.clone()));
+        if let Some(known) = self.scaled_surfaces.get(scale, &look) {
+            return Some(ColliderBuilder::new(known));
         }
         let size = scale.max_element().log2().ceil().exp2();
         let mut known = self.surfaces.iter();
@@ -847,7 +1414,7 @@ impl Hulls {
             }
         };
         let surface = SharedShape::new(surface.scaled(Vector::from_array(scale.to_array())));
-        self.scaled.push((look, scale, surface.clone()));
+        self.scaled_surfaces.add(scale, look, surface.clone());
         Some(ColliderBuilder::new(surface))
     }
 }
@@ -1053,6 +1620,20 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_left_of_copies_that_are_gone() {
+        let mut document = Document::default();
+        document.objects = vec![object(Shape::Cube, Body::Moving, Vec3::Y)];
+        let code = document.add_script("test", None);
+        document.attach(&[0], code).unwrap();
+        let mut physics = Physics::new(&document, &Library::new()).unwrap();
+        for _ in 0..5 {
+            physics.copy(0, 1);
+            physics.remove(1);
+        }
+        assert_eq!((physics.surfaces.len(), physics.world.bodies.len()), (1, 1));
+    }
+
+    #[test]
     fn what_turns_pushes_others_away() {
         let mut arm = object(Shape::Cube, Body::Fixed, vec3(0.0, 0.5, 0.0));
         arm.scale = vec3(6.0, 0.6, 0.3);
@@ -1127,5 +1708,50 @@ mod tests {
         assert!(scene.is_same_at(10.02, 12.0) && !scene.is_same_at(0.4, 12.0));
         // A scene in which nothing falls needs no physics.
         assert!(Physics::new(&Document::default(), &library).is_none());
+    }
+
+    #[test]
+    fn sounds_know_what_is_solid_and_what_moves() {
+        let object = |shape, body, position| {
+            let mut new = object(shape, body, position);
+            new.sound = Some(crate::sounds::ObjectSound {
+                sound: Some(1),
+                ..Default::default()
+            });
+            new
+        };
+        let mut document = Document::default();
+        document.objects = vec![
+            object(Shape::Cube, Body::Fixed, Vec3::ZERO),
+            object(Shape::Cube, Body::Fixed, vec3(5.0, 0.0, 0.0)),
+            object(Shape::Cube, Body::Moving, vec3(0.0, 5.0, 0.0)),
+            object(Shape::Cube, Body::None, vec3(0.0, 9.0, 0.0)),
+        ];
+        let mut physics = Physics::new(&document, &Library::new()).unwrap();
+        let count = |physics: &Physics, without, most| {
+            let solids = physics.solids(without, most);
+            (solids.still.len(), solids.moving.len())
+        };
+        assert_eq!(count(&physics, None, 9), (2, 1));
+        assert_eq!(count(&physics, Some(1), 0), (1, 0));
+        let before = physics.looks_of_solids(None);
+        physics.advance(0.1);
+        assert_eq!(physics.looks_of_solids(None), before);
+        // A door that a script opens.
+        physics.put(1, (vec3(5.0, 1.0, 0.0), Quat::IDENTITY));
+        assert_ne!(physics.looks_of_solids(None), before);
+        let solids = physics.solids(None, 9);
+        assert_eq!((solids.still.len(), solids.moving.len()), (1, 2));
+        physics.advance(0.3);
+        let moving: Vec<_> = solids.moving.iter().map(|(handle, _)| *handle).collect();
+        let places = physics.places(&moving);
+        assert!(
+            places
+                .iter()
+                .any(|(place, _)| place.distance(vec3(5.0, 1.0, 0.0)) < 0.01)
+        );
+        // A sound in the middle of the first cube starts on the side that is turned to the camera.
+        let start = physics.outside_of(0, Vec3::ZERO, vec3(0.0, 0.0, 4.0));
+        assert!((start - vec3(0.0, 0.0, 0.6)).length() < 1e-3, "{start}");
     }
 }

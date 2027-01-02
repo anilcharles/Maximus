@@ -1,7 +1,10 @@
 // Shared by every shader. Comes after the USE_ constants from settings.rs.
 
-// Must match `LEVELS` in probes.rs.
-const PROBE_LEVELS = 3u;
+// Must match `LEVELS` and `COUNT` in probes.rs.
+const PROBE_LEVELS = 5u;
+const PROBE_COUNT = vec3i(16, 8, 16);
+const PROBES_PER_LEVEL = 2048u;
+const PROBES = PROBES_PER_LEVEL * PROBE_LEVELS;
 
 // Must match `FrameUniform` in renderer.rs.
 struct Frame {
@@ -52,26 +55,32 @@ struct Frame {
     has_history: u32,
     // The most earlier frames that shadows of lamps are kept for.
     longest: u32,
-    // xy: `jitter` in the previous frame
+    // xy: `jitter` in the previous frame. z: how far the picture is moved up to keep upright lines
+    // upright, as a slope. w: 1 if the path tracer draws everything around the camera
     previous_jitter: vec4f,
     // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
     // y: how much of the sky is covered by clouds, z: how high they start
-    // w: how many more pixels than one each pixel of an impostor may cover
+    // w: how much longer a picture is seen that is drawn than one that is shown, as some are made up
     air: vec4f,
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
-    // previous frame
+    // previous frame. w: how large a pixel is for reading the images of materials, in pixels
     wind: vec4f,
     // What film.wgsl and tonemap.wgsl do to the finished picture. First x: how much bright things
     // glow, y: contrast, z: saturation, w: how much darker the corners are.
     // Then rgb: how much stronger each color gets, a: grain.
-    // Then x: 1 for the tones of film.
+    // Then x: 1 for the tones of film, y: how bright the screen gets, if the white of a page is 1.
     look: array<vec4f, 3>,
     // x: how large the blur of what is out of focus gets, as a part of the picture's height, for
     // each unit of 1 / meters. y: how far away the picture is sharp, or 0 for what is in its middle
     // z: 1 if the usual shadow map of the sun is needed, also with virtual shadow maps
-    // w: with virtualized geometry, the largest error that can't be seen, for each meter from the
-    // camera. Otherwise 0.
+    // w: 1 if so many lamps overlap that Many Lights only looks at some of them for each pixel
     lens: vec4f,
+    // How much there is on what lies below the sky, each from 0 to 1. x: water, y: snow, z: how many drops fall
+    // into it. w: 1 if it is known what has a roof
+    weather: vec4f,
+    // x: how many more pixels than one each pixel of an impostor may cover. y: with virtualized geometry,
+    // the largest error that can't be seen, for each meter from the camera. Otherwise 0.
+    savings: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -90,12 +99,14 @@ const VIEWS = LATE_VIEW + 1u;
 struct View {
     view_projection: mat4x4f,
     planes: array<vec4f, 6>,
-    // The largest error that can't be seen: x for each meter from the camera, plus y for what is as
-    // large as the ground, or z for everything else. The ground has w instead of x.
+    // The largest error that can't be seen: x for each meter from the camera, plus y.
+    // z: which view it is.
     detail: vec4f,
+    // The same for what is as large as the ground. Only x and y.
+    ground: vec4f,
     // The lowest and highest corner of what a part of the sun's shadow map already shows.
     kept: vec4f,
-    padding: array<vec4f, 4>,
+    padding: array<vec4f, 3>,
 }
 
 // Must match `MeshInfo` in visibility.rs. There is one for each batch of objects.
@@ -109,7 +120,23 @@ struct MeshInfo {
     lod_count: u32,
     // How far each simpler version is from the full mesh. The last one is for `is_drawn_whole`.
     errors: array<vec4f, 3>,
+    // How many versions are drawn as copies of parts, how many parts each has, which draw the first
+    // part has, and where it is in `copies`. The parts of the next version follow.
+    copied_lods: u32,
+    part_count: u32,
+    first_part: u32,
+    first_entry: u32,
 }
+
+// Drawing an object from copies of its parts, such as a tree from its twigs. Each part of each batch
+// has an entry: where the list of objects starts, where the places of its copies are, how many those
+// are, and how many objects can have them. Must match visibility.rs.
+//
+// The number of an instance then has the entry in it, because it is all that a shader gets to know.
+const IS_COPY = 0x80000000u;
+const IS_LATE_COPY = 0x40000000u;
+const COPY_ENTRY_SHIFT = 18u;
+const COPY_ENTRIES = 0xfffu;
 
 // The sun's shadow with virtual shadow maps: a map for each level, twice as large as the one before
 // and as detailed as its pages are. Must match the constants in virtual_shadows.rs.
@@ -159,6 +186,9 @@ fn page_entry(level: u32, page: vec2i) -> u32 {
 // The `batch` of an object that is see-through, which is drawn by glass.wgsl.
 const SEE_THROUGH = 0xffffffffu;
 
+const IS_TILED = 1u;
+const MOVES = 2u;
+
 // Must match `ObjectData` in scene_data.rs. The transforms are stored as rows.
 struct Object {
     model: array<vec4f, 3>,
@@ -167,11 +197,11 @@ struct Object {
     // Where its mesh is, and which objects it is drawn with.
     mesh: u32,
     batch: u32,
-    // 1 if images repeat on it every meter, instead of being stretched over it.
+    // IS_TILED if images repeat on it every meter, instead of being stretched over it, and MOVES if it can move.
     tiled: u32,
     // How much it gives way to the wind.
     sway: f32,
-    // How many meters one can see into water.
+    // How many meters one can see into water. For other things, how deep others are pressed into them.
     clear: f32,
     // How many vertices after each one it is as it was in the previous frame. 0 if it doesn't bend.
     before: u32,
@@ -204,7 +234,21 @@ struct Light {
     position: vec3f,
     range: f32,
     color: vec3f,
+    // The radius of what shines, in meters. 0 is a single point.
+    size: f32,
+    // Which way it shines, if it isn't `SHINES_ALL_AROUND`.
+    direction: vec3f,
+    kind: u32,
+    // Half of a rectangle's width, with its direction. Of a cone, x and y turn the cosine of an angle into
+    // how much shines there, before it is squared, and z is the cosine at its edge.
+    side: vec3f,
+    // Half of a rectangle's height.
+    half_height: f32,
 }
+
+const SHINES_ALL_AROUND = 0u;
+const SHINES_IN_CONE = 1u;
+const SHINES_FROM_RECTANGLE = 2u;
 
 const PI = 3.14159265;
 
@@ -239,6 +283,11 @@ struct Surface {
     fuzz: f32,
     // The color of that fuzz, or of light that was inside of it.
     tint: vec3f,
+    // It is made of strands, which go `along`, from their root to their end.
+    hair: bool,
+    // How much light gets around among them, and how much shines through from behind.
+    messy: f32,
+    backlit: f32,
 }
 
 fn uses(technique: u32) -> bool {
@@ -308,15 +357,46 @@ fn largest_scale(model: array<vec4f, 3>) -> f32 {
     return max(length(axes[0]), max(length(axes[1]), length(axes[2])));
 }
 
+// What can be drawn instead of an object's mesh. Must match `StandIn` in scene_data.rs.
+struct StandIn {
+    // A ball around what its voxels are made from.
+    center: vec3f,
+    radius: f32,
+    // Which impostor and which voxels, counted from 1. 0 is none.
+    impostor: u32,
+    voxels: u32,
+    // The smallest pixels that they are drawn for, without its scale. See `finest` in voxels.rs.
+    finest: f32,
+    padding: u32,
+}
+
+// How wide a pixel is where an object is, in the camera's picture or a part of the sun's shadow.
+// `detail` is the one of that view.
+fn voxel_pixel(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 3>) -> f32 {
+    if view != 0u {
+        return detail.y;
+    }
+    let center = transform_point(model, stand_in.center);
+    let away = length(center - frame.camera_position.xyz) - stand_in.radius * largest_scale(model);
+    return max(away, 0.0) * 2.0 * frame.slopes.y / frame.size.y;
+}
+
+// True if a view draws an object as voxels: where its triangles are hardly longer than a pixel.
+// Lamps never do.
+fn is_voxels(stand_in: StandIn, view: u32, detail: vec4f, model: array<vec4f, 3>) -> bool {
+    return uses(USE_VOXELTREES) && stand_in.voxels != 0u && view < FIRST_LAMP_VIEW
+        && voxel_pixel(stand_in, view, detail, model) >= stand_in.finest * largest_scale(model);
+}
+
 // True if the camera sees flat pictures of an object instead of its mesh, because it is this small.
-// `stand_in` is what `SceneData::stand_ins` has for it.
+// `stand_in` is the impostor in `StandIn`.
 fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
     if !uses(USE_IMPOSTORS) || stand_in == 0u {
         return false;
     }
-    // Every pixel of the pictures then covers at most one of the finished picture, or `air.w` more.
+    // Every pixel of the pictures then covers at most one of the finished picture, or `savings.x` more.
     let pixels = radius / length(center - frame.camera_position.xyz) / (2.0 * frame.slopes.w);
-    return pixels < 0.5 * f32(IMPOSTOR_TILE) * (1.0 + frame.air.w);
+    return pixels < 0.5 * f32(IMPOSTOR_TILE) * (1.0 + frame.savings.x);
 }
 
 // True if the camera sees the whole mesh of an object, and not its clusters. From this far away, a
@@ -324,7 +404,7 @@ fn is_impostor(stand_in: u32, center: vec3f, radius: f32) -> bool {
 // `error` is that of this version, see `MeshRange::simple_error`.
 fn is_drawn_whole(error: f32, center: vec3f, radius: f32, scale: f32) -> bool {
     let distance = max(length(center - frame.camera_position.xyz) - radius, 0.0);
-    return frame.lens.w <= 0.0 || error * scale <= frame.lens.w * distance;
+    return frame.savings.y <= 0.0 || error * scale <= frame.savings.y * distance;
 }
 
 // False if everything in the box around an object is behind what is drawn so far. `pyramid` is
@@ -396,11 +476,24 @@ fn world_position(uv: vec2f, depth: f32) -> vec3f {
     return world.xyz / world.w;
 }
 
+// How far a place in the picture is from where the film faces, at a distance of 1. `place` goes from -1 to
+// 1, and up.
+fn picture_slope(place: vec2f) -> vec2f {
+    return place * frame.slopes.xy + vec2f(0.0, frame.previous_jitter.z);
+}
+
 // Which way the camera looks through a point of the picture, not normalized. `world_position` of a
 // point close to the camera would lose most of its digits, a few kilometers from the middle of the
 // world.
 fn camera_direction(uv: vec2f) -> vec3f {
-    let place = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * frame.slopes.xy;
+    if frame.previous_jitter.w > 0.0 {
+        // Everything around the camera: once around from left to right, and from straight up to straight down.
+        let around = (uv.x - 0.5) * 2.0 * PI;
+        let up = (0.5 - uv.y) * PI;
+        let along = vec3f(sin(around) * cos(up), sin(up), -cos(around) * cos(up));
+        return (vec4f(along, 0.0) * frame.view).xyz;
+    }
+    let place = picture_slope(vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0));
     return (vec4f(place, -1.0, 0.0) * frame.view).xyz;
 }
 
@@ -432,6 +525,15 @@ fn cluster_slice(distance: f32) -> u32 {
     return u32(clamp(steps * f32(CLUSTERS.z - 2u) + 1.0, 0.0, f32(CLUSTERS.z - 1u)));
 }
 
+// For Many Lights: how many lamps are chosen for each of those blocks, and how many are remembered for
+// each tile of 8 x 8 pixels. Must match many_lights.rs.
+const CHOICES = 64u;
+const LAMPS_PER_TILE = 16u;
+
+fn lamp_tiles() -> vec2u {
+    return (vec2u(frame.size.xy) + 7u) / 8u;
+}
+
 // How many numbers hold one bit for each lamp.
 fn cluster_words() -> u32 {
     return max((frame.light_count + 31u) / 32u, 1u);
@@ -459,6 +561,14 @@ fn panorama(direction: vec3f, level: f32) -> vec3f {
     let around = atan2(direction.x, direction.z) - frame.map.y;
     let uv = vec2f(fract(0.5 - around / (2.0 * PI)), acos(clamp(direction.y, -1.0, 1.0)) / PI);
     return textureSampleLevel(environment, environment_sampler, uv, level).rgb * frame.map.z;
+}
+
+// Where a probe is: xyz: its cell, counted from the center of the world, w: its level
+fn probe_cell(probe: u32) -> vec4i {
+    let level = probe / PROBES_PER_LEVEL;
+    let slot = vec3i(vec3u(probe, probe / 128u, probe / 16u) & vec3u(15u, 15u, 7u)).xzy;
+    let first = vec3i(frame.probe_levels[level].xyz);
+    return vec4i(first + ((slot - first) & (PROBE_COUNT - 1)), i32(level));
 }
 
 // What is seen behind the scene.
@@ -540,8 +650,53 @@ fn fog_depth(start: f32, end: f32, distance: f32) -> f32 {
 
 // How much of a lamp's light arrives, reaching zero at its range.
 fn falloff(distance: f32, range: f32) -> f32 {
+    return lamp_window(distance, range) / max(distance * distance, 0.01);
+}
+
+fn lamp_window(distance: f32, range: f32) -> f32 {
     let window = saturate(1.0 - pow(distance / range, 4.0));
-    return window * window / max(distance * distance, 0.01);
+    return window * window;
+}
+
+// How much of its light a lamp sends in a direction, compared with straight ahead.
+fn lamp_beam(light: Light, from_lamp: vec3f) -> f32 {
+    if light.kind == SHINES_ALL_AROUND {
+        return 1.0;
+    }
+    let cosine = dot(light.direction, from_lamp);
+    if light.kind == SHINES_FROM_RECTANGLE {
+        return max(cosine, 0.0);
+    }
+    let part = saturate(cosine * light.side.x + light.side.y);
+    return part * part;
+}
+
+// The light of a lamp at a point in the air, `distance` away from its middle.
+fn lamp_in_air(light: Light, position: vec3f, distance: f32) -> vec3f {
+    var away = distance;
+    if light.kind == SHINES_FROM_RECTANGLE {
+        // Close to it, a rectangle isn't as bright as a point would be.
+        away = sqrt(distance * distance + length(light.side) * light.half_height);
+    }
+    let from_lamp = normalize(position - light.position + light.direction * 1e-4);
+    return light.color * (falloff(away, light.range) * lamp_beam(light, from_lamp));
+}
+
+// Whether a ball gets none of a lamp's light because it is beside or behind what the lamp shines on. Both
+// are seen from the camera, and so is `direction`.
+fn is_beside_lamp(light: Light, direction: vec3f, from_lamp: vec3f, radius: f32) -> bool {
+    if light.kind == SHINES_ALL_AROUND {
+        return false;
+    }
+    let ahead = dot(from_lamp, direction);
+    if light.kind == SHINES_FROM_RECTANGLE {
+        return ahead < -radius;
+    }
+    // From "Cull That Cone!" (Wronski, 2017).
+    let cosine = light.side.z;
+    let sine = sqrt(1.0 - cosine * cosine);
+    let aside = sqrt(max(dot(from_lamp, from_lamp) - ahead * ahead, 0.0));
+    return cosine * aside - ahead * sine > radius || ahead < -radius;
 }
 
 fn reflectance(surface: Surface) -> vec3f {
@@ -653,7 +808,7 @@ struct Place {
 // Where a corner of a mesh is on the images of its material. `place` and `normal` are before the
 // object's own transform. displacement.rs has the same in tiled_place.
 fn image_place(object: Object, uv: vec2f, place: vec3f, normal: vec3f) -> vec2f {
-    if object.tiled == 0u {
+    if (object.tiled & IS_TILED) == 0u {
         return uv;
     }
     let x = vec3f(object.model[0].x, object.model[1].x, object.model[2].x);
@@ -742,10 +897,19 @@ fn pack_traits(surface: Surface) -> vec2u {
         return vec2u(0u);
     }
     let axes = basis(surface.normal);
+    if HAS_HAIR && surface.hair {
+        // Here the way counts: what it mirrors is closer to the root. The roughness of varnish is never 0,
+        // which tells both apart.
+        let way = fract(atan2(dot(surface.along, axes[1]), dot(surface.along, axes[0])) / (2.0 * PI) + 1.0);
+        return vec2u(
+            u32(round(surface.occluded * 255.0)) | u32(round(surface.shiny * 15.0)) << 8u
+                | u32(round(surface.messy * 63.0)) << 26u,
+            (u32(round(way * 65536.0)) & 65535u) | u32(round(surface.backlit * 255.0)) << 16u | 1u << 31u);
+    }
     // The other way along the lines is the same.
     let angle = fract(atan2(dot(surface.along, axes[1]), dot(surface.along, axes[0])) / PI + 1.0);
     let part = vec4u(round(vec4f(surface.shiny * 15.0, surface.coat * 63.0,
-        surface.roughness * 255.0, surface.stretch * 31.0 + 31.0)));
+        max(surface.roughness * 255.0, 1.0), surface.stretch * 31.0 + 31.0)));
     let tint = vec3u(round(sqrt(saturate(surface.tint)) * 63.0));
     return vec2u(
         u32(round(surface.occluded * 255.0)) | part.x << 8u | part.y << 12u | part.z << 18u
@@ -762,6 +926,16 @@ fn unpack_traits(packed: vec2u, plain: Surface) -> Surface {
     surface.special = true;
     surface.occluded = f32(packed.x & 255u) / 255.0;
     surface.shiny = f32(packed.x >> 8u & 15u) / 15.0;
+    if HAS_HAIR && (packed.x >> 18u & 255u) == 0u {
+        surface.hair = true;
+        surface.messy = f32(packed.x >> 26u) / 63.0;
+        surface.backlit = f32(packed.y >> 16u & 255u) / 255.0;
+        let way = f32(packed.y & 65535u) / 65536.0 * 2.0 * PI;
+        let axes = basis(surface.normal);
+        surface.along = axes[0] * cos(way) + axes[1] * sin(way);
+        surface.tint = vec3f(1.0);
+        return surface;
+    }
     surface.coat = f32(packed.x >> 12u & 63u) / 63.0;
     surface.stretch = f32(packed.x >> 26u) / 31.0 - 1.0;
     let tint = vec3f(vec3u(packed.y, packed.y >> 6u, packed.y >> 12u) & vec3u(63u)) / 63.0;
@@ -856,8 +1030,82 @@ fn special_brdf(surface: Surface, light: vec3f) -> Sent {
     return Sent(matte * n_l, glossy * n_l);
 }
 
+// What strands of hair do with light, after "Light Scattering from Human Hair Fibers" (Marschner et al.,
+// 2003), in the short form of "Physically Based Hair Shading in Unreal" (Karis, 2016): what each strand mirrors,
+// what shines through it, and what is mirrored inside, which has its color. What gets around among many strands
+// is added as if it were matte. `blur` is for light that comes from more than one place.
+fn hair_light(surface: Surface, light: vec3f, backlit: f32, blur: f32) -> Sent {
+    let along = surface.along;
+    let view = surface.view;
+    let sine_l = clamp(dot(along, light), -1.0, 1.0);
+    let sine_v = clamp(dot(along, view), -1.0, 1.0);
+    let cosine = max(cos(0.5 * abs(asin(sine_v) - asin(sine_l))), 0.05);
+    let flat_l = light - sine_l * along;
+    let flat_v = view - sine_v * along;
+    let around = clamp(
+        dot(flat_l, flat_v) / sqrt(dot(flat_l, flat_l) * dot(flat_v, flat_v) + 1e-6), -1.0, 1.0);
+    let half_around = sqrt(saturate(0.5 + 0.5 * around));
+    let color = clamp(surface.color, vec3f(1e-4), vec3f(1.0));
+    let sum = sine_l + sine_v;
+    let lobes = hair_lobes(surface, blur);
+
+    // Mirrored by the outside.
+    let mirror = hair_fresnel(sqrt(saturate(0.5 + 0.5 * dot(view, light))));
+    let strength = 2.0 * (0.5 * (1.0 - surface.dull) * (1.0 + surface.shiny));
+    var glossy = vec3f(hair_spread(sum, lobes[0]) * 0.25 * half_around * mirror * strength);
+    // Straight through.
+    let bends = 1.19 / cosine + 0.36 * cosine;
+    let a = 1.0 / bends;
+    let h = half_around * (1.0 + a * (0.6 - 0.8 * around));
+    let enters = 1.0 - hair_fresnel(cosine * sqrt(saturate(1.0 - h * h)));
+    let through = pow(color, vec3f(0.5 * sqrt(saturate(1.0 - h * h * a * a)) / cosine));
+    glossy += hair_spread(sum, lobes[1]) * exp(-3.65 * around - 3.98) * enters * enters * through * backlit;
+    // Mirrored by the inside of the far side.
+    let inside = hair_fresnel(cosine * 0.5);
+    glossy += hair_spread(sum, lobes[2]) * exp(17.0 * around - 16.78)
+        * (1.0 - inside) * (1.0 - inside) * inside * pow(color, vec3f(0.8 / cosine));
+
+    // As if the strands had a side that faces the camera.
+    let side = flat_v / max(length(flat_v), 1e-4);
+    let wrapped = saturate((dot(side, light) + 1.0) * 0.25);
+    let matte = pow(color, vec3f(0.75)) * (wrapped * surface.messy / PI);
+    return Sent(matte, glossy);
+}
+
+// For each of the three, how far along the strand it is moved, and how wide it is.
+fn hair_lobes(surface: Surface, blur: f32) -> array<vec2f, 3> {
+    let wide = blur + max(surface.roughness * surface.roughness, 0.02);
+    return array(vec2f(-0.07, wide), vec2f(0.035, wide * 0.5 + blur * 0.5), vec2f(0.14, wide * 2.0));
+}
+
+fn hair_spread(sum: f32, lobe: vec2f) -> f32 {
+    let away = (sum - lobe.x) / lobe.y;
+    return exp(-0.5 * away * away) / (sqrt(2.0 * PI) * lobe.y);
+}
+
+fn hair_fresnel(cosine: f32) -> f32 {
+    // Hair bends light 1.55 times as much as air.
+    return 0.0465 + 0.9535 * pow(saturate(1.0 - cosine), 5.0);
+}
+
+// How much of even light from all around hair sends on. `blur` is as wide as such light needs.
+fn hair_around(surface: Surface) -> Sent {
+    let flat_v = surface.view - surface.along * dot(surface.along, surface.view);
+    let side = flat_v / max(length(flat_v), 1e-4);
+    let sent = hair_light(surface, side, 0.0, 0.2);
+    return Sent(sent.matte * 2.0 * PI, sent.glossy * 2.0 * PI);
+}
+
+// Light can come out on any side of it.
+fn lets_through(surface: Surface) -> bool {
+    return surface.translucent > 0.0 || (HAS_HAIR && surface.hair);
+}
+
 // How much light from `light` a surface sends to the camera, including the cosine.
 fn sent_on(surface: Surface, light: vec3f) -> Sent {
+    if HAS_HAIR && surface.hair {
+        return hair_light(surface, light, surface.backlit, 0.0);
+    }
     let n_l = dot(surface.normal, light);
     if n_l <= 0.0 && surface.translucent <= 0.0 {
         return Sent();
@@ -880,6 +1128,242 @@ fn sent_on(surface: Surface, light: vec3f) -> Sent {
     let diffuse = (1.0 - f) * (1.0 - surface.metallic) * surface.color / PI
         * (1.0 - surface.translucent);
     return Sent(diffuse * n_l, specular * n_l);
+}
+
+// What a lamp with a size is mirrored like: larger, as if the surface was rougher. After "Real Shading in
+// Unreal Engine 4" (Karis, 2013).
+fn facing_lamp(plain: Surface, light: Light, distance: f32) -> Surface {
+    if light.size <= 0.0 {
+        return plain;
+    }
+    var surface = plain;
+    let wider = 0.33 * light.size / max(distance, light.size);
+    surface.roughness = sqrt(saturate(ggx_alpha(plain.roughness) + wider));
+    surface.coat_roughness = sqrt(saturate(ggx_alpha(plain.coat_roughness) + wider));
+    return surface;
+}
+
+// The part of a path from `a` to `b`, around a ball, that light from there counts for, as seen from its
+// middle. From "Real-Time Polygonal-Light Shading with Linearly Transformed Cosines" (Heitz et al., 2016),
+// with the fit by Hill.
+fn edge_light(a: vec3f, b: vec3f) -> vec3f {
+    let x = dot(a, b);
+    let y = abs(x);
+    let v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.417594 + (4.1616724 + y) * y);
+    let part = select(0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - v, v, x > 0.0);
+    return cross(a, b) * part;
+}
+
+// Which part of all matte light a level surface gets from a shape with these corners, without what is
+// below the horizon. z is up.
+fn light_above(corners: mat4x3f) -> f32 {
+    var corner = corners;
+    var sum = 0.0;
+    // Where the edge of what is above goes down, and up again.
+    var down = vec3f(0.0);
+    var rise = vec3f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        var a = corner[i];
+        var b = corner[(i + 1u) % 4u];
+        if a.z <= 0.0 && b.z <= 0.0 {
+            continue;
+        }
+        if a.z <= 0.0 {
+            a += (b - a) * (a.z / (a.z - b.z));
+            a = normalize(vec3f(a.xy, 0.0));
+            rise = a;
+        } else if b.z <= 0.0 {
+            b = a + (b - a) * (a.z / (a.z - b.z));
+            b = normalize(vec3f(b.xy, 0.0));
+            down = b;
+        }
+        sum += edge_light(normalize(a), normalize(b)).z;
+    }
+    return max(sum + edge_light(down, rise).z, 0.0);
+}
+
+// How the bending in `from_rectangle` is corrected for rough surfaces. From left to right, the surface is seen from straight
+// above to very flat, in equal steps of 1.5 radians, and from top to bottom it gets rougher, from 0 to 1. Made by
+// docs/glossy-light.py.
+//
+// What they are of: x: the lower right corner, y: the upper right one, z: the middle, and w: the lower left one.
+const GLOSSY_BENDS = array<vec4f, 64>(
+    vec4f(1.0, 0.0, 1.0, 0.0), vec4f(1.0, -0.0001, 1.0, -0.0003), vec4f(1.0, -0.0001, 1.0, -0.0008), vec4f(1.0, -0.0005, 1.0, -0.0008),
+    vec4f(0.9999, -0.0012, 1.0, -0.0005), vec4f(1.0, -0.0021, 1.0, -0.0008), vec4f(1.0001, -0.0047, 1.0, -0.0005), vec4f(0.9993, -0.021, 0.9996, -0.0001),
+    vec4f(0.9998, -0.0001, 1.0, 0.0001), vec4f(0.9998, -0.0001, 1.0, -0.0043), vec4f(0.9997, -0.0012, 0.9998, -0.0077), vec4f(0.9996, -0.0041, 0.9997, -0.0098),
+    vec4f(0.9993, -0.0101, 0.9993, -0.0101), vec4f(0.9985, -0.0216, 0.9987, -0.0086), vec4f(0.9952, -0.0477, 0.9968, -0.0058), vec4f(0.9091, -0.2388, 0.9468, 0.0645),
+    vec4f(0.9969, 0.0, 1.0, 0.0001), vec4f(0.9966, -0.0008, 0.9995, -0.0166), vec4f(0.9955, -0.0053, 0.998, -0.03), vec4f(0.9929, -0.0169, 0.9948, -0.038),
+    vec4f(0.9874, -0.0408, 0.9893, -0.0384), vec4f(0.9729, -0.0891, 0.9782, -0.0257), vec4f(0.9079, -0.2151, 0.9364, 0.043), vec4f(0.3505, -0.4367, 0.4114, 0.1559),
+    vec4f(0.9808, -0.0002, 1.0, 0.0001), vec4f(0.9788, -0.0086, 0.9973, -0.0252), vec4f(0.9719, -0.0244, 0.9885, -0.0442), vec4f(0.9566, -0.0573, 0.9705, -0.047),
+    vec4f(0.9228, -0.1202, 0.9368, -0.0219), vec4f(0.8415, -0.2317, 0.8663, 0.0465), vec4f(0.6195, -0.3874, 0.6668, 0.1413), vec4f(0.1285, -0.2863, 0.1196, 0.0075),
+    vec4f(0.9314, -0.0001, 1.0, 0.0002), vec4f(0.9242, -0.0368, 0.9907, -0.0007), vec4f(0.9004, -0.0824, 0.9608, 0.006), vec4f(0.8527, -0.1466, 0.904, 0.03),
+    vec4f(0.7662, -0.2341, 0.8072, 0.0727), vec4f(0.6136, -0.3355, 0.6433, 0.122), vec4f(0.362, -0.3884, 0.3688, 0.1243), vec4f(0.0605, -0.1829, 0.0399, -0.0521),
+    vec4f(0.833, 0.0002, 1.0, -0.0004), vec4f(0.8197, -0.0728, 0.9818, 0.045), vec4f(0.7779, -0.1497, 0.9257, 0.0917), vec4f(0.7032, -0.2315, 0.8269, 0.1383),
+    vec4f(0.5875, -0.3122, 0.678, 0.1795), vec4f(0.4229, -0.3678, 0.4713, 0.1953), vec4f(0.2155, -0.3396, 0.2197, 0.1465), vec4f(0.0295, -0.1257, 0.0181, -0.0253),
+    vec4f(0.6993, 0.0004, 1.0, -0.0021), vec4f(0.6846, -0.0982, 0.9769, 0.087), vec4f(0.6395, -0.1937, 0.9066, 0.1704), vec4f(0.5617, -0.2802, 0.7861, 0.2418),
+    vec4f(0.4479, -0.3454, 0.6136, 0.2918), vec4f(0.2996, -0.363, 0.3951, 0.2973), vec4f(0.1357, -0.2911, 0.1648, 0.2246), vec4f(0.0136, -0.0919, 0.012, 0.0462),
+    vec4f(0.564, 0.0004, 1.0, -0.0022), vec4f(0.5521, -0.1063, 0.9769, 0.1202), vec4f(0.5147, -0.2068, 0.9055, 0.2351), vec4f(0.4488, -0.2925, 0.7809, 0.3362),
+    vec4f(0.3511, -0.3464, 0.5999, 0.4055), vec4f(0.225, -0.342, 0.3731, 0.4124), vec4f(0.0933, -0.2501, 0.1466, 0.3181), vec4f(0.0071, -0.0702, 0.01, 0.1021),
+);
+// x: how much of the light is mirrored if all of it is, y: how much of that by what is only seen from the side.
+const GLOSSY_SHARES = array<vec2f, 64>(
+    vec2f(1.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0001, 0.0003),
+    vec2f(0.9998, 0.0049), vec2f(1.0, 0.0384), vec2f(1.0002, 0.1918), vec2f(0.9996, 0.6918),
+    vec2f(0.9996, 0.0), vec2f(0.9996, 0.0), vec2f(0.9995, 0.0), vec2f(0.9994, 0.0004),
+    vec2f(0.9994, 0.0052), vec2f(0.9988, 0.0389), vec2f(0.9965, 0.1891), vec2f(0.9559, 0.617),
+    vec2f(0.9924, 0.0), vec2f(0.9922, 0.0), vec2f(0.9915, 0.0001), vec2f(0.99, 0.0007),
+    vec2f(0.9866, 0.0065), vec2f(0.9783, 0.0391), vec2f(0.9493, 0.1569), vec2f(0.8889, 0.3682),
+    vec2f(0.9564, 0.0), vec2f(0.9553, 0.0), vec2f(0.9517, 0.0002), vec2f(0.9444, 0.0013),
+    vec2f(0.9301, 0.0074), vec2f(0.9043, 0.0316), vec2f(0.8678, 0.0958), vec2f(0.9112, 0.207),
+    vec2f(0.8548, 0.0), vec2f(0.8526, 0.0001), vec2f(0.8458, 0.0003), vec2f(0.8338, 0.0015),
+    vec2f(0.8176, 0.006), vec2f(0.8025, 0.0197), vec2f(0.8113, 0.0521), vec2f(0.9116, 0.1148),
+    vec2f(0.6778, 0.0), vec2f(0.677, 0.0001), vec2f(0.6748, 0.0003), vec2f(0.6734, 0.0012),
+    vec2f(0.6771, 0.0038), vec2f(0.6957, 0.011), vec2f(0.7486, 0.0283), vec2f(0.8868, 0.0675),
+    vec2f(0.4758, 0.0), vec2f(0.4784, 0.0001), vec2f(0.4864, 0.0002), vec2f(0.5024, 0.0007),
+    vec2f(0.5305, 0.0022), vec2f(0.5792, 0.006), vec2f(0.6667, 0.0159), vec2f(0.8522, 0.0427),
+    vec2f(0.3069, 0.0), vec2f(0.3114, 0.0001), vec2f(0.3254, 0.0001), vec2f(0.3511, 0.0004),
+    vec2f(0.3929, 0.0012), vec2f(0.46, 0.0034), vec2f(0.5737, 0.0093), vec2f(0.8069, 0.0281),
+);
+
+// What a surface sends to the camera of the light of a rectangle.
+//
+// Matte light is known exactly. For glossy light, all directions are bent so that what the surface mirrors
+// turns into matte light. Others look up how in a large table. Here it follows from how a microfacet halfway between
+// both directions tilts: the GGX distribution is itself matte light that was stretched by alpha, and `view *
+// dot(mirrored, light) + light` is that half way, exactly around the mirrored direction. So a small table is
+// enough for the rest, and smooth surfaces mirror straight edges.
+fn from_rectangle(surface: Surface, light: Light) -> Sent {
+    let to_light = light.position - surface.position;
+    if dot(to_light, light.direction) >= -1e-4 {
+        return Sent();
+    }
+    let width = length(light.side);
+    let up = cross(light.side / width, light.direction) * light.half_height;
+    let corners = mat4x3f(
+        to_light - light.side - up,
+        to_light + light.side - up,
+        to_light + light.side + up,
+        to_light - light.side + up,
+    );
+    // Its brightness, times PI.
+    let bright = light.color * (PI / (4.0 * width * light.half_height));
+
+    let normal = surface.normal;
+    let cosine = dot(normal, surface.view);
+    let level = surface.view - normal * cosine;
+    let x = select(basis(normal)[0], level / max(length(level), 1e-6), dot(level, level) > 1e-8);
+    let y = cross(normal, x);
+    let seen = transpose(mat3x3f(x, y, normal)) * corners;
+    let all = edge_light(normalize(seen[0]), normalize(seen[1]))
+        + edge_light(normalize(seen[1]), normalize(seen[2]))
+        + edge_light(normalize(seen[2]), normalize(seen[3]))
+        + edge_light(normalize(seen[3]), normalize(seen[0]));
+    let whole = length(all);
+    let middle = mat3x3f(x, y, normal) * (all / max(whole, 1e-9));
+    // The middle of what is above the surface can't be below it.
+    let lit = normalize(middle + normal * max(0.05 - dot(middle, normal), 0.0));
+    var sent: Sent;
+    if surface.translucent > 0.0 || (HAS_HAIR && surface.hair) {
+        sent.matte = sent_on(surface, middle).matte * bright * whole;
+    } else {
+        sent.matte = sent_on(surface, lit).matte / dot(lit, normal) * bright * light_above(seen);
+    }
+    if (HAS_HAIR && surface.hair) || (HAS_TRAITS && surface.special) {
+        // As if it was round and as large. After "Real Shading in Unreal Engine 4" (Karis, 2013).
+        var round_light = light;
+        round_light.size = sqrt(4.0 * width * light.half_height / PI);
+        // The place that is mirrored, or the closest one.
+        let mirrored = reflect(-surface.view, normal);
+        let ahead = -dot(to_light, light.direction);
+        let toward = -dot(mirrored, light.direction);
+        let way = mirrored * select(length(to_light), ahead / toward, toward > ahead / light.range) - to_light;
+        let place = to_light + light.side * clamp(dot(way, light.side) / (width * width), -1.0, 1.0)
+            + up * clamp(dot(way, up) / (light.half_height * light.half_height), -1.0, 1.0);
+        let wide = facing_lamp(surface, round_light, length(place));
+        sent.glossy = sent_on(wide, normalize(place)).glossy * bright * whole;
+        return sent;
+    }
+
+    let n_v = clamp(cosine, 1e-3, 1.0);
+    let alpha = ggx_alpha(surface.roughness);
+    let place = vec2f(min(acos(n_v) / 1.5, 1.0), sqrt(alpha)) * 7.0;
+    let first = min(vec2u(place), vec2u(6u));
+    let part = place - vec2f(first);
+    let at = first.y * 8u + first.x;
+    let k = mix(mix(GLOSSY_BENDS[at], GLOSSY_BENDS[at + 1u], part.x),
+        mix(GLOSSY_BENDS[at + 8u], GLOSSY_BENDS[at + 9u], part.x), part.y);
+    let share = mix(mix(GLOSSY_SHARES[at], GLOSSY_SHARES[at + 1u], part.x),
+        mix(GLOSSY_SHARES[at + 8u], GLOSSY_SHARES[at + 9u], part.x), part.y);
+    let view = vec3f(sqrt(1.0 - n_v * n_v), 0.0, n_v);
+    let mirrored = vec3f(-view.x, 0.0, n_v);
+    var bent_corners: mat4x3f;
+    for (var i = 0u; i < 4u; i++) {
+        let corner = seen[i];
+        let tilt = (view * dot(mirrored, corner) + corner) * vec3f(1.0, 1.0, alpha);
+        bent_corners[i] = vec3f(tilt.x + k.y * tilt.z, k.z * tilt.y, k.w * tilt.x + k.x * tilt.z);
+    }
+    let f0 = reflectance(surface);
+    sent.glossy = (f0 * share.x + (grazing_reflectance(surface) - f0) * share.y)
+        * (bright / PI) * light_above(bent_corners);
+    return sent;
+}
+
+// What a surface sends to the camera of a lamp's light, if nothing is in the way.
+fn lit_by(surface: Surface, light: Light) -> Sent {
+    let to_light = light.position - surface.position;
+    let distance = length(to_light);
+    if distance >= light.range {
+        return Sent();
+    }
+    if light.kind == SHINES_FROM_RECTANGLE {
+        var sent = from_rectangle(surface, light);
+        let window = lamp_window(distance, light.range);
+        sent.matte *= window;
+        sent.glossy *= window;
+        return sent;
+    }
+    let direction = to_light / distance;
+    let beam = lamp_beam(light, -direction);
+    if beam <= 0.0 {
+        return Sent();
+    }
+    var sent = sent_on(facing_lamp(surface, light, distance), direction);
+    let arriving = light.color * (falloff(distance, light.range) * beam);
+    sent.matte *= arriving;
+    sent.glossy *= arriving;
+    return sent;
+}
+
+// The light that arrives from one place on a lamp, if all places on it were as bright.
+fn light_from(light: Light, position: vec3f, place: vec3f) -> vec3f {
+    let middle = light.position - position;
+    let distance = length(middle);
+    if light.kind == SHINES_FROM_RECTANGLE {
+        let way = position - place;
+        let far = dot(way, way);
+        let cosine = dot(light.direction, way) / sqrt(max(far, 1e-9));
+        return light.color * (max(cosine, 0.0) * lamp_window(distance, light.range) / max(far, 1e-3));
+    }
+    return light.color * (falloff(distance, light.range) * lamp_beam(light, -middle / distance));
+}
+
+// Somewhere on a lamp, as seen from `position`. `u` is random.
+fn place_on_lamp(light: Light, position: vec3f, u: vec2f) -> vec3f {
+    if light.kind == SHINES_FROM_RECTANGLE {
+        let along = cross(light.direction, normalize(light.side)) * light.half_height;
+        return light.position + light.side * (2.0 * u.x - 1.0) + along * (2.0 * u.y - 1.0);
+    }
+    if light.size <= 0.0 {
+        return light.position;
+    }
+    let to_light = light.position - position;
+    let distance = length(to_light);
+    if distance <= light.size {
+        return light.position;
+    }
+    let angle = u.x * 2.0 * PI;
+    let around = vec2f(cos(angle), sin(angle)) * (sqrt(u.y) * light.size);
+    return light.position + basis(to_light / distance) * vec3f(around, 0.0);
 }
 
 fn brdf(surface: Surface, light: vec3f) -> vec3f {

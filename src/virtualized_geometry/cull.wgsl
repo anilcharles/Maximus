@@ -21,8 +21,8 @@
 // The corners of the chosen triangles: the place in `visible` times 256, plus the number of the
 // vertex in its cluster. So a vertex that several triangles share is only moved once.
 @group(0) @binding(11) var<storage, read_write> indices: array<u32>;
-// Which impostor can be drawn instead of each object, counted from 1. 0 is none.
-@group(0) @binding(12) var<storage, read> stand_ins: array<u32>;
+// What can be drawn instead of each object.
+@group(0) @binding(12) var<storage, read> stand_ins: array<StandIn>;
 
 // See `seen` in cull.wgsl.
 @group(1) @binding(0) var<storage, read> seen: array<u32>;
@@ -61,6 +61,10 @@ fn cull_new_objects(@builtin(global_invocation_id) id: vec3u) {
 
 fn add_object(id: u32) {
     let object = objects[id];
+    // The last group of 64 can reach into the see-through ones, which come after all others.
+    if object.batch == SEE_THROUGH {
+        return;
+    }
     let mesh = meshes[object.mesh];
     let center = transform_point(object.model, mesh.bounds.xyz);
     let scale = largest_scale(object.model);
@@ -68,7 +72,8 @@ fn add_object(id: u32) {
     // The same as in the other cull.wgsl, which lists those that are drawn whole.
     let whole = mesh.radius * scale + sway_reach(object, center, mesh.radius * scale);
     if !in_view(center, radius + sway_reach(object, center, radius))
-        || is_impostor(stand_ins[id], center, whole)
+        || is_impostor(stand_ins[id].impostor, center, mesh.radius * scale)
+        || is_voxels(stand_ins[id], 0u, vec4f(0.0), object.model)
         || is_drawn_whole(mesh.simple_error, center, whole, scale) {
         return;
     }
@@ -97,6 +102,13 @@ fn is_too_coarse(ball: vec4f, error: f32, model: array<vec4f, 3>, scale: f32) ->
     let center = transform_point(model, ball.xyz);
     let distance = length(center - frame.camera_position.xyz) - ball.w * scale;
     return error * scale > params.error_per_meter * max(distance, frame.slopes.z);
+}
+
+// True if small.wgsl is faster at drawing a cluster. It can't draw what reaches behind the camera.
+fn is_small(center: vec3f, radius: f32) -> bool {
+    let nearest = -(frame.view * vec4f(center, 1.0)).z - radius;
+    return nearest > frame.slopes.z
+        && radius * frame.size.y < params.small * nearest * frame.slopes.y;
 }
 
 struct Found {
@@ -141,7 +153,7 @@ fn cull_clusters(
 ) {
     let found = find(group, index);
     if found.is_wanted {
-        choose(found.id, found.number, found.kind);
+        choose(found);
     }
 }
 
@@ -163,7 +175,7 @@ fn cull_seen_clusters(
         }
         // No room to wait, so it is drawn.
     }
-    choose(found.id, found.number, found.kind);
+    choose(found);
 }
 
 @compute @workgroup_size(CHUNK)
@@ -174,7 +186,7 @@ fn cull_new_clusters(
     let found = find(group, index);
     if found.is_wanted
         && could_be_seen(pyramid, frame.view_projection, found.center, found.radius) {
-        choose(found.id, found.number, found.kind);
+        choose(found);
     }
 }
 
@@ -201,13 +213,23 @@ fn cull_waiting_clusters(
     var radius = bounds.w * largest_scale(object.model);
     radius += sway_reach(object, center, radius);
     if could_be_seen(pyramid, frame.view_projection, center, radius) {
-        choose(one.object, one.cluster, kinds[object.batch]);
+        choose(Found(true, kinds[object.batch], one.object, one.cluster, center, radius));
     }
 }
 
 // Adds a cluster to what is drawn.
-fn choose(id: u32, number: u32, kind: u32) {
-    let cluster = clusters[number];
+fn choose(found: Found) {
+    let cluster = clusters[found.number];
+    let kind = found.kind;
+    let triangles = cluster.counts >> 16u;
+    if kind < 2u && is_small(found.center, found.radius) {
+        let slot = atomicAdd(&arguments.small, 1u);
+        if slot < params.first.w {
+            visible[params.first.w * 3u + slot] = VisibleCluster(found.id, found.number);
+            atomicAdd(&arguments.triangles, triangles);
+            return;
+        }
+    }
     let slot = atomicAdd(&arguments.clusters[kind], 1u);
     if slot >= params.first.w {
         atomicSub(&arguments.clusters[kind], 1u);
@@ -215,8 +237,7 @@ fn choose(id: u32, number: u32, kind: u32) {
         return;
     }
     let place = params.first[kind] + slot;
-    visible[place] = VisibleCluster(id, number);
-    let triangles = cluster.counts >> 16u;
+    visible[place] = VisibleCluster(found.id, found.number);
     let first_index = arguments.draws[kind].first_index;
     var end = arrayLength(&indices);
     if kind < 2u {

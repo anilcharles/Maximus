@@ -8,10 +8,11 @@ use glam::Vec3;
 
 use crate::{
     animation::{Easing, Key, LONGEST, Moves, Property, STEP, Track, snapped_time},
-    document::{Object, Shape},
+    document::{LightType, Object, Shape},
     editor::{Below, Command, Editor, Play},
     editor_ui::{COMMAND, shape_icon},
     icons,
+    sounds::VOLUME,
     widgets::*,
 };
 
@@ -25,6 +26,12 @@ pub enum Action {
     AddKeys,
     /// Adds a key for one property of the selected object, or removes the one that is there.
     ToggleKey(Property),
+    /// Lets a sound play at the current time, from the selected object. Without one, it is that of the
+    /// object or the first of the assets.
+    AddSound(Option<u32>),
+    /// Changes the selected keys of sounds.
+    SetSound(u32),
+    SoundVolume(f32),
     DeleteKeys,
     /// Copies the selected keys to the current time.
     DuplicateKeys,
@@ -131,6 +138,9 @@ pub fn take_key(tracks: &mut Vec<Track>, clip: u32, property: Property, time: f3
     Some(key)
 }
 
+/// How long a game goes on under a menu that is there from its start, in seconds.
+const STARTS: f32 = 0.1;
+
 impl Editor {
     /// The clip that the Animation tab is about.
     pub fn chosen_clip(&self) -> Option<u32> {
@@ -182,7 +192,11 @@ impl Editor {
     /// Lets time pass.
     pub fn advance(&mut self, seconds: f32) {
         if self.play == Play::Playing {
-            self.time += seconds;
+            self.overlay.go_on(seconds);
+            // At the start, scripts first place the camera and everything else.
+            if !self.overlay.pauses() || self.time < STARTS {
+                self.time += seconds;
+            }
         }
         if let Some(time) = &mut self.character_time {
             *time += seconds;
@@ -322,11 +336,19 @@ impl Editor {
                 let clip = self.need_clip();
                 let object = &self.document.objects[index];
                 let own = object.tracks.iter().filter(|track| track.clip == clip);
+                // A sound has no value to keep.
+                let own = own.filter(|track| track.property != Property::Sound);
                 let mut properties: Vec<_> = own.map(|track| track.property).collect();
                 if properties.is_empty() {
                     properties.push(Property::Location);
                     properties.extend(match object.shape {
-                        Shape::Lamp => &[Property::Power][..],
+                        Shape::Lamp => match object.light_type {
+                            LightType::Point => &[Property::Power][..],
+                            LightType::Spot => &[Property::Rotation, Property::Power],
+                            LightType::Rectangle => {
+                                &[Property::Rotation, Property::Scale, Property::Power]
+                            }
+                        },
                         _ => &[Property::Rotation, Property::Scale],
                     });
                 }
@@ -356,6 +378,34 @@ impl Editor {
                     self.add_key(index, clip, property);
                 }
             }
+            Action::AddSound(sound) => {
+                let Some(&index) = self.selected.last() else {
+                    return;
+                };
+                let object = &self.document.objects[index];
+                let sound = sound.or_else(|| object.sounds().next());
+                let first = self.document.sounds.first().map(|sound| sound.id);
+                let Some(sound) = sound.or(first) else {
+                    return;
+                };
+                let clip = self.need_clip();
+                self.pause();
+                let time = self.shown_time();
+                let key = Key {
+                    time,
+                    value: Vec3::new(sound as f32, 1.0, 0.0),
+                    easing: Easing::Hold,
+                };
+                let tracks = &mut self.document.objects[index].tracks;
+                set_key(tracks, clip, Property::Sound, key);
+                self.timeline.selected = vec![KeyId {
+                    object: index,
+                    property: Property::Sound,
+                    time,
+                }];
+            }
+            Action::SetSound(sound) => self.change_sound_keys(|value| value.x = sound as f32),
+            Action::SoundVolume(volume) => self.change_sound_keys(|value| value.y = volume),
             Action::DeleteKeys => {
                 let Some(clip) = self.chosen_clip() else {
                     return;
@@ -449,6 +499,39 @@ impl Editor {
                 set_key(tracks, clip, property, key);
             }
         }
+    }
+
+    fn change_sound_keys(&mut self, change: impl Fn(&mut Vec3)) {
+        let Some(clip) = self.chosen_clip() else {
+            return;
+        };
+        for id in &self.timeline.selected {
+            let tracks = self.document.objects[id.object].tracks.iter_mut();
+            let mut own = tracks.filter(|track| {
+                track.clip == clip
+                    && track.property == id.property
+                    && id.property == Property::Sound
+            });
+            let keys = own.next().map(|track| track.keys.iter_mut());
+            let mut keys = keys.into_iter().flatten();
+            if let Some(key) = keys.find(|key| key.time == id.time) {
+                change(&mut key.value);
+            }
+        }
+    }
+
+    /// The sound and the volume of the first selected key, if only keys of sounds are selected.
+    fn selected_sound(&self) -> Option<(u32, f32)> {
+        let clip = self.chosen_clip()?;
+        let keys = &self.timeline.selected;
+        let first = keys.first()?;
+        if keys.iter().any(|key| key.property != Property::Sound) {
+            return None;
+        }
+        let tracks = &self.document.objects.get(first.object)?.tracks;
+        let track = track_of(tracks, clip, Property::Sound)?;
+        let key = track.keys.iter().find(|key| key.time == first.time)?;
+        Some((key.value.x as u32, key.value.y))
     }
 
     /// Every key of the chosen clip.
@@ -600,6 +683,8 @@ impl Editor {
         item(ui, "Previous Key", ",", false, open, Action::PreviousKey);
         menu_line(ui);
         item(ui, "Add Key", "K", false, selected, Action::AddKeys);
+        let sounds = selected && !self.document.sounds.is_empty();
+        item(ui, "Add Sound", "", false, sounds, Action::AddSound(None));
         let copy = format!("{COMMAND}D");
         item(
             ui,
@@ -741,8 +826,46 @@ impl Editor {
             let selected = editable && !self.selected.is_empty();
             let hint = "Add a key for the selected object  K";
             button(ui, icons::KEY, hint, Look::Plain, selected, Action::AddKeys);
+            ui.add_enabled_ui(selected, |ui| {
+                let hint = "Play a sound here, from the selected object";
+                let menu = icon_button(ui, icons::SOUND, hint, Look::Plain, selected);
+                Popup::menu(&menu).show(|ui| {
+                    if self.document.sounds.is_empty() {
+                        ui.label(soft(
+                            "Import a sound first, with File > Import > Import Sound.",
+                        ));
+                    }
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for sound in &self.document.sounds {
+                            if menu_item(ui, &sound.name, "", false, true) {
+                                actions.push(Action::AddSound(Some(sound.id)));
+                            }
+                        }
+                    });
+                });
+            });
             let easing = self.selected_easing();
-            if let Some(name) = easing {
+            if let Some((sound, mut volume)) = self.selected_sound() {
+                let name = self.document.sound(sound).map_or("", |sound| &sound.name);
+                let menu = drop_button(ui, name);
+                Popup::menu(&menu).show(|ui| {
+                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for known in &self.document.sounds {
+                            if menu_item(ui, &known.name, "", known.id == sound, true) {
+                                actions.push(Action::SetSound(known.id));
+                            }
+                        }
+                    });
+                });
+                menu.on_hover_text("The sound that plays at the selected keys");
+                let field = DragValue::new(&mut volume)
+                    .speed(0.01)
+                    .range(VOLUME[0]..=VOLUME[1])
+                    .fixed_decimals(2);
+                if ui.add(field).on_hover_text("How loud it is").changed() {
+                    actions.push(Action::SoundVolume(volume));
+                }
+            } else if let Some(name) = easing {
                 let menu = drop_button(ui, name);
                 Popup::menu(&menu).show(|ui| {
                     for easing in Easing::ALL {
@@ -759,7 +882,7 @@ impl Editor {
                     return;
                 };
                 let hint = "The clip starts when the game does";
-                check(ui, &mut clip.in_game, "In game").on_hover_text(hint);
+                check(ui, &mut clip.in_game, "In Game").on_hover_text(hint);
                 ui.add_space(10.0);
                 let hint = "The clip starts again at its end";
                 check(ui, &mut clip.repeats, "Repeat").on_hover_text(hint);
@@ -972,6 +1095,10 @@ impl Editor {
     ) {
         let size = vec2(ui.available_width(), ROW);
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+        // Each row copies its object, and there can be thousands.
+        if !ui.is_rect_visible(row) {
+            return;
+        }
         let (left, right) = row.split_left_right_at_x(row.left() + NAMES);
         let object = &self.document.objects[index];
         let selected = self.selected.contains(&index);
@@ -1005,6 +1132,7 @@ impl Editor {
                 let value = property.of(&self.shown(object));
                 let number = |number: f32| short_number(number.into());
                 match property {
+                    Property::Sound => {}
                     Property::Color => {
                         let square = Rect::from_center_size(
                             text.right_center() - vec2(14.0, 0.0),
@@ -1044,6 +1172,27 @@ impl Editor {
                     painter.hline(across, y, Stroke::new(2.0, LINE));
                 }
             }
+            for (place, key) in track.keys.iter().enumerate() {
+                let next = track.keys.get(place + 1);
+                let sound = self.document.sound(key.value.x as u32);
+                let Some(sound) = sound.filter(|_| property == Property::Sound) else {
+                    continue;
+                };
+                // Its name, as far as there is room until the next one.
+                let start = scale.x(key.time) + 10.0;
+                let end = next.map_or(right.right(), |next| scale.x(next.time) - 9.0);
+                if end - start > 20.0 {
+                    let room = right.with_min_x(start).with_max_x(end);
+                    let clip = ui.painter_at(right.intersect(room));
+                    clip.text(
+                        pos2(start, y),
+                        egui::Align2::LEFT_CENTER,
+                        &sound.name,
+                        font(SMALL),
+                        SOFT,
+                    );
+                }
+            }
             for key in &track.keys {
                 let id = KeyId {
                     object: index,
@@ -1055,7 +1204,10 @@ impl Editor {
                     true => (FOCUS, Stroke::new(1.0, Color32::WHITE)),
                     false => (SOFT, Stroke::new(1.0, GAP)),
                 };
-                if key.easing == Easing::Hold {
+                if property == Property::Sound {
+                    let square = Rect::from_center_size(place, Vec2::splat(14.0));
+                    icons::SOUND.paint(&painter, square, fill);
+                } else if key.easing == Easing::Hold {
                     let square = Rect::from_center_size(place, Vec2::splat(9.0));
                     painter.rect(square, 0.0, fill, edge, StrokeKind::Outside);
                 } else {
@@ -1664,5 +1816,46 @@ mod tests {
         }
         let still = editor.library.scene(&editor.document, Moves::Nothing);
         assert!(still.is_same_at(0.0, 0.5));
+    }
+
+    #[test]
+    fn sounds_have_keys_too() {
+        let mut editor = recorded();
+        for (id, name) in [(3, "Creak"), (4, "Slam")] {
+            let text = format!(r#"{{"id": {id}, "name": "{name}", "file": "a.ogg"}}"#);
+            let sound = serde_json::from_str::<crate::sounds::SoundAsset>(&text).unwrap();
+            editor.document.sounds.push(std::sync::Arc::new(sound));
+        }
+        editor.keep_step();
+        run(&mut editor, Command::Animate(Action::Record));
+        run(&mut editor, Command::Select(Some(1)));
+        editor.go_to_time(0.5);
+        run(&mut editor, Command::Animate(Action::AddSound(None)));
+        let keys = |editor: &Editor| {
+            let tracks = &editor.document.objects[1].tracks;
+            let clip = editor.chosen_clip().unwrap();
+            let track = track_of(tracks, clip, Property::Sound);
+            track.map_or(Vec::new(), |track| {
+                let keys = track.keys.iter();
+                keys.map(|key| (key.time, key.value.x, key.value.y))
+                    .collect()
+            })
+        };
+        assert_eq!(keys(&editor), [(0.5, 3.0, 1.0)]);
+        run(&mut editor, Command::Animate(Action::SetSound(4)));
+        run(&mut editor, Command::Animate(Action::SoundVolume(0.5)));
+        assert_eq!(editor.selected_sound(), Some((4, 0.5)));
+        editor.go_to_time(1.5);
+        run(&mut editor, Command::Animate(Action::DuplicateKeys));
+        assert_eq!(keys(&editor), [(0.5, 4.0, 0.5), (1.5, 4.0, 0.5)]);
+        // Adding keys for the rest leaves the sounds alone, and they move nothing.
+        run(&mut editor, Command::Animate(Action::AddKeys));
+        assert_eq!(keys(&editor).len(), 2);
+        let object = &editor.document.objects[1];
+        assert_eq!(editor.shown(object).position.x, 2.0);
+        for _ in 0..4 {
+            run(&mut editor, Command::Undo);
+        }
+        assert_eq!(keys(&editor), [(0.5, 3.0, 1.0)]);
     }
 }

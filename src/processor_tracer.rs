@@ -24,6 +24,7 @@ use crate::{
     reference::{self, Live},
     renderer::{Frame, Renderer},
     scene::{Motion, Scene},
+    tracks::Marks,
 };
 
 /// How long a picture may wait to be shown while it only gets clearer.
@@ -35,6 +36,8 @@ enum Order {
     Scene(Box<Scene>, f32),
     /// Physics moved the objects.
     Places(Vec<Motion>),
+    /// What was pressed into soft ground.
+    Marks(Marks),
     Draw(Wanted),
 }
 
@@ -80,11 +83,15 @@ fn with<T>(shared: &Shared, change: impl FnOnce(&mut Results) -> T) -> T {
     change(&mut shared.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// Path traces the viewport with the processor. It has its own thread, renderer and copy of the
+/// scene, because a part of a picture takes far longer than a frame of the window.
 pub struct ProcessorTracer {
     orders: Sender<Order>,
     shared: Shared,
     thread: JoinHandle<()>,
     wanted: Option<Wanted>,
+    /// Those that the thread has.
+    marks: Marks,
     number: u32,
     is_still: bool,
     /// The picture that the window got last.
@@ -109,6 +116,7 @@ impl ProcessorTracer {
             shared,
             thread,
             wanted: None,
+            marks: Marks::default(),
             number: 0,
             is_still: false,
             shown: State::default(),
@@ -149,6 +157,7 @@ impl ProcessorTracer {
         &mut self,
         gpu: &Gpu,
         scene: &mut Scene,
+        marks: &Marks,
         output: &wgpu::TextureView,
         frame: &Frame,
         paths: PathSettings,
@@ -166,6 +175,9 @@ impl ProcessorTracer {
             let places = scene.places();
             if !places.is_empty() {
                 self.order(Order::Places(places));
+            }
+            if self.marks.follow(marks) {
+                self.order(Order::Marks(self.marks.clone()));
             }
             // While the scene plays, the last picture is as good as one can be.
             let only_plays = self.wanted.is_some_and(|known| {
@@ -337,6 +349,7 @@ impl Worker {
                 self.wanted = Some(wanted);
             }
             Order::Places(places) => self.renderer.scene.place_like(places),
+            Order::Marks(marks) => self.renderer.marks = marks,
             Order::Scene(scene, time) => match self.renderer.edit(*scene, time) {
                 Ok(edit) => {
                     if let Some(live) = &mut self.live {
@@ -346,7 +359,9 @@ impl Worker {
                 Err(scene) => {
                     let size = self.wanted.map_or(UVec2::ONE, |wanted| wanted.size);
                     self.live = None;
+                    let marks = std::mem::take(&mut self.renderer.marks);
                     self.renderer = Renderer::new(&self.gpu, *scene, self.format, size);
+                    self.renderer.marks = marks;
                 }
             },
         }
@@ -462,7 +477,7 @@ mod tests {
         canvas: &wgpu::TextureView,
     ) {
         for _ in 0..12_000 {
-            processor.draw(gpu, scene, canvas, frame, paths());
+            processor.draw(gpu, scene, &Marks::default(), canvas, frame, paths());
             assert_eq!(processor.take_problem(), None);
             if processor.samples().0 == SAMPLES {
                 return;
@@ -624,7 +639,7 @@ mod tests {
         for saves in [false, true] {
             let mut processor = ProcessorTracer::new(scene.clone(), picture::FORMAT);
             let view = Canvas::new(&gpu, SIZE).view;
-            processor.draw(&gpu, &mut scene, &view, &frame, paths());
+            processor.draw(&gpu, &mut scene, &Marks::default(), &view, &frame, paths());
             processor.order(Order::Draw(Wanted {
                 size: UVec2::splat(40_000),
                 is_still: saves,
@@ -632,7 +647,7 @@ mod tests {
             }));
             let started = Instant::now();
             loop {
-                processor.draw(&gpu, &mut scene, &view, &frame, paths());
+                processor.draw(&gpu, &mut scene, &Marks::default(), &view, &frame, paths());
                 // A thread that ends says why first.
                 let is_over = processor.has_failed || !saves;
                 if is_over && let Some(problem) = processor.take_problem() {
@@ -648,7 +663,7 @@ mod tests {
                 // It goes on with a size that fits.
                 processor.wanted = None;
                 while processor.samples().0 == 0 {
-                    processor.draw(&gpu, &mut scene, &view, &frame, paths());
+                    processor.draw(&gpu, &mut scene, &Marks::default(), &view, &frame, paths());
                     assert!(started.elapsed().as_secs() < 90, "it did not go on");
                     thread::sleep(Duration::from_millis(10));
                 }

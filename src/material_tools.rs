@@ -15,7 +15,8 @@ use crate::{
     },
     materials::Source,
     tools::{
-        Nothing, Outcome, all_or_nothing, find_all, folder, named, needs_editing, needs_list, shown,
+        Nothing, Outcome, all_or_nothing, find_all, find_file, folder, import_each, named,
+        needs_editing, needs_list, shown,
     },
 };
 
@@ -66,7 +67,7 @@ pub struct ChangeMaterial {
     clip: Option<f32>,
     /// How light acts on it. Some inputs of the Material node only count for one of them:
     /// Subsurface Color and Subsurface for Subsurface and Foliage, Clear Coat and Coat Roughness for
-    /// ClearCoat, and Fuzz Color and Cloth for Cloth.
+    /// ClearCoat, Fuzz Color and Cloth for Cloth, and Scatter and Backlit for Hair.
     shading: Option<Shading>,
     /// How much light shines through to the other side, from 0 to 1. More than 0 makes the shading
     /// Foliage, unless it is something special. 0.4 is usual for leaves.
@@ -77,6 +78,9 @@ pub struct ChangeMaterial {
     subsurface: Option<f32>,
     /// How the Displacement of its Material node moves the surface.
     displacement: Option<ChangeDisplacement>,
+    /// Every scene of the project has it, and not only this one. Those that reusable objects need are in
+    /// every scene anyway.
+    in_all_scenes: Option<bool>,
     /// For an instance: the material that it follows.
     parent: Option<String>,
     /// For an instance: values of parameters by their names: a number, a list of three, true or
@@ -227,6 +231,9 @@ pub struct DeleteMaterials {
     /// The names of images that no material uses. Their files stay.
     #[serde(default)]
     images: Vec<String>,
+    /// The names of 3D models and HDRIs that no object uses. Their files stay.
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -234,15 +241,19 @@ pub struct DeleteMaterials {
 pub struct ImportImage {
     /// A .png or .jpg file on this computer: its full path, or only its name if it is in the
     /// folder that list_scenes gives.
-    file: PathBuf,
-    /// What it is called. Made from the name of the file if left out.
+    file: Option<PathBuf>,
+    /// Several files at once, instead of `file`.
+    #[serde(default)]
+    files: Vec<PathBuf>,
+    /// What it is called, for a single file. Made from the name of the file if left out.
     name: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenameImage {
-    /// The name of the image.
+    /// The name of the image, the 3D model or the HDRI. An image comes first, so give the path of a model
+    /// that has the same name.
     image: String,
     /// What it should be called.
     name: String,
@@ -263,6 +274,21 @@ pub fn find_material(document: &Document, name: &str) -> Result<u32, String> {
             "Several materials are called {name:?}. The person has to rename one of them."
         )),
         (None, _) => Err(format!("No material is called {name:?}.")),
+    }
+}
+
+fn check_place(place: [f32; 2]) -> Result<(), String> {
+    match place.iter().all(|x| x.abs() <= 1e5) {
+        true => Ok(()),
+        false => Err("That place is too far away.".into()),
+    }
+}
+
+/// Whether a graph has room for more nodes.
+fn check_room(graph: &Graph, more: usize) -> Result<(), String> {
+    match graph.nodes.len() + more <= MOST {
+        true => Ok(()),
+        false => Err(format!("A material can have at most {MOST} nodes.")),
     }
 }
 
@@ -492,6 +518,9 @@ pub fn change_material(editor: &mut Editor, given: ChangeMaterial) -> Result<Out
         is_free(&editor.document, id, name)?;
         acts.push(Act::Rename(id, name.clone()));
     }
+    if let Some(shared) = given.in_all_scenes {
+        acts.push(Act::Share(id, shared));
+    }
     if acts.is_empty()
         && !blend
         && !inside
@@ -659,9 +688,7 @@ fn do_step(
             settings,
             place,
         } => {
-            if graph.nodes.len() >= MOST {
-                return Err(format!("A material can have at most {MOST} nodes."));
-            }
+            check_room(graph, 1)?;
             let kind: Kind = serde_json::from_value(kind.clone().into())
                 .map_err(|_| format!("There is no kind of node {kind:?}."))?;
             let settings = settings.into_iter().map(|(name, value)| {
@@ -672,9 +699,7 @@ fn do_step(
             // An image says how to read it, but not against what the tool wants.
             let (first, last) =
                 (settings.into_iter()).partition::<Vec<_>, _>(|(n, _)| n == "image");
-            if place.is_some_and(|place| place.iter().any(|x| x.abs() > 1e5 || !x.is_finite())) {
-                return Err("That place is too far away.".into());
-            }
+            place.map_or(Ok(()), check_place)?;
             let node = editor.act_quietly(Act::Edit(
                 id,
                 Edit::Add {
@@ -724,20 +749,14 @@ fn do_step(
             Edit::Remove(nodes.collect::<Result<_, String>>()?)
         }
         Step::Move { node, place } => {
-            if place.iter().any(|x| x.abs() > 1e5 || !x.is_finite()) {
-                return Err("That place is too far away.".into());
-            }
+            check_place(place)?;
             Edit::Place(vec![(find(&node)?.id, place)])
         }
         Step::Rename { node, name } => Edit::Rename(find(&node)?.id, name),
         Step::Note { node, text } => Edit::Note(find(&node)?.id, text),
         Step::Reroute { node, input, place } => {
-            if place.iter().any(|x| x.abs() > 1e5 || !x.is_finite()) {
-                return Err("That place is too far away.".into());
-            }
-            if graph.nodes.len() >= MOST {
-                return Err(format!("A material can have at most {MOST} nodes."));
-            }
+            check_place(place)?;
+            check_room(graph, 1)?;
             Edit::Reroute(Pin::input(find(&node)?.id, &input), place)
         }
         Step::MakeParameter { node, name } => {
@@ -761,9 +780,7 @@ fn do_step(
             let node = find(&node)?;
             let function = node.get("function").number() as u32;
             let inside = graph.linked.functions.get(&function);
-            if graph.nodes.len() + inside.map_or(0, |inside| inside.nodes.len()) > MOST {
-                return Err(format!("A material can have at most {MOST} nodes."));
-            }
+            check_room(graph, inside.map_or(0, |inside| inside.nodes.len()))?;
             Edit::Expand(node.id)
         }
         Step::About { text } => Edit::About(text),
@@ -817,10 +834,11 @@ pub fn delete_materials(editor: &mut Editor, given: DeleteMaterials) -> Result<O
         .materials
         .iter()
         .chain(&given.images)
+        .chain(&given.files)
         .cloned()
         .collect();
     if names.is_empty() {
-        return Err("Name at least one material or image.".into());
+        return Err("Name at least one material, image or file.".into());
     }
     all_or_nothing(editor, |editor| {
         for name in &given.materials {
@@ -830,6 +848,10 @@ pub fn delete_materials(editor: &mut Editor, given: DeleteMaterials) -> Result<O
         for name in &given.images {
             let id = find_image(&editor.document, name)?;
             editor.act_quietly(Act::DeleteImage(id))?;
+        }
+        for name in &given.files {
+            let id = find_file(&editor.document, name)?;
+            editor.document.delete_file(id)?;
         }
         Ok(())
     })?;
@@ -842,16 +864,30 @@ pub fn delete_materials(editor: &mut Editor, given: DeleteMaterials) -> Result<O
 
 pub fn import_image(editor: &mut Editor, given: ImportImage) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    if !is_image(&given.file) {
+    import_each(
+        editor,
+        given.file,
+        given.files,
+        given.name,
+        import_one_image,
+    )
+}
+
+fn import_one_image(
+    editor: &mut Editor,
+    file: PathBuf,
+    name: Option<String>,
+) -> Result<Outcome, String> {
+    if !is_image(&file) {
         return Err("Only .png and .jpg files can be imported.".into());
     }
-    let path = match given.file.is_absolute() {
-        true => given.file,
-        false => folder(editor)?.join(given.file),
+    let path = match file.is_absolute() {
+        true => file,
+        false => folder(editor)?.join(file),
     };
     let id = all_or_nothing(editor, |editor| {
         let id = editor.act_quietly(Act::ImportFile(path))?.unwrap_or(0);
-        if let Some(name) = given.name {
+        if let Some(name) = name {
             editor.act_quietly(Act::RenameImage(id, name))?;
         }
         Ok(id)
@@ -867,11 +903,19 @@ pub fn import_image(editor: &mut Editor, given: ImportImage) -> Result<Outcome, 
 
 pub fn rename_image(editor: &mut Editor, given: RenameImage) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    let id = find_image(&editor.document, &given.image)?;
-    editor.act_quietly(Act::RenameImage(id, given.name))?;
-    let name = editor.document.image(id).map(|image| image.name.clone());
+    let name = match find_image(&editor.document, &given.image) {
+        Ok(id) => {
+            editor.act_quietly(Act::RenameImage(id, given.name))?;
+            editor.document.image(id).map(|image| image.name.clone())
+        }
+        Err(error) => {
+            let id = find_file(&editor.document, &given.image).map_err(|_| error)?;
+            editor.document.rename_file(id, &given.name)?;
+            editor.document.file(id).map(|file| file.name.clone())
+        }
+    };
     Ok(Outcome::Done(
-        format!("Renamed the image {}", given.image),
+        format!("Renamed {}", given.image),
         json!({ "name": name }),
     ))
 }

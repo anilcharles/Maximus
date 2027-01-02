@@ -1,0 +1,32 @@
+---
+import Details from '../../components/Details.astro';
+import Feature from '../../components/Feature.astro';
+import { url, PRESETS, techniques } from '../../engine';
+const mountains = [960, 1920, 2880, 3840].map((w) => `${url(`img/scenes/mountains-high-${w}.webp`)} ${w}w`).join(', ');
+import Shot from '../../components/Shot.astro';
+import forest from '../../assets/forest.jpg';
+---
+<Feature id="large-worlds" docs="#scenes" how="How to choose a preset">
+  <div class="wrap big"><a href={url('img/scenes/mountains-high-3840.webp')}><img src={url('img/scenes/mountains-high-1920.webp')} srcset={mountains} sizes="(max-width: 1300px) 100vw, 1240px" width="3840" height="2160" alt="The snowy summit of Glacier Peak with mountains to the horizon, path traced by Maximus" /></a></div>
+  <div class="wrap facts">
+    <div><h2>Simpler when far</h2><p>Every model gets simpler versions of itself. With Voxel Trees on, distant leaves become tiny dots the size of a pixel, and trees keep their full crowns.</p></div>
+    <div><h2>Nothing in vain</h2><p>What the camera can't see is skipped. With Occlusion Culling on, so is what lies behind a hill or a house.</p></div>
+    <div><h2>Loaded as you go</h2><p>World Streaming keeps detailed models in graphics memory only where the camera is close. Distant things never disappear. Hierarchical Instancing keeps a twig that a tree repeats hundreds of times only once.</p></div>
+  </div>
+  <section class="wrap aside"><h2>Every stone, if you want it.</h2><p>Virtualized Geometry draws each part of a model only as finely as you can see it. Virtual Shadows are sharp close to the camera and far away. Both are switches in the Render tab.</p></section>
+  <section class="wrap wide">
+    <h2>Rich up close, too.</h2><p>The ferns, twigs and grass are real models, not a picture on the ground. Far away, they become simpler by themselves.</p>
+    <Shot src={forest} alt="A misty fir forest with ferns, grass and a fallen trunk, path traced by Maximus" />
+  </section>
+  <Details title="Draw less" text="Work is saved where nobody can see the difference." items={techniques('culling', 'occlusion', 'lod', 'impostors', 'clusters')} />
+  <Details title="Large scenes" items={techniques('virtualizedgeometry', 'hierarchicalinstancing', 'streaming', 'virtualtexturing', 'virtualshadows')} />
+  <Details title="Presets" text="One choice sets everything, and each switch stays yours." items={PRESETS.map(({ name, scale, techniques: list }) => [name[0].toUpperCase() + name.slice(1), `Drawn at ${scale}% of the size, with ${list.length} techniques on.`] as [string, string])} note="The smaller size needs Upscaling, which works on Macs with MetalFX. Elsewhere every preset draws at full size." />
+  <Details title={'What makes a world large'} items={[
+    ['Terrain', 'Up to 4 km on each side, with mountains, a valley and a river.'],
+    ['Procedural woods', 'Up to 50,000 things in each layer, with many layers in a box and as many boxes as you need.'],
+    ['Many scenes', 'Divide a game into levels that follow each other.'],
+    ['Copies are cheap', 'The same model many times takes its memory once.'],
+    ['Upscaling', 'Draws a smaller picture and sharpens it with earlier frames. Also smooths edges.'],
+    ['Measure it', 'See what a frame costs while you work, or time a scene from the command line.'],
+  ]} />
+</Feature>

@@ -1,17 +1,20 @@
-//! Screen-space reflections: smooth surfaces mirror what else is in the picture.
+//! Smooth surfaces mirror what else is in the picture, and with rays also what is not.
 //!
 //! A ray is followed across the depth of the picture, and what it hits is looked up in the
 //! previous picture, which is already lit. What the camera doesn't see can't be found this way.
-//! There the sky and the probes are mirrored, as without this. Nothing here is random, so it needs
-//! no denoiser.
+//! There the sky and the probes are mirrored, as without this, or rays are followed to what is there.
 
 use glam::UVec2;
 use wgpu::{TextureFormat as Format, TextureUsages as Usage, TextureView};
 
 use crate::{
+    environment::Panorama,
     gfx::{self, view},
+    probes,
     profiler::Profiler,
+    rays::World,
     renderer::HDR_FORMAT,
+    scene_data::SceneData,
 };
 
 /// How often the depth is made half as large. A ray can cross 64 pixels at once.
@@ -40,13 +43,7 @@ impl Pipelines {
             follow_rays: pipeline("follow_rays"),
             start_color: pipeline("start_color"),
             shrink_color: pipeline("shrink_color"),
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("previous picture"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            }),
+            sampler: gfx::smooth_sampler(device, "previous picture"),
         }
     }
 }
@@ -61,23 +58,80 @@ pub struct Inputs<'a> {
     pub lit: &'a TextureView,
 }
 
+/// Follows rays to what is not in the picture.
+pub struct Rays {
+    /// The code of the materials' graphs in `follow`.
+    graphs: String,
+    follow: wgpu::ComputePipeline,
+    blur: wgpu::ComputePipeline,
+}
+
+impl Rays {
+    pub fn new(device: &wgpu::Device, graphs: String) -> Self {
+        let module = gfx::shader(
+            device,
+            "blur reflections",
+            include_str!("shaders/reflection_blur.wgsl"),
+        );
+        Self {
+            follow: rays_pipeline(device, &graphs),
+            graphs,
+            blur: gfx::compute_pipeline(device, "blur reflections", &module, "main"),
+        }
+    }
+
+    /// Call when the scene can have other graphs.
+    pub fn graphs_replaced(&mut self, device: &wgpu::Device, graphs: String) {
+        if self.graphs != graphs {
+            self.follow = rays_pipeline(device, &graphs);
+            self.graphs = graphs;
+        }
+    }
+}
+
+fn rays_pipeline(device: &wgpu::Device, graphs: &str) -> wgpu::ComputePipeline {
+    let source = include_str!("shaders/reflection_rays.wgsl");
+    let module = gfx::shader_with(device, "reflection rays", graphs, source);
+    gfx::compute_pipeline(device, "reflection rays", &module, "main")
+}
+
+/// What `Rays` reads.
+pub struct Traced<'a> {
+    pub data: &'a SceneData,
+    pub world: &'a World,
+    pub frame_buffer: &'a wgpu::Buffer,
+    pub depth: &'a TextureView,
+    pub normal: &'a TextureView,
+    pub probes: &'a probes::Textures,
+    pub sampler: &'a wgpu::Sampler,
+    pub panorama: &'a Panorama,
+}
+
 /// A step with the size of what it writes.
 type Step = (wgpu::BindGroup, (u32, u32));
 
 pub struct Reflections {
-    /// What each pixel mirrors, and in alpha how much of that is known.
-    pub mirrored: TextureView,
+    /// What each pixel mirrors of the picture, and in alpha how much of that is known.
+    in_picture: TextureView,
+    /// What rays found, and both together. Only if rays are followed.
+    traced: Option<[TextureView; 2]>,
     depths: Vec<Step>,
     rays: Step,
     colors: Vec<Step>,
 }
 
 impl Reflections {
-    pub fn new(device: &wgpu::Device, pipelines: &Pipelines, size: UVec2, inputs: Inputs) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        pipelines: &Pipelines,
+        size: UVec2,
+        inputs: Inputs,
+        traces: bool,
+    ) -> Self {
         // Each cell has four whole ones below it, which only works out for some sizes.
         let cell = 1 << (DEPTH_LEVELS - 1);
         let whole = (size.map(|side| side.next_multiple_of(cell))).into();
-        let depth = levels(
+        let depth = gfx::levels(
             device,
             "closest depth",
             whole,
@@ -85,7 +139,7 @@ impl Reflections {
             DEPTH_LEVELS,
         );
         let most = size.max_element().ilog2() + 1;
-        let history = levels(
+        let history = gfx::levels(
             device,
             "previous picture",
             size.into(),
@@ -98,19 +152,19 @@ impl Reflections {
         let bind = |pipeline: &wgpu::ComputePipeline, resources: &[_]| {
             gfx::bind(device, &pipeline.get_bind_group_layout(0), resources)
         };
-        let depths = (depth.sides.iter().enumerate())
+        let depths = (depth.each.iter().enumerate())
             .map(|(level, (side, size))| {
                 let (pipeline, source) = match level {
                     0 => (&pipelines.start_depth, (1, view(inputs.depth))),
                     _ => {
-                        let larger = view(&depth.sides[level - 1].0);
+                        let larger = view(&depth.each[level - 1].0);
                         (&pipelines.shrink_depth, (8, larger))
                     }
                 };
                 (bind(pipeline, &[source, (9, view(side))]), *size)
             })
             .collect();
-        let colors = (history.sides.iter().enumerate())
+        let colors = (history.each.iter().enumerate())
             .map(|(level, (side, size))| {
                 let output = (11, view(side));
                 let bindings = match level {
@@ -120,7 +174,7 @@ impl Reflections {
                         bind(&pipelines.start_color, &[normal, lit, output])
                     }
                     _ => {
-                        let larger = (10, view(&history.sides[level - 1].0));
+                        let larger = (10, view(&history.each[level - 1].0));
                         let sampler = (6, sampler.clone());
                         bind(&pipelines.shrink_color, &[sampler, larger, output])
                     }
@@ -142,7 +196,11 @@ impl Reflections {
             ],
         );
         Self {
-            mirrored,
+            in_picture: mirrored,
+            traced: traces.then(|| {
+                ["found by rays", "all mirrored"]
+                    .map(|label| gfx::texture(device, label, size.into(), HDR_FORMAT, usage))
+            }),
             depths,
             rays: (rays, size.into()),
             colors,
@@ -175,6 +233,62 @@ impl Reflections {
         gfx::compute(encoder, profiler, "reflections", pipeline, bindings, *size);
     }
 
+    pub fn has_rays(&self) -> bool {
+        self.traced.is_some()
+    }
+
+    /// What each pixel mirrors, and in alpha how much of that is known.
+    pub fn mirrored(&self) -> &TextureView {
+        (self.traced.as_ref()).map_or(&self.in_picture, |[_, all]| all)
+    }
+
+    /// Looks for what `follow_rays` didn't find. Call after that.
+    pub fn trace(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        rays: &Rays,
+        inputs: &Traced,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
+        let Some([found, all]) = &self.traced else {
+            return;
+        };
+        let frame = (0, inputs.frame_buffer.as_entire_binding());
+        let mut resources = vec![
+            frame.clone(),
+            (8, view(inputs.depth)),
+            (9, view(inputs.normal)),
+            (10, view(&self.in_picture)),
+            (11, view(found)),
+            (13, view(&inputs.probes.light)),
+            (14, view(&inputs.probes.distance)),
+            (15, inputs.probes.states.as_entire_binding()),
+            (16, wgpu::BindingResource::Sampler(inputs.sampler)),
+            (20, view(&inputs.panorama.view)),
+            (21, wgpu::BindingResource::Sampler(&inputs.panorama.sampler)),
+        ];
+        resources.extend(inputs.world.bindings(inputs.data));
+        let size = self.rays.1;
+        let bindings = gfx::bind(device, &rays.follow.get_bind_group_layout(0), &resources);
+        let name = "reflection rays";
+        gfx::compute(encoder, profiler, name, &rays.follow, &bindings, size);
+        let bindings = gfx::bind(
+            device,
+            &rays.blur.get_bind_group_layout(0),
+            &[
+                frame,
+                (1, view(inputs.depth)),
+                (2, view(inputs.normal)),
+                (3, view(&self.in_picture)),
+                (4, view(found)),
+                (5, view(all)),
+            ],
+        );
+        let name = "blur reflections";
+        gfx::compute(encoder, profiler, name, &rays.blur, &bindings, size);
+    }
+
     /// Keeps the lit picture for the next frame.
     pub fn remember(
         &self,
@@ -189,48 +303,5 @@ impl Reflections {
             };
             gfx::compute(encoder, profiler, "keep picture", pipeline, bindings, *size);
         }
-    }
-}
-
-/// A texture with smaller versions of itself.
-struct Levels {
-    all: TextureView,
-    /// Each version by itself, and its size.
-    sides: Vec<(TextureView, (u32, u32))>,
-}
-
-fn levels(
-    device: &wgpu::Device,
-    label: &str,
-    (width, height): (u32, u32),
-    format: Format,
-    count: u32,
-) -> Levels {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: count,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: Usage::STORAGE_BINDING | Usage::TEXTURE_BINDING,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    let side = |level: u32| {
-        let side = texture.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: level,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
-        (side, ((width >> level).max(1), (height >> level).max(1)))
-    };
-    Levels {
-        all: texture.create_view(&Default::default()),
-        sides: (0..count).map(side).collect(),
     }
 }

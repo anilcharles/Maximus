@@ -2,14 +2,17 @@
 // `parameters`, `colors`, `values` and `image_sampler`. materials.rs adds the graphs themselves.
 // Displacement needs the same formulas on the processor: change material_values.rs too.
 
+// How large a pixel is when an image is read. What the camera sees sets it to `frame.wind.w`.
+var<private> image_pixel: f32 = 1.0;
+
 // Reads an image, as a color or as plain numbers. `image` counts from 0. virtual_textures.rs makes a
 // version that reads tiles.
 fn read_image(is_color: bool, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) -> vec4f {
-    //#virtual if uses(USE_VIRTUALTEXTURING) { return read_virtual(is_color, image, uv, uv_x, uv_y); }
+    //#virtual if uses(USE_VIRTUALTEXTURING) { return read_virtual(is_color, image, uv, uv_x * image_pixel, uv_y * image_pixel); }
     if is_color {
-        return textureSampleGrad(colors, image_sampler, uv, image, uv_x, uv_y);
+        return textureSampleGrad(colors, image_sampler, uv, image, uv_x * image_pixel, uv_y * image_pixel);
     }
-    return textureSampleGrad(values, image_sampler, uv, image, uv_x, uv_y);
+    return textureSampleGrad(values, image_sampler, uv, image, uv_x * image_pixel, uv_y * image_pixel);
 }
 
 // How rough and metallic something is, its color and its small bumps, all from its images.
@@ -98,6 +101,10 @@ struct GraphResult {
     coat: f32,
     coat_roughness: f32,
     cloth: f32,
+    // Only with `hair` do these two count.
+    hair: bool,
+    scatter: f32,
+    backlit: f32,
 }
 
 const FAR_BEHIND = 1e5;
@@ -145,6 +152,17 @@ fn graph_surface(plain: Surface, made: GraphResult, place: Place) -> Surface {
         surface.along = image_lies(plain.normal, place)[0];
         surface.fuzz = saturate(made.cloth);
         surface.tint = saturate(made.tint);
+        if HAS_HAIR && made.hair {
+            surface.hair = true;
+            // Strands run from the top of the image to its bottom.
+            let strands = image_lies(plain.normal, place)[1];
+            let length = length(strands);
+            surface.along = select(basis(plain.normal)[1], strands / max(length, 1e-10), length > 1e-10);
+            surface.stretch = 0.0;
+            surface.metallic = 0.0;
+            surface.messy = saturate(made.scatter);
+            surface.backlit = saturate(made.backlit);
+        }
     }
     return surface;
 }
@@ -361,23 +379,39 @@ fn graph_world_image(
     let way = select(vec3f(-1.0), vec3f(1.0), p.normal >= vec3f(0.0));
     var sum = vec4f(0.0);
     var bump = vec3f(0.0);
-    if weights.y > 0.0 {
-        let found = graph_side(reading, image, at.xz, x.xz, y.xz, varies);
-        sum += weights.y * found;
-        // The green of a bump points up on the image, which is towards -z here.
-        bump += weights.y * vec3f(found.x, 0.0, -found.y);
-    }
-    if weights.x > 0.0 {
-        let turn = vec2f(-way.x, -1.0);
-        let found = graph_side(reading, image, at.zy * turn, x.zy * turn, y.zy * turn, varies);
-        sum += weights.x * found;
-        bump += weights.x * vec3f(0.0, found.y, -found.x * way.x);
-    }
-    if weights.z > 0.0 {
-        let turn = vec2f(way.z, -1.0);
-        let found = graph_side(reading, image, at.xy * turn, x.xy * turn, y.xy * turn, varies);
-        sum += weights.z * found;
-        bump += weights.z * vec3f(found.x * way.z, found.y, 0.0);
+    // A loop, so that the code of `graph_side` is here only once. With three copies of it, and images
+    // in tiles, the red of the result was always 0 on a Mac, probably by a mistake of Apple's compiler.
+    for (var side = 0u; side < 3u; side++) {
+        let weight = weights[side];
+        if weight <= 0.0 {
+            continue;
+        }
+        // From the top.
+        var turn = vec2f(1.0);
+        var uv = at.xz;
+        var uv_x = x.xz;
+        var uv_y = y.xz;
+        if side == 0u {
+            turn = vec2f(-way.x, -1.0);
+            uv = at.zy;
+            uv_x = x.zy;
+            uv_y = y.zy;
+        } else if side == 2u {
+            turn = vec2f(way.z, -1.0);
+            uv = at.xy;
+            uv_x = x.xy;
+            uv_y = y.xy;
+        }
+        let found = graph_side(reading, image, uv * turn, uv_x * turn, uv_y * turn, varies);
+        sum += weight * found;
+        if side == 0u {
+            bump += weight * vec3f(0.0, found.y, -found.x * way.x);
+        } else if side == 1u {
+            // The green of a bump points up on the image, which is towards -z here.
+            bump += weight * vec3f(found.x, 0.0, -found.y);
+        } else {
+            bump += weight * vec3f(found.x * way.z, found.y, 0.0);
+        }
     }
     if reading != 2u {
         return sum;

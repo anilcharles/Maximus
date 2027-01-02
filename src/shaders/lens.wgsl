@@ -53,7 +53,7 @@ fn motion_blur(uv: vec2f) -> vec2f {
         let now = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - frame.jitter.xy;
         motion = select(vec2f(0.0), (now - before.xy / before.w) * vec2f(0.5, -0.5), before.w > 0.0);
     }
-    let blur = motion * vec2f(textureDimensions(picture)) * SHUTTER * 0.5;
+    let blur = motion * vec2f(textureDimensions(picture)) * SHUTTER * 0.5 / max(frame.air.w, 1.0);
     return blur * min(1.0, FURTHEST / max(length(blur), 1e-4));
 }
 

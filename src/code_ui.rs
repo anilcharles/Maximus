@@ -4,7 +4,9 @@
 use egui::{
     Align, Align2, CentralPanel, Color32, CursorIcon, Event, FontId, Frame, Id, Key, Layout,
     Margin, Modifiers, Panel, PointerButton, Popup, Pos2, Rect, Response, ScrollArea, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2,
+    Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    cache::{ComputerMut, FrameCache},
+    pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
     text_edit::TextEditState,
     vec2,
@@ -48,9 +50,9 @@ fn is_about_me(code: &str) -> bool {
 
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
-const PIECES: [(&str, &[(&str, &str)]); 6] = [
+const PIECES: [(&str, &[(&str, &str)]); 10] = [
     (
-        "Keys and mouse",
+        "Keys, mouse and controller",
         &[
             ("While a key is held", "if key(Key::W) {\n    \n}\n"),
             (
@@ -60,6 +62,18 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
             (
                 "When the mouse is clicked",
                 "if key_pressed(Key::MouseLeft) {\n    \n}\n",
+            ),
+            (
+                "When a button of a controller is pressed",
+                "if key_pressed(Key::PadA) {\n    \n}\n",
+            ),
+            (
+                "Where the keys or the stick want to walk",
+                "let (right, ahead) = walk_keys();\n",
+            ),
+            (
+                "How far a trigger is pulled",
+                "let pulled = trigger(Side::Right);\n",
             ),
         ],
     ),
@@ -76,11 +90,20 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
                 "let on_floor = me.walk(vec3(1.0, -2.0, 0.0));\n",
             ),
             (
+                "Walk to a place, around walls",
+                "if let Some(next) = me.way_to(vec3(5.0, 0.0, 5.0)) {\n    let way = (next - me.position()).with_y(0.0).normalize();\n    me.walk(way * 3.0 - Vec3::Y * 2.0);\n}\n",
+            ),
+            (
                 "Push it, if physics moves it",
                 "me.push(vec3(0.0, 5.0, 0.0));\n",
             ),
             ("Change its color", "me.set_color(vec3(1.0, 0.2, 0.1));\n"),
             ("Hide it", "me.hide();\n"),
+            ("Let particles burst out of it", "me.burst();\n"),
+            (
+                "Sparks where something hits",
+                "if let Some(sparks) = Object::find(\"Sparks\") {\n    sparks.burst_at(me.position(), Vec3::Y);\n}\n",
+            ),
         ],
     ),
     (
@@ -111,13 +134,105 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
                 "for other in me.nearby(5.0) {\n    \n}\n",
             ),
             (
-                "Bring a copy of an object",
+                "Bring a reusable object",
                 "spawn(\"Enemy\", vec3(0.0, 1.0, -8.0));\n",
             ),
             (
-                "Shoot where the camera looks",
+                "Shoot a projectile",
+                "shoot(\"Projectile\", me, me.position(), camera::forward());\n",
+            ),
+            (
+                "Hit what the camera looks at",
                 "if let Some(hit) = ray(camera::position(), camera::forward(), 60.0, Some(me)) {\n    hit.object.hurt(25.0, me);\n}\n",
             ),
+        ],
+    ),
+    (
+        "Sounds",
+        &[
+            ("Play a sound of the assets", "sound(\"Click\");\n"),
+            (
+                "Play it where this object is",
+                "me.sound(\"Steps\").pitch(random(0.9, 1.1));\n",
+            ),
+            (
+                "Play it in a place",
+                "sound_at(\"Bang\", vec3(0.0, 1.0, -8.0)).volume(0.5);\n",
+            ),
+            (
+                "Play music, and end it softly later",
+                "let music = sound(\"Theme\").repeat();\nmusic.fade_out(2.0);\n",
+            ),
+            ("Start the sound of this object", "me.start_sound();\n"),
+            (
+                "Make its sound higher, as of an engine",
+                "me.own_sound().pitch(1.5);\n",
+            ),
+            (
+                "Change a parameter of a cue, a synth or music",
+                "me.sound(\"Footsteps\").set(\"Ground\", \"Grass\");\n",
+            ),
+            (
+                "Let the music of this object go to another section",
+                "me.own_sound().section(\"Fight\");\n",
+            ),
+            (
+                "Play a short hit of its music, or start a Trigger",
+                "me.own_sound().hit(\"Discovery\");\n",
+            ),
+            (
+                "Ask where its music is",
+                "let music = me.own_sound();\nif music.is_in(\"Fight\") && music.beat() > 8.0 {\n    \n}\n",
+            ),
+            (
+                "Make a group of the Mixer quieter",
+                "group(\"Music\").fade(0.3, 1.0);\n",
+            ),
+        ],
+    ),
+    (
+        "Levels",
+        &[
+            ("Go on to the next scene", "next_scene();\n"),
+            ("Go to a scene", "load_scene(\"Cellar\");\n"),
+            ("Count, also for later scenes", "count(\"coins\", 1);\n"),
+            (
+                "How much is counted",
+                "if recall::<i32>(\"coins\") >= 10 {\n    \n}\n",
+            ),
+            ("Remember something", "remember(\"level\", 2);\n"),
+        ],
+    ),
+    (
+        "Saved games",
+        &[
+            ("Save the game", "save_game(\"Slot 1\");\n"),
+            (
+                "Go on with a saved game",
+                "if !load_game(\"Slot 1\") {\n    log(\"Nothing was saved yet.\");\n}\n",
+            ),
+            (
+                "Go on with the last one",
+                "if let Some(last) = saved_games().first() {\n    load_game(&last.name);\n}\n",
+            ),
+            (
+                "Remember where this object is",
+                "remember(\"place\", me.position());\n",
+            ),
+            (
+                "Put it back there, in start",
+                "if knows(\"place\") {\n    me.set_position(recall(\"place\"));\n}\n",
+            ),
+            (
+                "Keep a record for good",
+                "keep(\"record\", kept::<i32>(\"record\").max(recall(\"coins\")));\n",
+            ),
+            (
+                "Remember something about this object",
+                "me.remember(\"open\", true);\n",
+            ),
+            ("Take this object away for good", "me.remove_for_good();\n"),
+            ("Delete a saved game", "delete_game(\"Slot 1\");\n"),
         ],
     ),
     (
@@ -128,6 +243,10 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
                 "Put it somewhere",
                 "camera::place(vec3(0.0, 3.0, 8.0), me.position());\n",
             ),
+            (
+                "Look over its shoulder",
+                "camera::follow_beside(me, 2.0, 0.6, 0.6);\n",
+            ),
         ],
     ),
     (
@@ -137,6 +256,24 @@ const PIECES: [(&str, &[(&str, &str)]); 6] = [
             ("Write to the Console", "log(\"Hello\");\n"),
             ("A number by chance", "let number = random(0.0, 1.0);\n"),
             ("Start again", "restart();\n"),
+            ("Start from the beginning", "new_game();\n"),
+            ("End the game", "quit();\n"),
+        ],
+    ),
+    (
+        "Characters",
+        &[
+            ("Play an animation", "me.play(\"Idle\", 0.2);\n"),
+            ("Play one once", "me.play_once(\"Wave\", 0.2);\n"),
+            ("Let it collapse", "me.collapse();\n"),
+            (
+                "Put something in its hand",
+                "if let Some(sword) = Object::find(\"Sword\") {\n    sword.attach(me, \"RightHand\");\n}\n",
+            ),
+            (
+                "Let go of it",
+                "if let Some(sword) = Object::find(\"Sword\") {\n    sword.detach();\n}\n",
+            ),
         ],
     ),
 ];
@@ -219,6 +356,17 @@ fn short(name: &str) -> String {
     match name.char_indices().nth(24) {
         Some((end, _)) => format!("{}…", &name[..end]),
         None => name.into(),
+    }
+}
+
+/// Colors the code again only when it changed. A file can have thousands of lines, and its tab is drawn
+/// in every frame.
+#[derive(Default)]
+struct Colors;
+
+impl ComputerMut<&str, LayoutJob> for Colors {
+    fn compute(&mut self, code: &str) -> LayoutJob {
+        code_job(code)
     }
 }
 
@@ -395,7 +543,7 @@ impl Editor {
                 let (icon, text, hint, command) = match self.play {
                     Play::Stopped => (icons::PLAY, "Play  F5", "Starts the game", Command::Play),
                     _ => {
-                        let hint = "Stops the game and puts everything back";
+                        let hint = "Stops the game and puts everything back but the mix";
                         (icons::STOP, "Stop  Esc", hint, Command::Stop)
                     }
                 };
@@ -426,7 +574,7 @@ impl Editor {
             ui.label(soft("Rules of the game"));
             return;
         }
-        let has_it = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        let has_it = |object: &Object| object.has_script(id);
         let mut users = self.document.objects.iter().filter(|object| has_it(object));
         let text = match (users.next(), users.count()) {
             (None, _) => "Choose Object".into(),
@@ -468,7 +616,7 @@ impl Editor {
 
     /// What to do next, so that the code does something in the game.
     fn next_step(&self, id: u32) -> (String, Color32) {
-        let uses = |object: &Object| object.scripts.iter().any(|given| given.script == id);
+        let uses = |object: &Object| object.has_script(id);
         if self.play != Play::Stopped {
             let text = "The game is running. Stop it to change the code.";
             return (text.into(), SOFT);
@@ -611,7 +759,11 @@ impl Editor {
         area.show(ui, |ui| {
             let seen = ui.clip_rect();
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _: f32| {
-                ui.fonts_mut(|fonts| fonts.layout_job(code_job(text.as_str())))
+                let job = ui.memory_mut(|memory| {
+                    let known = memory.caches.cache::<FrameCache<LayoutJob, Colors>>();
+                    known.get(text.as_str()).clone()
+                });
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
             let room = ui.available_size();
             let output = TextEdit::multiline(&mut code)
@@ -635,7 +787,7 @@ impl Editor {
             };
             let line_of = |place: Pos2| pos2(seen.left(), place.y);
             for index in 0..output.galley.rows.len() {
-                let Some(rect) = row(index).filter(|rect| rect.intersects(seen.expand(4e3))) else {
+                let Some(rect) = row(index) else {
                     continue;
                 };
                 if rect.bottom() < seen.top() || rect.top() > seen.bottom() {
@@ -725,6 +877,11 @@ impl Editor {
             ),
             (Modifiers::COMMAND, Key::S, Command::Save),
             (Modifiers::COMMAND, Key::K, Command::Find),
+            (
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::B,
+                Command::ShowAgents,
+            ),
             (Modifiers::COMMAND, Key::B, Command::FoldBelow),
             (Modifiers::SHIFT, Key::F5, Command::PlayFullWindow),
             (Modifiers::NONE, Key::F5, Command::Play),
@@ -754,7 +911,7 @@ impl Editor {
             let about = self.builds.described.get(&script.id).cloned();
             let name = script.title();
             section_named(ui, &format!("script {}", script.name), &name, |ui| {
-                wide_property(ui, "Code", NAMES, false, |ui| {
+                wide_property(ui, "File", NAMES, false, |ui| {
                     if ui
                         .button(script.file())
                         .on_hover_text("Edit the code")
@@ -789,6 +946,10 @@ impl Editor {
         if let Some(place) = gone {
             object.scripts.remove(place);
         }
+    }
+
+    /// Below all sections, where it doesn't push the properties down.
+    pub fn add_script_button(&mut self, ui: &mut Ui, object: &Object) {
         if is_searching(ui) {
             return;
         }
@@ -802,8 +963,7 @@ impl Editor {
                 Popup::menu(&button).show(|ui| {
                     ui.set_width(width.max(180.0));
                     for script in self.document.scripts.clone() {
-                        let mut given = object.scripts.iter();
-                        let has_it = given.any(|given| given.script == script.id);
+                        let has_it = object.has_script(script.id);
                         if script.is_game() {
                             continue;
                         }
@@ -815,11 +975,19 @@ impl Editor {
                     if !self.document.scripts.is_empty() {
                         menu_line(ui);
                     }
-                    for start in [Start::Script, Start::Enemy] {
-                        if menu_item(ui, start.label(), "", false, true) {
+                    let mut new = |ui: &mut Ui, name: &str, start: Start| {
+                        let before = ui.cursor();
+                        if menu_item(ui, name, "", false, true) {
                             self.code_act(CodeAct::New(self.selected.clone(), start));
                         }
-                    }
+                        crate::reusable_ui::explain(ui, before, start.about());
+                    };
+                    new(ui, Start::Script.label(), Start::Script);
+                    sub_menu(ui, "New Script for a Kind", |ui| {
+                        for kind in Start::KINDS {
+                            new(ui, &format!("New {} Script", kind.label()), kind);
+                        }
+                    });
                 });
             });
     }
@@ -830,7 +998,7 @@ impl Editor {
             return;
         };
         let field = Id::unique(("asset code name", id));
-        let name = asset_name(ui, icons::CODE, &script.name, "Rust code", field, rename);
+        let name = asset_name(ui, icons::CODE, &script.name, "Script", field, rename);
         if let Some(name) = name {
             self.code_act(CodeAct::Rename(id, name));
         }
@@ -848,22 +1016,25 @@ impl Editor {
             }
             ui.horizontal(|ui| self.build_state(ui));
         });
-        if self
-            .document
-            .script(id)
-            .is_some_and(|script| script.is_game())
-        {
+        if script.is_game() {
             section(ui, "Used By", |ui| {
                 ui.label(soft(
                     "The whole game. It runs by itself, without an object.",
                 ));
+                property(ui, "This Scene", false, |ui| {
+                    let mut runs = self.document.runs_rules(id);
+                    let hint = "These rules run in this scene. Each scene can have its own";
+                    check(ui, &mut runs, "").on_hover_text(hint);
+                    if runs != self.document.runs_rules(id) {
+                        self.document.set_rules(id, runs);
+                    }
+                });
             });
             return;
         }
         section(ui, "Used By", |ui| {
-            let objects = self.document.objects.iter();
-            let uses = |object: &&Object| object.scripts.iter().any(|given| given.script == id);
-            let users = objects.filter(uses).count();
+            let objects = self.document.all_objects();
+            let users = objects.filter(|object| object.has_script(id)).count();
             ui.label(soft(count(users, "object")));
             if users == 0 {
                 ui.label(soft(
@@ -923,6 +1094,9 @@ impl Editor {
     /// Gives the game the mouse in the viewport. Returns true if the camera can be moved with it,
     /// because no script does.
     pub fn play_with_mouse(&mut self, ui: &Ui, response: &Response) -> bool {
+        if self.overlay.takes_input() {
+            return false;
+        }
         let is_playing = self.play == Play::Playing;
         let Some(game) = self.game.as_mut().filter(|_| is_playing) else {
             return true;
@@ -942,7 +1116,7 @@ impl Editor {
         let Some(text) = self.game.as_ref().map(|game| game.shown()) else {
             return;
         };
-        if text.is_empty() {
+        if text.is_empty() || self.overlay.hides_text() {
             return;
         }
         let width = rect.width() - 80.0;
@@ -960,6 +1134,8 @@ impl Editor {
     pub fn game_note(&self) -> Option<&'static str> {
         let game = self.game.as_ref().filter(|_| self.play == Play::Playing)?;
         match self.grabbed {
+            _ if self.esc_closes_screen() => Some("Esc closes it"),
+            _ if self.overlay.takes_input() => Some("Esc stops the game"),
             true => Some("Esc gives the mouse back"),
             false if game.wants_mouse() => Some("Click to look around with the mouse"),
             false => None,
@@ -997,7 +1173,7 @@ impl Editor {
     }
 
     /// What every tile with a file of the person does: it can be chosen and dragged.
-    fn tile_of(&mut self, ui: &Ui, response: &Response, asset: Asset) {
+    pub fn tile_of(&mut self, ui: &Ui, response: &Response, asset: Asset) {
         if self.materials.reveal == Some(asset) {
             self.materials.reveal = None;
             response.scroll_to_me(None);
@@ -1294,7 +1470,7 @@ mod tests {
             .1;
         click(&mut editor, &context, add, PointerButton::Primary);
         let texts = draw(&mut editor, &context, Vec::new());
-        assert!(texts.iter().any(|(text, _)| text == "New Code File"));
+        assert!(texts.iter().any(|(text, _)| text == "New Script"));
         let mut files = texts.iter().filter(|(text, _)| text == "Script");
         let file = files.next().unwrap().1;
         click(&mut editor, &context, file, PointerButton::Primary);

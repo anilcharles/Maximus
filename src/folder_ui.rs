@@ -1,5 +1,7 @@
 //! How folders look in the hierarchy and the assets.
 
+use std::collections::HashMap;
+
 use egui::{Key, Rect, Response, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, vec2};
 
 use crate::{
@@ -215,7 +217,7 @@ impl Editor {
         });
     }
 
-    /// The same for a material, an image or a code file.
+    /// The same for what is in the assets.
     pub fn asset_folder_menu(&mut self, ui: &mut Ui, asset: Asset, editable: bool) {
         let folders = self.document.asset_folders.clone();
         ui.add_enabled_ui(editable && !folders.is_empty(), |ui| {
@@ -240,14 +242,7 @@ impl Editor {
             if self.folder_name_field(ui, Kind::Assets, name) {
                 continue;
             }
-            let materials = self.document.materials.iter();
-            let materials = materials.filter(|known| known.folder.as_ref() == Some(name));
-            let images = self.document.images.iter();
-            let images = images.filter(|known| known.folder.as_ref() == Some(name));
-            let codes = self.document.scripts.iter();
-            let codes = codes.filter(|known| known.folder.as_ref() == Some(name));
-            let number = materials.count() + images.count() + codes.count();
-            let number = number.to_string();
+            let number = self.document.count_in_asset_folder(name).to_string();
             let row = Row {
                 icon: Some(icons::FOLDER),
                 text: name,
@@ -272,12 +267,21 @@ impl Editor {
         }
     }
 
-    /// Moves a material, an image or a code file that is let go on a folder.
+    /// Moves an asset that is let go on a folder.
     pub fn drop_asset(&mut self, response: &Response, folder: Option<String>, editable: bool) {
         let dragged = response.dnd_hover_payload::<Asset>();
         let fits = matches!(
             dragged.as_deref(),
-            Some(Asset::Material(_) | Asset::Image(_) | Asset::Code(_))
+            Some(
+                Asset::Material(_)
+                    | Asset::Image(_)
+                    | Asset::Code(_)
+                    | Asset::File(_)
+                    | Asset::Reusable(_)
+                    | Asset::Sound(_)
+                    | Asset::Screen(_)
+                    | Asset::Attenuation(_)
+            )
         );
         if fits
             && editable
@@ -323,24 +327,30 @@ impl Editor {
     pub fn hierarchy_lines(&self, found: &[usize], searching: bool) -> Vec<Line> {
         let mut lines = Vec::new();
         let objects = &self.document.objects;
+        let folders = self.document.object_folders.iter();
+        let mut all_inside: HashMap<&String, Vec<usize>> =
+            folders.map(|name| (name, Vec::new())).collect();
+        let mut loose = Vec::new();
+        for &index in found {
+            let folder = objects[index].folder.as_ref();
+            match folder.and_then(|name| all_inside.get_mut(name)) {
+                Some(inside) => inside.push(index),
+                None => loose.push(index),
+            }
+        }
         for name in &self.document.object_folders {
-            let of = |index: &&usize| objects[**index].folder.as_ref() == Some(name);
-            let inside: Vec<_> = found.iter().filter(of).collect();
+            let inside = &all_inside[name];
             if searching && inside.is_empty() {
                 continue;
             }
             lines.push(Line::Folder(name.clone()));
             if searching || !self.closed_folders.contains(name) {
-                lines.extend(inside.into_iter().map(|&index| Line::Object(index, true)));
+                lines.extend(inside.iter().map(|&index| Line::Object(index, true)));
             }
         }
-        let loose = found.iter().filter(|&&index| {
-            let folder = objects[index].folder.as_ref();
-            folder.is_none_or(|name| !self.document.object_folders.contains(name))
-        });
         // The sun and the sky stay at the top, where they are always found.
         let (far, near): (Vec<usize>, Vec<usize>) =
-            loose.partition(|&&index| objects[index].shape.is_far());
+            (loose.into_iter()).partition(|&index| objects[index].shape.is_far());
         let far = far.into_iter().map(|index| Line::Object(index, false));
         let near = near.into_iter().map(|index| Line::Object(index, false));
         far.chain(lines).chain(near).collect()

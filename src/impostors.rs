@@ -202,7 +202,7 @@ struct Studio {
     depth: TextureView,
     /// The camera of each picture.
     cameras: Vec<wgpu::Buffer>,
-    /// Which object to draw: always the first.
+    /// Which object to draw, for every view: always the first.
     first: wgpu::Buffer,
     rows: Vec<wgpu::Buffer>,
 }
@@ -305,7 +305,12 @@ impl Studio {
             cameras: (0..SIDES * SIDES)
                 .map(|number| uniform("impostor camera", bytemuck::bytes_of(&camera(number))))
                 .collect(),
-            first: gfx::buffer(device, "first object", &[0u32], BufferUsages::STORAGE),
+            first: gfx::buffer(
+                device,
+                "first object",
+                &[0u32; visibility::VIEWS],
+                BufferUsages::STORAGE,
+            ),
             rows: (0..SIDES)
                 .map(|row| uniform("impostor row", bytemuck::bytes_of(&[row, 0, 0, 0])))
                 .collect(),
@@ -314,7 +319,7 @@ impl Studio {
 }
 
 /// The looks that are worth it, with those that save the most first.
-fn looks(scene: &Scene) -> Vec<Look> {
+fn looks(scene: &Scene, data: &SceneData) -> Vec<Look> {
     let mut counts: HashMap<Look, usize> = HashMap::new();
     for look in scene
         .objects
@@ -325,7 +330,7 @@ fn looks(scene: &Scene) -> Vec<Look> {
     }
     let mut worth_it: Vec<_> = (counts.into_iter())
         .filter_map(|(look, count)| {
-            let triangles = triangles_when_small(&scene.meshes[look.0]);
+            let triangles = triangles_when_small(&scene.meshes[look.0], data.meshes[look.0].radius);
             (triangles >= WORTH_IT).then_some((Reverse(triangles * count), look))
         })
         .collect();
@@ -342,9 +347,10 @@ fn subject(scene: &Scene, (mesh, images, cutoff): Look) -> Subject {
     }
 }
 
-/// How many triangles are left of a mesh where its impostor would start.
-fn triangles_when_small(mesh: &Mesh) -> usize {
-    let allowed = mesh.bounds().1 / TILE as f32;
+/// How many triangles are left of a mesh where its impostor would start. `radius` is that of
+/// its bounds.
+fn triangles_when_small(mesh: &Mesh, radius: f32) -> usize {
+    let allowed = radius / TILE as f32;
     let simple = mesh.lods.iter().rev().find(|lod| lod.error <= allowed);
     simple.map_or(&mesh.indices, |lod| &lod.indices).len() / 3
 }
@@ -367,13 +373,7 @@ impl Impostors {
             draw: draw_pipeline(inputs, &module),
             take: gfx::compute_pipeline(device, "take pictures", &bake, "take"),
             shrink: gfx::compute_pipeline(device, "shrink pictures", &bake, "shrink"),
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("impostors"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            }),
+            sampler: gfx::smooth_sampler(device, "impostors"),
             count: gfx::buffer(
                 device,
                 "impostor count",
@@ -408,7 +408,7 @@ impl Impostors {
 
     /// Call after every edit. Pictures of what didn't change are kept.
     pub fn scene_changed(&mut self, inputs: &Inputs) {
-        let looks = looks(inputs.scene);
+        let looks = looks(inputs.scene, inputs.data);
         let mut old = std::mem::take(&mut self.impostors);
         if looks.len() > self.pictures.layers as usize {
             let layers = looks.len() as u32;
@@ -456,12 +456,8 @@ impl Impostors {
             })
             .collect();
         let known = gfx::buffer(device, "impostors", &known, BufferUsages::STORAGE);
-        let chosen = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("chosen impostors"),
-            size: u64::from(data.object_count.max(1)) * 4,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
+        let size = u64::from(data.object_count) * 4;
+        let chosen = gfx::empty_buffer(device, "chosen impostors", size, BufferUsages::STORAGE);
         self.object_count = data.object_count;
         let [colors, shapes, depths] = &self.pictures.all;
         let shared = [
@@ -521,8 +517,13 @@ impl Impostors {
                 known.1
             })
             .collect();
-        let bytes = bytemuck::cast_slice(&stand_ins);
-        inputs.queue.write_buffer(&inputs.data.stand_ins, 0, bytes);
+        inputs.data.set_impostors(inputs.queue, &stand_ins);
+    }
+
+    /// False while there are pictures to take.
+    pub fn is_ready(&self, data: &SceneData) -> bool {
+        let mut looks = self.impostors.iter();
+        looks.all(|one| one.is_ready() || data.meshes[one.look.0].finest > 0)
     }
 
     /// Takes the next few pictures, or all that are missing.
@@ -573,8 +574,18 @@ impl Impostors {
         };
         let pipeline = &studio.pipelines[kind];
         let allowed = shown_error(mesh);
-        let lod = (mesh.lods.iter().rev()).find(|(_, error)| *error <= allowed);
-        let (indices, _) = lod.unwrap_or(&mesh.lods[0]);
+        let lod = (mesh.lods.iter()).rposition(|(_, error)| *error <= allowed);
+        let lod = lod.unwrap_or(0);
+        let repeated = mesh.repeated.as_ref().filter(|parts| lod < parts.lods);
+        let (copies, draws) = match repeated {
+            Some(repeated) => visibility::draw_parts(repeated, lod),
+            None => {
+                let first_vertex = mesh.vertices.start as i32;
+                let whole = (mesh.lods[lod].0.clone(), first_vertex, 0..1);
+                (vec![Vec4::ZERO], vec![whole])
+            }
+        };
+        let copies = gfx::buffer(device, "impostor copies", &copies, BufferUsages::STORAGE);
 
         let mut encoder = device.create_command_encoder(&Default::default());
         let attachments: Vec<_> = (studio.targets.iter())
@@ -609,25 +620,28 @@ impl Impostors {
         let size = (TILE * SAMPLES) as f32;
         for column in 0..SIDES {
             let camera = &studio.cameras[(impostor.rows * SIDES + column) as usize];
-            let bindings = gfx::bind(
-                device,
-                &pipeline.get_bind_group_layout(0),
-                &[
-                    (0, camera.as_entire_binding()),
-                    (1, object.as_entire_binding()),
-                    (2, material.as_entire_binding()),
-                    (3, studio.first.as_entire_binding()),
-                    (4, data.uvs.as_entire_binding()),
-                    (5, view(&data.colors)),
-                    (6, view(&data.values)),
-                    (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
-                    (9, data.vertices.as_entire_binding()),
-                    (8, data.parameters.as_entire_binding()),
-                ],
-            );
+            let mut inputs = vec![
+                (0, camera.as_entire_binding()),
+                (1, object.as_entire_binding()),
+                (2, material.as_entire_binding()),
+                (3, studio.first.as_entire_binding()),
+                (13, copies.as_entire_binding()),
+                (4, data.uvs.as_entire_binding()),
+                (5, view(&data.colors)),
+                (6, view(&data.values)),
+                (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+                (9, data.vertices.as_entire_binding()),
+                (8, data.parameters.as_entire_binding()),
+            ];
+            if data.tracks.is_made() {
+                inputs.push((40, data.tracks.buffer.as_entire_binding()));
+            }
+            let bindings = gfx::bind(device, &pipeline.get_bind_group_layout(0), &inputs);
             pass.set_bind_group(0, &bindings, &[]);
             pass.set_viewport(column as f32 * size, 0.0, size, size, 0.0, 1.0);
-            pass.draw_indexed(indices.clone(), mesh.vertices.start as i32, 0..1);
+            for (indices, first_vertex, instances) in &draws {
+                pass.draw_indexed(indices.clone(), *first_vertex, instances.clone());
+            }
         }
         drop(pass);
 
@@ -704,16 +718,7 @@ impl Impostors {
     /// How many impostors the last frame drew.
     #[cfg(test)]
     pub fn count(&self, gpu: &crate::gpu::Gpu) -> u32 {
-        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 16,
-            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.count, 0, &readback, 0, 16);
-        gpu.queue.submit([encoder.finish()]);
-        let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&gpu.read_buffer(&readback).unwrap());
+        let numbers = gfx::read_numbers(gpu, &self.count);
         numbers[1]
     }
 }
@@ -732,36 +737,19 @@ fn draw_pipeline(inputs: &Inputs, module: &wgpu::ShaderModule) -> wgpu::RenderPi
     let targets: Vec<_> = (inputs.formats.iter().chain(tiles))
         .map(|format| Some((*format).into()))
         .collect();
-    (inputs.device).create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("impostors"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleStrip,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: inputs.depth_format,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &targets,
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    let primitive = wgpu::PrimitiveState {
+        topology: wgpu::PrimitiveTopology::TriangleStrip,
+        ..Default::default()
+    };
+    let depth = Some(gfx::closest_wins(inputs.depth_format));
+    gfx::render_pipeline(
+        inputs.device,
+        "impostors",
+        module,
+        primitive,
+        depth,
+        &targets,
+    )
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@
 const EVERYTHING = 0xffu;
 const NOT_GLOWING = 1u;
 const GLASS = 4u;
+const ROOF = 8u;
 
 
 struct Hit {
@@ -115,7 +116,7 @@ fn is_solid(found: RayIntersection) -> bool {
         return true;
     }
     var uv = uvs[corner.x] * w.x + uvs[corner.y] * w.y + uvs[corner.z] * w.z;
-    if object.tiled != 0u {
+    if (object.tiled & IS_TILED) != 0u {
         let normal = load_vertex(corner.x, 3u) * w.x
             + load_vertex(corner.y, 3u) * w.y + load_vertex(corner.z, 3u) * w.z;
         let position = load_vertex(corner.x, 0u) * w.x
@@ -137,7 +138,79 @@ fn above_triangle(position: vec3f, corner: vec3f, normal: vec3f) -> vec3f {
     return max(dot(corner - position, normal), 0.0) * normal;
 }
 
+fn patch_direction(packed: vec2f) -> vec3f {
+    let y = 1.0 - abs(packed.x) - abs(packed.y);
+    let fold = max(-y, 0.0);
+    return normalize(vec3f(
+        packed.x - select(-fold, fold, packed.x >= 0.0), y,
+        packed.y - select(-fold, fold, packed.y >= 0.0)));
+}
+
+// What stands in for leaves. See `patches` in voxels.rs.
+fn hit_patch(
+    object: Object, material: Material, number: u32, origin: vec3f, direction: vec3f, distance: f32,
+    hit: ptr<function, Hit>,
+) {
+    let two = meshes[number / 2u];
+    let look = select(two.xy, two.zw, number % 2u == 1u);
+    let packed = unpack4x8snorm(look.y);
+    let facing = normalize(transform_normal(object.model, patch_direction(packed.xy)));
+    let side = select(1.0, -1.0, dot(facing, direction) > 0.0);
+    // Images of colors are stored as screens show them.
+    let c = unpack4x8unorm(look.x).rgb;
+    let color = select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+    var made: Hit;
+    made.flat_normal = facing * side;
+    made.distance = distance;
+    made.surface.position = origin + direction * distance;
+    made.surface.normal = normalize(transform_normal(object.model, patch_direction(packed.zw))) * side;
+    made.round_normal = made.surface.normal;
+    made.surface.view = -direction;
+    made.surface.color = color * material.color;
+    made.surface.roughness = material.roughness;
+    made.surface.metallic = material.metallic;
+    made.surface.translucent = translucency(material);
+    made.surface.dull = material.dull;
+    made.surface.scatter = material.scatter;
+    *hit = made;
+}
+
 fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
+    let is_there = trace_dry(origin, direction, mask, hit);
+    //#weather if is_there && (*hit).emission <= 0.0 && !(*hit).see_through {
+    //#weather     rain_on(hit);
+    //#weather }
+    return is_there;
+}
+
+// What rain and snow left on it, if nothing is above it.
+//#weather var<private> hit_moves: bool;
+//#weather fn rain_on(hit: ptr<function, Hit>) {
+//#weather     if max(frame.weather.x, frame.weather.y) <= 0.0 || (*hit).surface.normal.y < -0.35 {
+//#weather         return;
+//#weather     }
+//#weather     let start = (*hit).surface.position + (*hit).flat_normal * 0.01 + vec3f(0.0, 0.12, 0.0);
+//#weather     var query: ray_query;
+//#weather     let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_NO_OPAQUE;
+//#weather     rayQueryInitialize(&query, world,
+//#weather         RayDesc(flags, ROOF, 0.0, 5000.0, start, vec3f(0.0, 1.0, 0.0)));
+//#weather     while rayQueryProceed(&query) {}
+//#weather     if rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE {
+//#weather         return;
+//#weather     }
+//#weather     let surface = (*hit).surface;
+//#weather     let made = weathered(surface.position, surface.normal, surface.color, surface.roughness, surface.metallic,
+//#weather         1.0, hit_moves);
+//#weather     (*hit).surface.normal = made.normal;
+//#weather     (*hit).surface.color = made.color;
+//#weather     (*hit).surface.roughness = made.roughness;
+//#weather     (*hit).surface.metallic = made.metallic;
+//#weather     // Snow lies on the varnish too.
+//#weather     (*hit).surface.coat *= 1.0 - made.snow;
+//#weather     (*hit).surface.fuzz *= 1.0 - made.snow;
+//#weather }
+
+fn trace_dry(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
     var query: ray_query;
     rayQueryInitialize(&query, world, RayDesc(0u, mask, 0.0, 1.0e5, origin, direction));
     while rayQueryProceed(&query) {
@@ -150,9 +223,15 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
         return false;
     }
     let object = objects[found.instance_custom_data];
+    //#weather hit_moves = (object.tiled & MOVES) != 0u;
     let material = materials[object.material];
-    // x: the first index, y: the first vertex, z: 1 if it is seen from both sides
+    // x: the first index, y: the first vertex, z: 1 if it is seen from both sides,
+    // w: its first patch, or 0 if it has none
     let mesh = meshes[object.mesh];
+    if HAS_PATCHES && mesh.w != 0u {
+        hit_patch(object, material, mesh.w + found.primitive_index, origin, direction, found.t, hit);
+        return true;
+    }
     let corner = corners(mesh, found.primitive_index);
     let a = corner.x;
     let b = corner.y;
@@ -188,6 +267,11 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
             + above_triangle(position, pb, nb) * w.x + above_triangle(position, pc, nc) * w.y);
     }
     (*hit).surface.view = -direction;
+    //#tracks var pressed = Pressed(vec3f(0.0), (*hit).surface.normal, 0.0);
+    //#tracks if object.clear > 0.0 {
+    //#tracks     pressed = pressed_ground((*hit).surface.position, (*hit).surface.normal, -direction, object.clear);
+    //#tracks     (*hit).surface.normal = pressed.normal;
+    //#tracks }
     (*hit).surface.color = material.color;
     (*hit).surface.roughness = material.roughness;
     (*hit).surface.metallic = material.metallic;
@@ -200,6 +284,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     (*hit).surface.coat = 0.0;
     (*hit).surface.stretch = 0.0;
     (*hit).surface.fuzz = 0.0;
+    (*hit).surface.hair = false;
     (*hit).glow = vec3f(0.0);
     (*hit).only_glossy = false;
     (*hit).see_through = object.batch == SEE_THROUGH;
@@ -207,15 +292,19 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
         let uv_a = image_place(object, uvs[a], load_vertex(a, 0u), load_vertex(a, 3u));
         let uv_x = image_place(object, uvs[b], load_vertex(b, 0u), load_vertex(b, 3u)) - uv_a;
         let uv_y = image_place(object, uvs[c], load_vertex(c, 0u), load_vertex(c, 3u)) - uv_a;
-        let place = Place(uv_a + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+        var place = Place(uv_a + uv_x * w.x + uv_y * w.y, uv_x, uv_y, pb - pa, pc - pa);
+        //#tracks place.uv += moved_on_images(place, pressed.moved);
         if material.graph != 0u {
             let normal = (*hit).surface.normal;
+            var seen = (*hit).surface.position;
+            //#tracks seen += pressed.moved;
             let made = run_graph(
                 material.graph, material.parameters,
                 graph_place(
-                    object, side, graph_lies(normal, place), place.uv, (*hit).surface.position,
+                    object, side, graph_lies(normal, place), place.uv, seen,
                     normal, -direction));
             (*hit).surface = graph_surface((*hit).surface, made, place);
+            //#tracks (*hit).surface.color = pressed_color((*hit).surface.color, pressed.depth);
             (*hit).emission = select(0.0, 1.0, made.is_flat);
             (*hit).glow = max(made.glow, vec3f(0.0));
             // Like a sheet, both sides of it are outside.
@@ -230,6 +319,7 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
         // Many samples of the largest images look better than smaller ones.
         (*hit).surface = add_images((*hit).surface, material, place, mat2x2f());
     }
+    //#tracks (*hit).surface.color = pressed_color((*hit).surface.color, pressed.depth);
     return true;
 }
 
@@ -288,7 +378,7 @@ fn glass_between(origin: vec3f, direction: vec3f, distance: f32) -> vec3f {
 
 // If light can leave a surface in a direction. Only thin things let it through.
 fn can_leave(hit: Hit, direction: vec3f) -> bool {
-    return hit.surface.translucent > 0.0 || dot(hit.flat_normal, direction) > 0.0;
+    return lets_through(hit.surface) || dot(hit.flat_normal, direction) > 0.0;
 }
 
 // Just off the surface, on the side of `direction`, so that a ray doesn't hit where it starts.
@@ -375,20 +465,22 @@ fn lamplight(hit: Hit) -> vec3f {
     var chosen = vec3f(0.0);
     var chosen_weight = 0.0;
     var chosen_position = vec3f(0.0);
+    let u = random2();
     for (var i = 0u; i < frame.light_count; i++) {
         let to_light = lights[i].position - hit.surface.position;
         let distance = length(to_light);
         if distance >= lights[i].range {
             continue;
         }
-        let light = reflected(hit, to_light / distance)
-            * lights[i].color * falloff(distance, lights[i].range);
+        let place = place_on_lamp(lights[i], hit.surface.position, u);
+        let light = reflected(hit, normalize(place - hit.surface.position))
+            * light_from(lights[i], hit.surface.position, place);
         let weight = light.r + light.g + light.b;
         sum += weight;
         if weight > 0.0 && random() * sum < weight {
             chosen = light;
             chosen_weight = weight;
-            chosen_position = lights[i].position;
+            chosen_position = place;
         }
     }
     if chosen_weight == 0.0 {

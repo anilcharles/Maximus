@@ -10,9 +10,9 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use image::{DynamicImage, RgbaImage, imageops};
 
 use super::{
-    Image, Model, NO_SHAPES, NO_TRIANGLES, ONE_LEVEL, Piece,
+    Image, Model, NO_GLOW, NO_SHAPES, NO_TRIANGLES, ONE_LEVEL, Piece, SEE_THROUGH,
     bones::{self, Skeletons},
-    coarser, level_of,
+    coarser, level_of, note,
 };
 use crate::{
     mesh::Mesh,
@@ -27,15 +27,8 @@ const DEEPEST: u32 = 512;
 
 const HIDDEN: &str = "Its hidden objects are left out.";
 const MISSING_IMAGE: &str = "Some of its images weren't found or couldn't be read.";
-const SEE_THROUGH: &str = "Its see-through parts are either solid or left out.";
 
 type Notes = Vec<&'static str>;
-
-fn note(notes: &mut Notes, text: &'static str) {
-    if !notes.contains(&text) {
-        notes.push(text);
-    }
-}
 
 pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> {
     // Whatever units and axes the file uses, the scene is in meters with y up.
@@ -501,6 +494,7 @@ impl Known<'_> {
             let mut mesh = Mesh::new(points, indices, has_uvs.then_some(uvs));
             mesh.skin = skin;
             mesh.two_sided = surface.two_sided;
+            mesh.name = material.map_or(String::new(), |known| known.element.name.to_string());
             mesh.cutout = surface.material.images.cutoff > 0.0;
             parts.push((mesh, surface.material));
         }
@@ -555,7 +549,7 @@ impl Known<'_> {
         let metallic = value(metal, &pbr.metalness, 0.0);
         let glow = color(&pbr.emission_color, Vec3::ZERO) * number(&pbr.emission_factor, 0.0);
         if glow.max_element() > 0.0 {
-            note(&mut self.notes, "Its glow is left out.");
+            note(&mut self.notes, NO_GLOW);
         }
         if opacity.is_none() && number(&pbr.opacity, 1.0) < 1.0 {
             note(&mut self.notes, SEE_THROUGH);

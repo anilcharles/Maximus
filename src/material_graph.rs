@@ -371,6 +371,8 @@ pub const KINDS: [Info; 114] = [
             takes("clear_coat_roughness", "Coat Roughness", ONE),
             takes("fuzz_color", "Fuzz Color", THREE),
             takes("cloth", "Cloth", ONE),
+            takes("scatter", "Scatter", ONE),
+            takes("backlit", "Backlit", ONE),
             // Without a connection, the surface stays where it is.
             takes("displacement", "Displacement", ONE),
         ],
@@ -397,6 +399,8 @@ pub const KINDS: [Info; 114] = [
             setting("clear_coat_roughness", "Coat Roughness", Usual::Number(0.1)),
             setting("fuzz_color", "Fuzz Color", Usual::Color([0.5; 3])),
             setting("cloth", "Cloth", Usual::Number(1.0)),
+            setting("scatter", "Scatter", Usual::Number(0.5)),
+            setting("backlit", "Backlit", Usual::Number(1.0)),
         ],
     },
     Info {
@@ -1993,8 +1997,21 @@ pub const SPACES: [&str; 4] = ["World", "Object", "Camera", "Tangent"];
 
 impl Kind {
     pub fn info(self) -> &'static Info {
-        let known = KINDS.iter().find(|info| info.kind == self);
-        known.expect("every kind is described")
+        const ALL: &[Info; KINDS.len()] = &KINDS;
+        /// Where each kind is in `KINDS`, whose order is that of the menus. It is asked for so often
+        /// that searching takes too long.
+        const PLACES: [usize; KINDS.len()] = {
+            let mut places = [usize::MAX; KINDS.len()];
+            let mut index = 0;
+            while index < KINDS.len() {
+                let place = &mut places[ALL[index].kind as usize];
+                assert!(*place == usize::MAX, "a kind is described twice");
+                *place = index;
+                index += 1;
+            }
+            places
+        };
+        &ALL[PLACES[self as usize]]
     }
 
     pub fn has_image(self) -> bool {
@@ -2183,6 +2200,20 @@ pub struct Pin {
 }
 
 impl Pin {
+    /// The output and the input of a wire between two pins, or why there can't be one.
+    fn in_order<'a>(a: &'a Self, b: &'a Self) -> Result<(&'a Self, &'a Self), String> {
+        let (from, to) = match (a.is_output, b.is_output) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            (true, true) => return Err("Both are outputs.".into()),
+            (false, false) => return Err("Both are inputs.".into()),
+        };
+        if from.node == to.node {
+            return Err("A node can't feed itself.".into());
+        }
+        Ok((from, to))
+    }
+
     pub fn input(node: u32, id: &str) -> Self {
         let id = id.into();
         let is_output = false;
@@ -2302,16 +2333,20 @@ pub enum Shading {
     ClearCoat,
     /// Soft fibers that are bright at the edges, as on velvet and wool.
     Cloth,
+    /// Strands that mirror light in two bands, one of them in their own color, and let it shine through.
+    /// They run from the top of the image to its bottom.
+    Hair,
 }
 
 impl Shading {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::DefaultLit,
         Self::Unlit,
         Self::Subsurface,
         Self::Foliage,
         Self::ClearCoat,
         Self::Cloth,
+        Self::Hair,
     ];
 
     pub fn name(self) -> &'static str {
@@ -2322,6 +2357,7 @@ impl Shading {
             Self::Foliage => "Two Sided Foliage",
             Self::ClearCoat => "Clear Coat",
             Self::Cloth => "Cloth",
+            Self::Hair => "Hair",
         }
     }
 
@@ -2334,6 +2370,7 @@ impl Shading {
             Self::Foliage => "leaves, paper",
             Self::ClearCoat => "car paint, lacquer",
             Self::Cloth => "velvet, wool",
+            Self::Hair => "hair, fur",
         }
     }
 
@@ -2408,7 +2445,8 @@ pub struct Graph {
     /// False in files from before nodes had their values in them. Those need more room.
     #[serde(default)]
     pub roomy: bool,
-    /// New nodes get higher ids than this. Only while a graph is edited.
+    /// New nodes get higher ids than this. Only while a graph is edited, so that a new node isn't
+    /// taken for one that the applied graph still has under that id.
     #[serde(skip)]
     pub reserved: u32,
     /// What a function does, for those that use it.
@@ -2421,6 +2459,7 @@ pub struct Graph {
 /// What a graph has from others: see material_functions.rs.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Linked {
+    /// Every function that it uses, also through others, by the id of its material.
     pub functions: BTreeMap<u32, Arc<Graph>>,
     /// The graph without functions.
     pub flat: Option<Arc<Graph>>,
@@ -2455,7 +2494,8 @@ pub struct Problem {
     pub is_error: bool,
 }
 
-const WORDS: [&str; 5] = [
+/// How many values there are, in words.
+pub const WORDS: [&str; 5] = [
     "no values",
     "one value",
     "two values",
@@ -2711,19 +2751,48 @@ impl Graph {
     /// Connects an output to an input, in place of what was connected there. Says why if they
     /// don't fit.
     pub fn connect(&mut self, from: u32, output: &str, to: u32, input: &str) -> Result<(), String> {
+        *self = self.connected(from, output, to, input, None)?;
+        Ok(())
+    }
+
+    /// The same as a new graph. `before` is what was wrong without the wire, if that is known and the
+    /// input is free.
+    fn connected(
+        &self,
+        from: u32,
+        output: &str,
+        to: u32,
+        input: &str,
+        before: Option<&[Problem]>,
+    ) -> Result<Self, String> {
         let gone = |id| format!("There is no node {id}.");
         let source = self.node(from).ok_or_else(|| gone(from))?;
         let target = self.node(to).ok_or_else(|| gone(to))?;
-        let missing = |node: &Node, what, id| format!("{} has no {what} {id:?}.", node.title());
-        if !source.outputs().any(|(known, _)| known.id == output) {
-            return Err(missing(source, "output", output));
+        let missing = |node: &Node, what, id, known: Vec<&str>| {
+            let known = match known.is_empty() {
+                true => "none".into(),
+                false => known.join(", "),
+            };
+            format!("{} has no {what} {id:?}, only: {known}.", node.title())
+        };
+        let known: Vec<_> = source.outputs().map(|(known, _)| known.id).collect();
+        if !known.contains(&output) {
+            return Err(missing(source, "output", output, known));
         }
-        if !target.inputs().any(|(known, _)| known.id == input) {
-            return Err(missing(target, "input", input));
+        let known: Vec<_> = target.inputs().map(|(known, _)| known.id).collect();
+        if !known.contains(&input) {
+            return Err(missing(target, "input", input, known));
         }
         let mut next = self.clone();
-        next.disconnect(to, input);
-        let before = next.check().problems;
+        let was_free = !next.disconnect(to, input);
+        let own;
+        let before = match before.filter(|_| was_free) {
+            Some(known) => known,
+            None => {
+                own = next.check().problems;
+                &own[..]
+            }
+        };
         next.wires.push(Wire {
             from,
             output: output.into(),
@@ -2734,22 +2803,35 @@ impl Graph {
         if let Some(new) = after.find(|problem| problem.is_error && !before.contains(problem)) {
             return Err(new.text);
         }
-        *self = next;
-        Ok(())
+        Ok(next)
     }
 
     /// Connects two pins, in any order.
     pub fn join(&mut self, a: &Pin, b: &Pin) -> Result<(), String> {
-        let (from, to) = match (a.is_output, b.is_output) {
-            (true, false) => (a, b),
-            (false, true) => (b, a),
-            (true, true) => return Err("Both are outputs.".into()),
-            (false, false) => return Err("Both are inputs.".into()),
-        };
-        if from.node == to.node {
-            return Err("A node can't feed itself.".into());
-        }
+        let (from, to) = Pin::in_order(a, b)?;
         self.connect(from.node, &from.id, to.node, &to.id)
+    }
+
+    /// Which of some pins another can be connected to, in place of what is connected there.
+    /// Quicker than trying each with `join`.
+    pub fn fitting_pins<'a>(
+        &self,
+        pin: &'a Pin,
+        others: impl IntoIterator<Item = Pin> + 'a,
+    ) -> impl Iterator<Item = Pin> + 'a {
+        let mut free = self.clone();
+        // Then an input is free for each of them.
+        if !pin.is_output {
+            free.disconnect(pin.node, &pin.id);
+        }
+        let before = free.check().problems;
+        let fits = move |other: &Pin| {
+            Pin::in_order(pin, other).is_ok_and(|(from, to)| {
+                let next = free.connected(from.node, &from.id, to.node, &to.id, Some(&before));
+                next.is_ok()
+            })
+        };
+        others.into_iter().filter(fits)
     }
 
     /// The first pin of a node that another can be connected to.
@@ -2763,8 +2845,7 @@ impl Graph {
                 .map(|(output, _)| Pin::output(node, output.id))
                 .collect(),
         };
-        let fits = |other: &Pin| self.clone().join(pin, other).is_ok();
-        pins.into_iter().find(fits)
+        self.fitting_pins(pin, pins).next()
     }
 
     /// The ids of the images that it reads, some more than once.
@@ -2994,7 +3075,7 @@ impl Graph {
 
     /// Why an input of the Material node changes nothing, because of how the material is set.
     pub fn why_idle(&self, input: &str) -> Option<String> {
-        use Shading::{ClearCoat, Cloth, Foliage, Subsurface, Unlit};
+        use Shading::{ClearCoat, Cloth, Foliage, Hair, Subsurface, Unlit};
         let blends = |known: &[Blend]| {
             let names: Vec<_> = known.iter().map(|blend| blend.name()).collect();
             let text = format!("Blend Mode is {}", names.join(" or "));
@@ -3015,6 +3096,12 @@ impl Graph {
             }
             "clear_coat" | "clear_coat_roughness" => only(&[ClearCoat]),
             "fuzz_color" | "cloth" => only(&[Cloth]),
+            "scatter" | "backlit" => {
+                only(&[Hair]).or_else(|| blends(&[Blend::Opaque, Blend::Masked]))
+            }
+            "metallic" | "anisotropy" if self.shading == Hair => {
+                Some("Shading Model isn't Hair".into())
+            }
             "emissive_color" | "displacement" => None,
             _ => lit(),
         }
@@ -3069,7 +3156,10 @@ impl Graph {
             let is_set = main.settings.contains_key(id);
             self.why_idle(id).is_none() && (is_set || self.wire_to(main.id, id).is_some())
         };
-        let coats = matches!(self.shading, Shading::ClearCoat | Shading::Cloth);
+        let coats = matches!(
+            self.shading,
+            Shading::ClearCoat | Shading::Cloth | Shading::Hair
+        );
         // Less than the usual specular has room elsewhere.
         let shines = self.wire_to(main.id, "specular").is_some() && differs("specular")
             || differs("specular") && main.get("specular").number() > 0.5;
@@ -3165,9 +3255,8 @@ impl Graph {
         for ((node, output), (from, own)) in &flat.results {
             let known = self.node(*node).map(|node| node.kind.info());
             let output = known.and_then(|info| info.output(output));
-            let mut all = widths.iter();
-            let width = all.find(|((id, name), _)| id == from && name == own);
-            if let (Some(output), Some(width)) = (output, width.map(|(_, width)| *width)) {
+            let width = width_in(&widths, *from, own);
+            if let (Some(output), Some(width)) = (output, width) {
                 widths.insert((*node, output.id), width);
             }
         }
@@ -3303,6 +3392,7 @@ impl Graph {
             glows: !see_through
                 && (self.wire_to(main.id, "emissive_color").is_some()
                     || main.get("emissive_color").color() != [0.0; 3]),
+            hair: self.shading == Shading::Hair && !see_through,
             traits: !see_through && shown.is_none() && self.has_traits(),
             see_through,
             two_sided: self.two_sided,
@@ -3390,10 +3480,12 @@ pub struct Checked {
 
 impl Checked {
     pub fn width(&self, node: u32, output: &str) -> u8 {
-        let mut known = self.widths.iter();
-        let known = known.find(|((id, name), _)| *id == node && *name == output);
-        known.map_or(1, |(_, width)| *width)
+        width_in(&self.widths, node, output).unwrap_or(1)
     }
+}
+
+fn width_in<'a>(widths: &HashMap<(u32, &'a str), u8>, node: u32, output: &'a str) -> Option<u8> {
+    widths.get(&(node, output)).copied()
 }
 
 /// A value that the code reads from outside: a setting of a node.
@@ -3419,6 +3511,8 @@ pub struct Compiled {
     /// It has something that only few materials have, such as clear varnish: see `pack_traits` in
     /// common.wgsl.
     pub traits: bool,
+    /// Light acts on it as on hair.
+    pub hair: bool,
     /// It looks different as time passes.
     pub changes: bool,
     pub used: Vec<u32>,
@@ -4424,6 +4518,9 @@ impl<'a> Builder<'a> {
         if traits {
             out += "out.special = true;\n";
         }
+        if self.graph.shading == Shading::Hair {
+            out += "out.hair = true;\n";
+        }
         if self.graph.two_sided {
             out += "out.two_sided = true;\n";
         }
@@ -4448,6 +4545,8 @@ impl<'a> Builder<'a> {
             ("coat_roughness", "clear_coat_roughness"),
             ("tint", "fuzz_color"),
             ("cloth", "cloth"),
+            ("scatter", "scatter"),
+            ("backlit", "backlit"),
             ("color", "shown"),
         ] {
             if let Some((_, part)) = find(id) {
@@ -4691,11 +4790,15 @@ pub mod tests {
         ] {
             // Only path_trace.wgsl needs it, and the others don't mind.
             let extra = match shader.contains("//#use rays\n") {
-                true => crate::path_methods::code(crate::path_settings::Method::BruteForce),
-                false => "",
+                true => {
+                    let method = crate::path_settings::Method::BruteForce;
+                    crate::path_methods::code(method).to_owned()
+                        + crate::particles::Traced::code(true)
+                }
+                false => String::new(),
             };
             graphs.scatters = true;
-            let source = crate::gfx::full_source(&(graphs.path_code() + extra), shader);
+            let source = crate::gfx::full_source(&(graphs.path_code() + &extra), shader);
             let module = wgpu::naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
             let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());

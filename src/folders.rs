@@ -1,8 +1,7 @@
-//! Folders that sort the objects in the hierarchy, and the materials, images and code files in
-//! the assets.
+//! Folders that sort the objects in the hierarchy, and what is in the assets.
 //!
 //! They only sort: a folder has no place in the scene, and deleting one keeps what is in it. Each
-//! object, material, image and code file says which folder it is in, by name.
+//! object and asset says which folder it is in, by name.
 
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ pub enum FolderAct {
     Delete(Kind, String),
     /// Objects by their place in the list. Without a folder, they leave theirs.
     MoveObjects(Vec<usize>, Option<String>),
-    /// A material, an image or a code file.
+    /// Anything in the assets that isn't a shape.
     MoveAsset(Asset, Option<String>),
 }
 
@@ -100,8 +99,15 @@ impl Document {
                         Arc::make_mut(image).folder.clone_from(folder);
                     }
                     Asset::Code(id) => self.script_mut(id)?.folder.clone_from(folder),
-                    Asset::Shape(_) | Asset::Hdri => {
-                        let text = "Only materials, images and code files go into folders.";
+                    Asset::Sound(id) => self.sound_mut(id)?.folder.clone_from(folder),
+                    Asset::Screen(id) => self.screen_mut(id)?.folder.clone_from(folder),
+                    Asset::Attenuation(id) => {
+                        self.attenuation_mut(id)?.folder.clone_from(folder);
+                    }
+                    Asset::Reusable(id) => self.reusable_mut(id)?.folder.clone_from(folder),
+                    Asset::File(id) => self.file_mut(id)?.folder.clone_from(folder),
+                    Asset::Shape(_) | Asset::Group(_) => {
+                        let text = "Shapes and groups of the Mixer don't go into folders.";
                         return Err(text.into());
                     }
                 }
@@ -110,13 +116,18 @@ impl Document {
         Ok(None)
     }
 
-    /// The folder of a material, an image or a code file.
+    /// The folder of something in the assets.
     pub fn asset_folder(&self, asset: Asset) -> Option<&str> {
         match asset {
             Asset::Material(id) => self.material(id)?.folder.as_deref(),
             Asset::Image(id) => self.image(id)?.folder.as_deref(),
             Asset::Code(id) => self.script(id)?.folder.as_deref(),
-            Asset::Shape(_) | Asset::Hdri => None,
+            Asset::Sound(id) => self.sound(id)?.folder.as_deref(),
+            Asset::Attenuation(id) => self.attenuation(id)?.folder.as_deref(),
+            Asset::Screen(id) => self.screen(id)?.folder.as_deref(),
+            Asset::Reusable(id) => self.reusable(id)?.folder.as_deref(),
+            Asset::File(id) => self.file(id)?.folder.as_deref(),
+            Asset::Shape(_) | Asset::Group(_) => None,
         }
     }
 
@@ -138,23 +149,32 @@ impl Document {
                 }
             }
             Kind::Assets => {
-                for material in &mut self.materials {
-                    if is_in(&material.folder) {
-                        Arc::make_mut(material).folder = to.cloned();
-                    }
+                // They are of different types, which all have a `folder`.
+                macro_rules! refile {
+                    ($($all:ident)*) => {$(
+                        for known in &mut self.$all {
+                            if is_in(&known.folder) {
+                                Arc::make_mut(known).folder = to.cloned();
+                            }
+                        }
+                    )*};
                 }
-                for image in &mut self.images {
-                    if is_in(&image.folder) {
-                        Arc::make_mut(image).folder = to.cloned();
-                    }
-                }
-                for script in &mut self.scripts {
-                    if is_in(&script.folder) {
-                        Arc::make_mut(script).folder = to.cloned();
-                    }
-                }
+                refile!(materials images reusables files scripts sounds attenuations screens);
             }
         }
+    }
+
+    /// How many materials, images and so on are in a folder of the assets.
+    pub fn count_in_asset_folder(&self, name: &str) -> usize {
+        macro_rules! count {
+            ($($all:ident)*) => {
+                0 $(+ {
+                    let all = self.$all.iter();
+                    all.filter(|known| known.folder.as_deref() == Some(name)).count()
+                })*
+            };
+        }
+        count!(materials images reusables files scripts sounds attenuations screens)
     }
 }
 
