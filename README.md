@@ -43,7 +43,7 @@ cd Maximus
 cargo run --release
 ```
 
-[More about building and starting it](https://anilcharles.github.io/Maximus/docs/#build). Ready-made downloads will be on the [releases page](https://github.com/anilcharles/Maximus/releases), starting with version 0.1.0.
+[More about building and starting it](https://anilcharles.github.io/Maximus/docs/#build). The [Download page](https://anilcharles.github.io/Maximus/download/) has ready-made downloads from version 0.1.0 on.
 
 ## Limitations
 

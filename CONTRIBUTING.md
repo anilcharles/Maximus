@@ -280,14 +280,15 @@ Go through the [website checklist](site/CHECKLIST.md) before calling a change to
 [release-please](https://github.com/googleapis/release-please) reads the commit messages on
 `main` and keeps one release pull request open, with the next version and its changelog. Merging
 it creates the release, and [release.yml](.github/workflows/release.yml) attaches the engine for
-macOS (Apple silicon), Windows and Linux.
+macOS (Apple silicon), Windows and Linux. Then it builds the website again, whose Download page
+offers these files.
 
 release-please needs one setting, once: **Settings → Actions → General → Allow GitHub Actions to
 create and approve pull requests**.
 
 ### Updates
 
-The last step of a release attaches `maximus-update.txt`: the version, what is new, and the size and
+After the builds, a release attaches `maximus-update.txt`: the version, what is new, and the size and
 hash of each download, signed. Installed copies read it from the newest release, and only accept it with
 a signature from a key in [assets/update-key.pub](assets/update-key.pub), which is built into them. To
 set this up, once, before the first release that should be able to update itself:
