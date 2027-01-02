@@ -618,6 +618,43 @@ impl SceneData {
             && self.has_characters_of(scene)
     }
 
+    /// Writes only the points of the meshes that changed, if they have the same triangles as before, such as
+    /// terrain below a brush. Everything else would take far too long for each frame. Returns false if
+    /// anything else is different.
+    fn write_shaped(&mut self, queue: &wgpu::Queue, scene: &Scene) -> bool {
+        if self.keeping[0] != self.keeping[1]
+            || self.sources.len() != scene.meshes.len()
+            || !self.has_characters_of(scene)
+        {
+            return false;
+        }
+        let pairs = self.sources.iter().zip(&scene.meshes).enumerate();
+        let changed = pairs.filter(|(_, (known, new))| !Arc::ptr_eq(known, new));
+        let changed: Vec<_> = changed.map(|(number, _)| number).collect();
+        let fits = |&number: &usize| {
+            let (known, new, range) = (
+                &self.sources[number],
+                &scene.meshes[number],
+                &self.meshes[number],
+            );
+            range.is_whole
+                && !range.is_posed
+                && range.repeated.is_none()
+                && known.has_triangles_of(new)
+        };
+        if !changed.iter().all(fits) {
+            return false;
+        }
+        for number in changed {
+            let (mesh, range) = (&scene.meshes[number], &mut self.meshes[number]);
+            let first = u64::from(range.vertices.start) * size_of::<crate::mesh::Vertex>() as u64;
+            queue.write_buffer(&self.vertices, first, bytemuck::cast_slice(&mesh.vertices));
+            (range.center, range.radius) = mesh.bounds();
+            self.sources[number] = mesh.clone();
+        }
+        true
+    }
+
     /// True if the same meshes bend, and as far as before.
     fn has_characters_of(&self, scene: &Scene) -> bool {
         let posed = self.meshes.iter().filter(|mesh| mesh.is_posed).count();
@@ -715,7 +752,8 @@ impl SceneData {
         let same_meshes = self.has_meshes_of(scene)
             && self.keeping[0] == self.keeping[1]
             && see_through(scene).all(|mesh| self.meshes[mesh].repeated.is_none());
-        if !same_meshes {
+        let same_buffers = same_meshes || self.write_shaped(queue, scene);
+        if !same_buffers {
             self.keeping[1] = self.keeping[0];
             let repeats = match self.keeping[0] {
                 Keeping::Once => self.repeats.find(scene),
@@ -732,7 +770,7 @@ impl SceneData {
             self.meshes = new.meshes;
             self.sources = scene.meshes.clone();
         }
-        if !same_meshes
+        if !same_buffers
             || self
                 .skinning
                 .as_ref()
