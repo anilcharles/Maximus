@@ -3966,6 +3966,98 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn shadows_are_not_black_where_probes_still_wait() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let library = Library::new();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let block = |position: [f32; 3], scale: [f32; 3]| {
+            let mut block = Object::new(Shape::Cube);
+            (block.position, block.scale) = (position.into(), scale.into());
+            block
+        };
+        let scene = |blocks: Vec<Object>| {
+            let mut document = Document::default();
+            let lighting = Lighting {
+                sun_height: 25.0,
+                sun_direction: 180.0,
+                fog: 0.0,
+                ..Lighting::default()
+            };
+            document.world = lighting.world();
+            document.objects = lighting.objects().to_vec();
+            document.objects.extend(blocks);
+            fresh(&gpu, &library, &document, SIZE)
+        };
+        // How bright each pixel is, in so many frames from a camera that gets there at once.
+        let arrive = |renderer: &mut Renderer, frames: u32, camera| -> Vec<Vec<u32>> {
+            let settings = Settings::parse("none+sun+sky+shadows+gi+demandprobes").unwrap();
+            let frame = Frame {
+                camera,
+                settings,
+                ..frame(renderer, 0.0)
+            };
+            let mut draw = || {
+                renderer.draw(&canvas.view, &frame, None);
+                let picture = canvas.read(&gpu).unwrap();
+                let pixels = picture.pixels().iter();
+                pixels.map(|rgb| rgb.map(u32::from).iter().sum()).collect()
+            };
+            (0..frames).map(|_| draw()).collect()
+        };
+
+        // Far shades of thick blocks on thick ground. Most of the far probes are inside them.
+        let mut blocks = vec![block([0.0, -100.0, 0.0], [6000.0, 200.0, 2000.0])];
+        blocks.extend((-14..14).map(|i: i32| {
+            let height = 80 + (i * 37 % 50) * 2;
+            let position = [i * 200, 0, -130 + i * 23 % 40].map(|place| place as f32);
+            block(position, [150.0, height as f32, 60.0])
+        }));
+        let mut renderer = scene(blocks);
+        for stop in 0..6 {
+            let x = stop as f32 * 400.0 - 1000.0;
+            let eye = Vec3::new(x, 12.0, 60.0);
+            let camera = Camera::new(eye, Vec3::new(x + 10.0, 5.0, -100.0));
+            let pictures = arrive(&mut renderer, 40, camera);
+            let end = &pictures[39];
+            for (number, picture) in pictures.iter().enumerate() {
+                let both = picture.iter().zip(end);
+                let black = both.filter(|(now, end)| **end > 60 && **now < 6);
+                let black = black.count() as f32 / end.len() as f32;
+                assert!(black < 0.001, "stop {stop}, frame {number}: {black}");
+            }
+        }
+
+        // The light of the sky that stands in for probes doesn't get into what others store. So a closed
+        // room is dark from the start, and soon when the camera gets there from elsewhere.
+        let room = vec![
+            block([0.0, -5.0, 0.0], [12.0, 10.0, 12.0]),
+            block([0.0, 5.0, 0.0], [12.0, 1.0, 12.0]),
+            block([-6.0, 2.5, 0.0], [1.0, 6.0, 12.0]),
+            block([6.0, 2.5, 0.0], [1.0, 6.0, 12.0]),
+            block([0.0, 2.5, -6.0], [12.0, 6.0, 1.0]),
+            block([0.0, 2.5, 6.0], [12.0, 6.0, 1.0]),
+        ];
+        let mut renderer = scene(room.clone());
+        let camera = Camera::new(Vec3::new(0.0, 1.7, 0.0), Vec3::new(0.0, 0.0, -3.0));
+        let bright = |picture: &Vec<u32>| picture.iter().sum::<u32>() as f32 / picture.len() as f32;
+        let light = bright(&arrive(&mut renderer, 1, camera)[0]);
+        assert!(light < 3.0, "{light}");
+        let away = Camera::new(Vec3::new(500.0, 1.7, 0.0), Vec3::new(500.0, 0.0, -3.0));
+        let mut renderer = scene(room);
+        arrive(&mut renderer, 3, away);
+        let light: Vec<_> = arrive(&mut renderer, 40, camera)
+            .iter()
+            .map(bright)
+            .collect();
+        println!("closed room: {light:?}");
+        assert!(light[39] < 10.0, "{light:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn probes_lit_by_demand_end_at_the_same_light() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         if !World::is_possible(&gpu.device) {

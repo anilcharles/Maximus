@@ -1378,6 +1378,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.
+- Where the camera gets to faster than the probes are lit, the even light of the sky stands in for them. So a dark room can be too bright for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Objects with **Emissive** are seen but light nothing. The lamp inside them does that, in the reference too.
   Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which
