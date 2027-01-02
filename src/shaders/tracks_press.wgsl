@@ -18,7 +18,8 @@ struct Mark {
 
 const SIDE = 2048;
 const SQUARE = 0.02;
-const START = 4u;
+const CELLS = 4u;
+const START = 4100u;
 // How wide the wall of a mark and the edge around it are, in meters.
 const WALL = 0.025;
 const EDGE = 0.07;
@@ -39,7 +40,8 @@ fn distance_to(mark: Mark, at: vec2f) -> f32 {
             return length(max(over, vec2f(0.0))) + min(max(over.x, over.y), 0.0);
         }
         default: {
-            return length(at) - mark.half.x;
+            let end = max(mark.half.x - mark.half.y, 0.0);
+            return length(vec2f(at.x - clamp(at.x, -end, end), at.y)) - mark.half.y;
         }
     }
 }
@@ -54,6 +56,16 @@ fn press(
     let reach = length(mark.half) + EDGE;
     let first = vec2i(floor((mark.place - reach) / SQUARE));
     let count = vec2u(ceil(vec2f(2.0 * reach / SQUARE))) + 1u;
+    if lane == 0u {
+        // With some space around it, for pixels that are next to it.
+        let low = (first - 2) >> vec2u(5u);
+        let high = (first + vec2i(count) + 2) >> vec2u(5u);
+        for (var y = low.y; y <= high.y; y++) {
+            for (var x = low.x; x <= high.x; x++) {
+                atomicStore(&map[CELLS + u32((y & 63) * 64 + (x & 63))], 1u);
+            }
+        }
+    }
     for (var i = lane; i < count.x * count.y; i += ACROSS) {
         let square = first + vec2i(vec2u(i % count.x, i / count.x));
         let away = (vec2f(square) + 0.5) * SQUARE - mark.place;

@@ -1,13 +1,15 @@
 // What feet and things leave in soft ground, for tracks.rs.
 
-// Where the middle of the map is (x and z as numbers of its squares), and then the map: for each square how
+// Where the middle of the map is (x and z as numbers of its squares), 64 x 64 cells of 32 squares that say if
+// anything is in them, and then the map: for each square how
 // deep it is pressed in, in the upper half, and how far the edge around that rises, in the lower half.
 @group(0) @binding(40) var<storage, read> tracks: array<u32>;
 
 // Must match tracks.rs.
 const TRACKS_SIDE = 2048;
 const TRACKS_SQUARE = 0.02;
-const TRACKS_START = 4u;
+const TRACKS_CELLS = 4u;
+const TRACKS_START = 4100u;
 // How high the edge gets, as a part of how deep the ground can be pressed in.
 const TRACKS_EDGE = 0.3;
 
@@ -43,6 +45,11 @@ fn pressed_ground(position: vec3f, normal: vec3f, view: vec3f, soft: f32) -> Pre
     let far = distance(position.xz, middle);
     let share = (1.0 - smoothstep(13.0, 19.0, far)) * smoothstep(0.3, 0.7, normal.y);
     if share <= 0.0 {
+        return out;
+    }
+    // Most of the ground is as it was. What is in a cell includes all that is looked at from a place in it.
+    let cell = (vec2i(floor(position.xz / TRACKS_SQUARE)) >> vec2u(5u)) & vec2i(63);
+    if tracks[TRACKS_CELLS + u32(cell.y * 64 + cell.x)] == 0u {
         return out;
     }
     let deep = soft * share;

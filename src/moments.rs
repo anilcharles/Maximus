@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// How high a foot goes before it can land, and how low it has landed, as parts of the character.
-const LIFTED: f32 = 0.06;
+pub const LIFTED: f32 = 0.06;
 pub const LANDED: f32 = 0.03;
 /// The parameter of a Sound Cue that gets the name of the material under a foot.
 const GROUND: &str = "Ground";

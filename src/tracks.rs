@@ -5,7 +5,10 @@
 //! The map has a depth for every 2 centimeters. tracks.wgsl looks into it along each ray of the camera, so
 //! what is pressed in looks deep, while the mesh stays as it is.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec2, Vec2, Vec3};
@@ -18,8 +21,8 @@ use crate::{
     game::Game,
     gfx,
     hearing::Around,
-    moments::{LANDED, Stance},
-    physics::Physics,
+    moments::{LANDED, LIFTED, Stance},
+    physics::{Contact, Physics},
 };
 
 /// How deep others can sink into something, in meters.
@@ -28,8 +31,9 @@ pub const SOFT: std::ops::RangeInclusive<f32> = 0.0..=0.15;
 const SIDE: u32 = 2048;
 /// How long a square is, in meters.
 const SQUARE: f32 = 0.02;
-/// What comes before the map.
+/// What comes before the map, without and with the cells that say where anything is.
 const HEADER: u64 = 16;
+const BEFORE: u64 = HEADER + 64 * 64 * 4;
 /// The map follows the camera in steps of so many squares, because all of it is made again then.
 const STEP: i32 = 128;
 /// How far around its middle the map knows marks, in meters.
@@ -41,6 +45,7 @@ const MOST_PRESSED: usize = 65_535;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
+    /// Longer than wide, it is like two halves of a circle with straight lines between.
     Round,
     Shoe,
     Box,
@@ -124,7 +129,7 @@ struct Made {
 impl Map {
     pub fn new(device: &wgpu::Device, is_needed: bool) -> Self {
         let size = if is_needed {
-            HEADER + u64::from(SIDE * SIDE) * 4
+            BEFORE + u64::from(SIDE * SIDE) * 4
         } else {
             HEADER + 4
         };
@@ -210,12 +215,54 @@ pub struct Trackers {
     stances: HashMap<*const Cast, (Arc<Cast>, Option<Stance>)>,
     /// Where the last mark is of each foot, by its object and bone, and of everything else, which has no bone.
     last: HashMap<(usize, usize), Vec3>,
+    /// Where things lay on soft ground in the last picture, by the thing and the ground.
+    touching: HashMap<(usize, usize), Vec3>,
 }
 
-/// So far a foot has to go until it leaves another mark, in meters. Less would only be seen as one long one.
-const FOOT_MOVED: f32 = 0.06;
-/// The same for what rolls or slides.
+impl Contact {
+    /// What a thing presses into ground that is `deep` meters soft, and where its middle is.
+    fn mark(&self, deep: f32) -> (Mark, Vec3) {
+        let middle = self.points.iter().sum::<Vec3>() / self.points.len() as f32;
+        // As wide as the ball is where the surface around it would be.
+        if let Some(radius) = self.radius {
+            let deep = deep.min(radius);
+            let wide = (2.0 * radius * deep - deep * deep).sqrt();
+            let mark = Mark::new(Kind::Round, middle, Vec3::X, Vec2::splat(wide), 1.0);
+            return (mark, middle);
+        }
+        let flat = |way: Vec3| way.with_y(0.0);
+        let way = if self.has_corners {
+            // Of its sides, the one that lies best.
+            let sides = Vec3::AXES.map(|side| flat(self.turn * side));
+            let longer = |a: Vec3, b: Vec3| if a.length() >= b.length() { a } else { b };
+            sides.into_iter().reduce(longer)
+        } else {
+            let ways = self.points.iter().map(|point| flat(*point - middle));
+            ways.max_by(|a, b| a.length().total_cmp(&b.length()))
+        };
+        let way = way.and_then(Vec3::try_normalize).unwrap_or(Vec3::X);
+        let side = Vec3::new(-way.z, 0.0, way.x);
+        let reach = |axis: Vec3| {
+            let far = (self.points.iter()).map(|point| (*point - middle).dot(axis).abs());
+            far.fold(0.03, f32::max)
+        };
+        let half = Vec2::new(reach(way), reach(side));
+        let kind = if self.has_corners {
+            Kind::Box
+        } else {
+            Kind::Round
+        };
+        (Mark::new(kind, middle, way, half, 1.0), middle)
+    }
+}
+
+/// So far a foot that stays on the ground has to slide until it leaves another mark, for the height of who
+/// it belongs to. The animations of most games let feet slide a little.
+const FOOT_SLID: f32 = 0.2;
+/// The same for what rolls or slides, in meters.
 const SLID: f32 = 0.03;
+/// What gets further than this from one picture to the next was put there, in meters.
+const FAR_APART: f32 = 3.0;
 /// Who has no feet takes steps of this length, in meters.
 const STRIDE: f32 = 0.7;
 const NO_BONE: usize = usize::MAX;
@@ -228,50 +275,60 @@ impl Trackers {
         };
         let objects = &around.document.objects;
         let softness = |index: usize| objects.get(index).map_or(0.0, |object| object.soft);
+        let mut walkers = HashSet::new();
         for (index, object) in objects.iter().enumerate() {
             if object.hidden || physics.is_hidden(index) || physics.is_lying(index) {
                 continue;
             }
             match characters.and_then(|characters| characters.moved(index)) {
-                Some(actor) => self.walk(around, physics, actor, index, &softness, marks),
+                Some(actor) => {
+                    if self.walk(around, physics, actor, index, &softness, marks) {
+                        walkers.insert(index);
+                    }
+                }
                 None if around.document.is_player(object) => {
                     self.stride(around, physics, index, &softness, marks);
+                    walkers.insert(index);
                 }
                 None => {}
             }
         }
+        let before = std::mem::take(&mut self.touching);
         for contact in physics.contacts() {
-            if softness(contact.ground) <= 0.0 || contact.points.is_empty() {
+            // The body of who walks is only a simple shape around it.
+            let walks = walkers.contains(&contact.object);
+            let deep = softness(contact.ground);
+            if walks || deep <= 0.0 || contact.points.is_empty() {
                 continue;
             }
-            let count = contact.points.len() as f32;
-            let middle = contact.points.iter().sum::<Vec3>() / count;
-            if !self.has_moved((contact.object, NO_BONE), middle, SLID) {
+            let pair = (contact.object, contact.ground);
+            let (mark, middle) = contact.mark(deep);
+            let last = before.get(&pair).copied();
+            self.touching.insert(pair, last.unwrap_or(middle));
+            let far = last.map_or(f32::INFINITY, |last| last.distance(middle));
+            if far < SLID {
                 continue;
             }
-            let way = contact.turn * Vec3::X;
-            let way = way.with_y(0.0).normalize_or(Vec3::X);
-            let side = Vec3::new(-way.z, 0.0, way.x);
-            let reach = |axis: Vec3| {
-                let far = contact
-                    .points
-                    .iter()
-                    .map(|point| (*point - middle).dot(axis).abs());
-                far.fold(0.0, f32::max)
-            };
-            let mark = match contact.radius {
-                // As wide as the ball is where the surface around it would be.
-                Some(radius) => {
-                    let deep = softness(contact.ground).min(radius);
-                    let wide = (2.0 * radius * deep - deep * deep).sqrt();
-                    Mark::new(Kind::Round, middle, way, Vec2::splat(wide), 1.0)
+            self.touching.insert(pair, middle);
+            // It was everywhere in between too, if few pictures are drawn in a second.
+            match last.filter(|_| far < FAR_APART) {
+                Some(last) if far > mark.half[1] * 0.5 && contact.radius.is_some() => {
+                    let half = Vec2::new(far * 0.5 + mark.half[1], mark.half[1]);
+                    let between = (last + middle) * 0.5;
+                    marks.add(Mark::new(Kind::Round, between, middle - last, half, 1.0));
                 }
-                None => {
-                    let half = Vec2::new(reach(way), reach(side)).max(Vec2::splat(0.03));
-                    Mark::new(Kind::Box, middle, way, half, 1.0)
+                Some(last) if far > mark.half[1] * 0.5 => {
+                    let count = (far / (mark.half[1] * 0.5)).ceil().min(64.0) as u32;
+                    for step in 1..=count {
+                        let place = last.lerp(middle, step as f32 / count as f32);
+                        marks.add(Mark {
+                            place: [place.x, place.z],
+                            ..mark
+                        });
+                    }
                 }
-            };
-            marks.add(mark);
+                _ => marks.add(mark),
+            }
         }
     }
 
@@ -283,6 +340,7 @@ impl Trackers {
         moved
     }
 
+    /// Returns false for who has no feet.
     fn walk(
         &mut self,
         around: &Around,
@@ -291,22 +349,32 @@ impl Trackers {
         index: usize,
         softness: &impl Fn(usize) -> f32,
         marks: &mut Marks,
-    ) {
+    ) -> bool {
         let known = self.stances.entry(Arc::as_ptr(&actor.cast));
         let (_, stance) = known.or_insert_with(|| (actor.cast.clone(), Stance::new(&actor.cast)));
-        let Some(stance) = stance else { return };
+        let Some(stance) = stance else {
+            return false;
+        };
         let (low, size, feet) = (stance.low, stance.size, stance.feet.clone());
         let Some((place, turn)) = around.place(index) else {
-            return;
+            return true;
         };
         let scale = around.scale(index);
         let rig = &actor.cast.rig;
         // The ground that feet stand on moves them too.
         let animated = rig.places(&actor.read(|playing| playing.animated(around.time, rig)));
-        let down = |foot: &usize| (animated[*foot].w_axis.y - low) / size < LANDED;
-        let feet: Vec<_> = feet.into_iter().filter(down).collect();
+        let high = |foot: usize| (animated[foot].w_axis.y - low) / size;
+        for foot in &feet {
+            // It leaves another mark when it is back.
+            if high(*foot) > LIFTED {
+                self.last.remove(&(index, *foot));
+            }
+        }
+        let feet: Vec<_> = (feet.into_iter())
+            .filter(|foot| high(*foot) < LANDED)
+            .collect();
         if feet.is_empty() {
-            return;
+            return true;
         }
         let places = actor.places(around.time);
         let tall = size * scale.y.abs();
@@ -322,7 +390,7 @@ impl Trackers {
             // As long as the feet of most people are for their height.
             let half = Vec2::new(0.085, 0.032) * tall;
             let middle = ankle + way * half.x * 0.55;
-            if !self.has_moved((index, foot), middle, FOOT_MOVED) {
+            if !self.has_moved((index, foot), middle, FOOT_SLID * tall) {
                 continue;
             }
             let from = ankle + Vec3::Y * 0.3 * tall;
@@ -332,6 +400,7 @@ impl Trackers {
                 marks.add(Mark::new(Kind::Shoe, middle, way, half, 0.85));
             }
         }
+        true
     }
 
     /// Steps of a player without a body.
@@ -495,6 +564,27 @@ mod tests {
     }
 
     #[test]
+    fn a_ball_leaves_one_track_at_any_frame_rate() {
+        let mut ramp = thing(Shape::Cube, vec3(-4.0, 1.0, 0.0));
+        ramp.body = Body::Fixed;
+        ramp.scale = vec3(5.0, 0.2, 3.0);
+        ramp.rotation.z = -25.0;
+        let mut ball = thing(Shape::Sphere, vec3(-5.0, 2.6, 0.0));
+        ball.scale = Vec3::splat(0.3);
+        for rate in [5.0, 60.0] {
+            let marks = fall(0.1, vec![ramp.clone(), ball.clone()], rate);
+            let ends = |mark: &Mark| {
+                [-1.0, 1.0].map(|side| mark.place[0] + side * mark.way[0].abs() * mark.half[0])
+            };
+            let mut ends: Vec<_> = marks.all().iter().map(ends).collect();
+            ends.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let far = ends.last().unwrap()[1] - ends[0][0];
+            assert!(far > 2.0, "{far} at {rate}");
+            assert!(ends.windows(2).all(|pair| pair[1][0] < pair[0][1]), "{ends:?}");
+        }
+    }
+
+    #[test]
     fn a_walk_leaves_one_print_for_each_step() {
         let mut document = Document::default();
         let person = Object::new(Shape::Cube);
@@ -511,9 +601,9 @@ mod tests {
             let soft = |index: usize| document.objects[index].soft;
             trackers.walk(&around, &physics, &actor, 1, &soft, &mut marks);
         }
-        // It walks in place, so each foot comes down where it was.
         let sides: Vec<_> = marks.all().iter().map(|mark| mark.place[0]).collect();
-        assert_eq!(sides, [-0.2, 0.2]);
+        // It stands on both first.
+        assert_eq!(sides, [-0.2, 0.2, -0.2, 0.2, -0.2, 0.2]);
         assert!(
             marks
                 .all()

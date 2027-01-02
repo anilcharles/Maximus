@@ -156,6 +156,7 @@ pub struct Contact {
     pub points: Vec<Vec3>,
     /// Of a ball.
     pub radius: Option<f32>,
+    pub has_corners: bool,
     pub turn: Quat,
 }
 
@@ -457,6 +458,7 @@ impl Physics {
                     ground,
                     points: points.clone(),
                     radius: own.shape().as_ball().map(|ball| ball.radius),
+                    has_corners: own.shape().as_cuboid().is_some(),
                     turn: place_from(body.position()).1,
                 });
             }
