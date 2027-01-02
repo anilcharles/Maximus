@@ -27,6 +27,9 @@ const MODELS: (&str, &[&str]) = ("3D model", &["gltf", "glb", "fbx"]);
 const PICTURES: (&str, &[&str]) = ("PNG picture", &["png"]);
 const SKIES: (&str, &[&str]) = ("HDRI", &["hdr", "exr"]);
 
+/// So many errors fit into one window.
+const MOST_ERRORS: usize = 5;
+
 /// What the file is for.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Purpose {
@@ -53,9 +56,22 @@ pub enum Purpose {
     Sound(Vec<usize>),
 }
 
+impl Purpose {
+    /// Whether several files can be chosen at once. One image or one sound has to do where something
+    /// waits for it.
+    fn takes_several(&self) -> bool {
+        match self {
+            Purpose::Import(_) | Purpose::Animations | Purpose::Image(None) | Purpose::Code => true,
+            Purpose::Sound(objects) => objects.is_empty(),
+            _ => false,
+        }
+    }
+}
+
 pub struct FileWindow {
     purpose: Purpose,
-    answer: Pin<Box<dyn Future<Output = Option<PathBuf>>>>,
+    /// Nothing if it was closed without a choice.
+    answer: Pin<Box<dyn Future<Output = Vec<PathBuf>>>>,
     opened: Instant,
     /// How long it was open when it was looked at last.
     known: Duration,
@@ -65,6 +81,7 @@ impl FileWindow {
     pub fn title(&self) -> &'static str {
         match self.purpose {
             Purpose::Folder | Purpose::ProjectFolder => "Choose a folder",
+            _ if self.purpose.takes_several() => "Choose files",
             _ => "Choose a file",
         }
     }
@@ -90,8 +107,14 @@ impl Editor {
         if let Some(window) = &self.window {
             dialog = dialog.set_parent(window);
         }
-        let path = |file: Option<FileHandle>| file.map(|file| file.path().to_path_buf());
+        let path = |file: FileHandle| file.path().to_path_buf();
+        let one = move |file: Option<FileHandle>| file.map(path).into_iter().collect::<Vec<_>>();
         match &purpose {
+            _ if purpose.takes_several() => {
+                let answer = dialog.pick_files();
+                let all = async move { answer.await.into_iter().flatten().map(path).collect() };
+                self.wait_for_file(purpose, all);
+            }
             Purpose::Open
             | Purpose::Import(_)
             | Purpose::Animations
@@ -100,12 +123,12 @@ impl Editor {
             | Purpose::Code
             | Purpose::Sound(_) => {
                 let answer = dialog.pick_file();
-                self.wait_for_file(purpose, async move { path(answer.await) });
+                self.wait_for_file(purpose, async move { one(answer.await) });
             }
             Purpose::Save(_) => {
                 let name = clean(&self.name());
                 let answer = dialog.set_file_name(format!("{name}.json")).save_file();
-                self.wait_for_file(purpose, async move { path(answer.await) });
+                self.wait_for_file(purpose, async move { one(answer.await) });
             }
             Purpose::Folder | Purpose::ProjectFolder => {
                 let typed = self.new_project.as_ref().map(|new| full_path(&new.folder));
@@ -117,12 +140,12 @@ impl Editor {
                     dialog = dialog.set_directory(start);
                 }
                 let answer = dialog.pick_folder();
-                self.wait_for_file(purpose, async move { path(answer.await) });
+                self.wait_for_file(purpose, async move { one(answer.await) });
             }
             Purpose::Copy(picture) => {
                 let name = picture.file_name().unwrap_or_default().to_string_lossy();
                 let answer = dialog.set_file_name(name).save_file();
-                self.wait_for_file(purpose, async move { path(answer.await) });
+                self.wait_for_file(purpose, async move { one(answer.await) });
             }
         }
     }
@@ -130,7 +153,7 @@ impl Editor {
     fn wait_for_file(
         &mut self,
         purpose: Purpose,
-        answer: impl Future<Output = Option<PathBuf>> + 'static,
+        answer: impl Future<Output = Vec<PathBuf>> + 'static,
     ) {
         self.file_window = Some(FileWindow {
             purpose,
@@ -145,20 +168,52 @@ impl Editor {
         let window = self.file_window.as_mut()?;
         // Nothing has to wake the editor, because it looks again in the next frame.
         let context = &mut Context::from_waker(Waker::noop());
-        let Poll::Ready(path) = window.answer.as_mut().poll(context) else {
+        let Poll::Ready(mut paths) = window.answer.as_mut().poll(context) else {
             window.known = window.opened.elapsed();
             return None;
         };
         // On Linux it comes from another program, and a missing one looks like a "no". Nobody
         // says no this fast, and the first try takes the longest, about 300 ms.
-        let missing = path.is_none() && window.known < Duration::from_millis(400);
+        let missing = paths.is_empty() && window.known < Duration::from_millis(400);
         let purpose = self.file_window.take()?.purpose;
         if cfg!(target_os = "linux") && missing {
             let text = "The window to choose a file could not be opened. Install zenity, or \
                         xdg-desktop-portal with the part for your desktop, and try again.";
             self.fail(text.into());
         }
-        let path = path?;
+        if paths.len() > 1 {
+            self.take_files(&purpose, paths);
+            return None;
+        }
+        self.take_file(purpose, paths.pop()?)
+    }
+
+    /// Does the same with each of these files. Says at the end what is wrong with some of them, and
+    /// the others are there anyway.
+    fn take_files(&mut self, purpose: &Purpose, paths: Vec<PathBuf>) {
+        let mut errors = Vec::new();
+        for path in paths {
+            self.take_file(purpose.clone(), path);
+            errors.extend(self.alert.take());
+        }
+        self.show_errors(errors);
+    }
+
+    /// Shows several errors in one window. The Console has each of them already.
+    pub fn show_errors(&mut self, mut errors: Vec<String>) {
+        // The same for all files, such as that no character is selected.
+        errors.dedup();
+        let more = errors.len().saturating_sub(MOST_ERRORS);
+        errors.truncate(MOST_ERRORS);
+        if more > 0 {
+            errors.push(format!("{more} more are in the Console."));
+        }
+        if !errors.is_empty() {
+            self.alert = Some(errors.join("\n\n"));
+        }
+    }
+
+    fn take_file(&mut self, purpose: Purpose, path: PathBuf) -> Option<Request> {
         match purpose {
             Purpose::Open => self.run_now(Command::OpenFile(path)),
             Purpose::Import(_) => self.run_now(Command::ImportFile(path)),
@@ -207,7 +262,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::Shape;
+    use crate::{document::Shape, model::tests::write_square};
     use std::future::{pending, ready};
 
     fn changed_editor() -> Editor {
@@ -243,13 +298,60 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let (from, to) = (folder.join("a.png"), folder.join("b.png"));
         std::fs::write(&from, "picture").unwrap();
-        editor.wait_for_file(Purpose::Copy(from), ready(Some(to.clone())));
+        editor.wait_for_file(Purpose::Copy(from), ready(vec![to.clone()]));
         assert!(editor.check_file_window().is_none());
         assert_eq!(std::fs::read(&to).unwrap(), b"picture");
-        editor.wait_for_file(Purpose::Folder, ready(Some(folder.clone())));
+        editor.wait_for_file(Purpose::Folder, ready(vec![folder.clone()]));
         editor.check_file_window();
         assert_eq!(editor.pictures.output.folder(), folder);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn several_files_are_imported_at_once_and_undone_together() {
+        let one = write_square("several-one", [0, 1, 2, 0, 2, 3]);
+        let two = write_square("several-two", [0, 1, 2, 0, 2, 3]);
+        let mut editor = changed_editor();
+        let missing = PathBuf::from("nowhere.glb");
+        let all = vec![one.clone(), missing, two.clone()];
+        editor.wait_for_file(Purpose::Import(FileKind::Model), ready(all));
+        assert!(editor.check_file_window().is_none());
+        // One that can't be read doesn't keep the others out.
+        assert_eq!(editor.document.files.len(), 2);
+        assert!(editor.alert.take().unwrap().contains("nowhere.glb"));
+        editor.finish_frame(false);
+        editor.commands.push(Command::Undo);
+        editor.run_commands();
+        assert!(editor.document.files.is_empty());
+        for file in [one, two] {
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        }
+        // Dropped on the window, each is a command of its own.
+        for name in ["lost.glb", "lost.ogg", "lost.png"] {
+            let path = PathBuf::from(name);
+            editor.commands.push(match name {
+                "lost.ogg" => Command::Sound(SoundAct::ImportFile(path, Vec::new())),
+                "lost.png" => Command::Material(Act::ImportFile(path)),
+                _ => Command::ImportFile(path),
+            });
+        }
+        editor.run_commands();
+        let text = editor.alert.take().unwrap();
+        assert!(
+            ["lost.glb", "lost.ogg", "lost.png"]
+                .iter()
+                .all(|name| text.contains(name))
+        );
+        // The reason that all of them share is said once.
+        let all = vec!["a.fbx".into(), "b.fbx".into()];
+        editor.commands.push(Command::Select(None));
+        editor.run_commands();
+        editor.wait_for_file(Purpose::Animations, ready(all));
+        editor.check_file_window();
+        assert_eq!(
+            editor.alert.unwrap().matches("Select a character").count(),
+            1
+        );
     }
 
     #[test]
@@ -260,18 +362,18 @@ mod tests {
         let mut editor = changed_editor();
         let quit = || Purpose::Save(Some(Box::new(Command::Quit)));
         // Without a file, it stays open.
-        editor.wait_for_file(quit(), ready(None));
+        editor.wait_for_file(quit(), ready(Vec::new()));
         assert!(editor.check_file_window().is_none() && editor.is_unsaved());
         editor.alert = None;
         // The ending is added, and then it quits.
-        editor.wait_for_file(quit(), ready(Some(folder.join("level"))));
+        editor.wait_for_file(quit(), ready(vec![folder.join("level")]));
         assert!(matches!(editor.check_file_window(), Some(Request::Quit)));
         assert!(path.exists() && !editor.is_unsaved() && !editor.is_asking());
         // It never replaces a file that the system didn't ask about.
-        editor.wait_for_file(quit(), ready(Some(folder.join("level"))));
+        editor.wait_for_file(quit(), ready(vec![folder.join("level")]));
         assert!(editor.check_file_window().is_none() && editor.alert.is_some());
         editor.alert = None;
-        editor.wait_for_file(Purpose::Open, ready(Some(path)));
+        editor.wait_for_file(Purpose::Open, ready(vec![path]));
         editor.check_file_window();
         assert!(editor.alert.is_none() && editor.name() == "level");
         std::fs::remove_dir_all(folder).unwrap();
