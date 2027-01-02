@@ -3150,6 +3150,48 @@ impl Graph {
     }
 
     /// Whether the G-buffer needs more than usual for it.
+    /// True if it can look different where images lie on the surface another way, without reading where.
+    fn turns_with_images(&self) -> bool {
+        let main = self.main();
+        let is_set =
+            |id: &str| main.settings.contains_key(id) || self.wire_to(main.id, id).is_some();
+        // Hair and brushed metal shine along their images.
+        self.shading == Shading::Hair
+            || is_set("anisotropy")
+            || is_set("normal") && !self.has_even_normal(main.id, "normal", &mut HashSet::new())
+    }
+
+    /// True if the bumps that arrive at an input are those of images in the scene, or have no side.
+    fn has_even_normal(&self, node: u32, input: &str, seen: &mut HashSet<u32>) -> bool {
+        let Some(from) = self
+            .wire_to(node, input)
+            .and_then(|wire| self.node(wire.from))
+        else {
+            return self
+                .node(node)
+                .is_some_and(|node| !node.settings.contains_key(input));
+        };
+        if !seen.insert(from.id) {
+            return true;
+        }
+        let mut all = |inputs: &[&str]| {
+            inputs
+                .iter()
+                .all(|input| self.has_even_normal(from.id, input, seen))
+        };
+        match from.kind {
+            Kind::WorldAlignedTexture => true,
+            Kind::Constant3Vector => {
+                let [x, y, _] = from.get("value").color();
+                x == y
+            }
+            Kind::Lerp | Kind::Add | Kind::Multiply => all(&["a", "b"]),
+            Kind::BlendNormals | Kind::BlendAngleCorrectedNormals => all(&["base", "detail"]),
+            Kind::NormalStrength => all(&["normal"]),
+            _ => false,
+        }
+    }
+
     fn has_traits(&self) -> bool {
         let main = self.main();
         let differs = |id: &str| {
@@ -3385,6 +3427,10 @@ impl Graph {
             String::new()
         };
         Compiled {
+            placed: !self.turns_with_images()
+                && !["p.uv", "_tangents(", "_on_image(", "_world("]
+                    .iter()
+                    .any(|name| code.contains(name)),
             code,
             slots: builder.slots,
             masked,
@@ -3513,6 +3559,8 @@ pub struct Compiled {
     pub traits: bool,
     /// Light acts on it as on hair.
     pub hair: bool,
+    /// It doesn't matter how images lie on the surface, only where in the scene it is: see apart.rs.
+    pub placed: bool,
     /// It looks different as time passes.
     pub changes: bool,
     pub used: Vec<u32>,
@@ -5012,6 +5060,39 @@ pub mod tests {
         assert_eq!(graph.check().width(point, "out"), 3);
         assert!(graph.unused().is_empty());
         assert!(graph.reroute(1, "metallic", [0.0; 2]).is_err());
+    }
+
+    /// See apart.rs.
+    #[test]
+    fn what_depends_on_how_images_lie_is_not_worked_out_later() {
+        let graph = |change: &dyn Fn(&mut Graph)| {
+            let mut graph = Graph::default();
+            let bump = graph.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
+            graph.connect(bump, "rgb", 1, "base_color").unwrap();
+            let times = graph.add(Kind::Multiply, [0.0; 2]).unwrap();
+            graph.connect(bump, "rgb", times, "a").unwrap();
+            graph.connect(times, "out", 1, "normal").unwrap();
+            change(&mut graph);
+            graph.compile(None).placed
+        };
+        assert!(graph(&|_| {}));
+        let times = |value: [f32; 3]| {
+            move |graph: &mut Graph| {
+                let other = graph.add(Kind::Constant3Vector, [0.0; 2]).unwrap();
+                graph.set(other, "value", Value::Color(value)).unwrap();
+                graph.connect(other, "out", 3, "b").unwrap();
+            }
+        };
+        assert!(graph(&times([2.0, 2.0, 1.0])));
+        assert!(!graph(&times([2.0, 1.0, 1.0])));
+        assert!(!graph(&|graph| graph.shading = Shading::Hair));
+        assert!(!graph(&|graph| {
+            graph.set(1, "anisotropy", Value::Number(0.8)).unwrap();
+        }));
+        assert!(!graph(&|graph| {
+            let image = graph.add(Kind::TextureSample, [0.0; 2]).unwrap();
+            graph.connect(image, "rgb", 1, "normal").unwrap();
+        }));
     }
 
     #[test]

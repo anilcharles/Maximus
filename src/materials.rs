@@ -199,7 +199,7 @@ impl Graphs {
             return None;
         }
         self.count += 1;
-        self.placed.push(!compiled.code.contains("p.uv"));
+        self.placed.push(compiled.placed);
         self.code += &compiled.code.replace('#', &self.count.to_string());
         self.change |= compiled.changes;
         self.glow |= compiled.glows;
