@@ -38,8 +38,12 @@ fn folder_name(file: &Path) -> String {
 /// the folder of a project find only what belongs to it.
 pub fn in_own_folder(location: &Path, name: &str) -> PathBuf {
     let file = with_ending(&location.join(name));
-    let own = location.join(folder_name(&file));
-    own.join(file.file_name().unwrap_or_default())
+    let name = file.file_name().unwrap_or_default();
+    let own = match folder_name(&file) {
+        own if own.is_empty() => format!("{} Project", name.display()),
+        own => own,
+    };
+    location.join(own).join(name)
 }
 
 /// The folder that holds this project, or the folder of its own that it is in.
@@ -63,7 +67,8 @@ pub fn is_free(folder: &Path) -> bool {
     match folder.read_dir() {
         // The Finder leaves this in folders that were looked at.
         Ok(mut inside) => inside.all(|file| file.is_ok_and(|file| file.file_name() == ".DS_Store")),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        // Making it says what is wrong with the others.
+        Err(error) => error.kind() != std::io::ErrorKind::NotADirectory,
     }
 }
 

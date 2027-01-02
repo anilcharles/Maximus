@@ -68,9 +68,7 @@ impl NewProject {
     }
 
     fn is_taken(&self) -> bool {
-        self.free_file().is_err() && self.file().is_ok()
-            // Earlier versions saved projects without a folder of their own.
-            || project_file::existing(&full_path(&self.folder).join(clean(&self.name))).is_some()
+        self.file().is_ok() && self.free_file().is_err()
     }
 
     fn template(&self) -> &'static Template {
@@ -92,6 +90,10 @@ impl NewProject {
     /// The same, but only if nothing else is there.
     fn free_file(&self) -> Result<PathBuf, &'static str> {
         let file = self.file()?;
+        // Earlier versions saved projects without a folder of their own.
+        if project_file::existing(&full_path(&self.folder).join(clean(&self.name))).is_some() {
+            return Err("There is a project with this name already.");
+        }
         match file.parent().is_some_and(project_file::is_free) {
             true => Ok(file),
             false => Err("There is a folder with this name already."),
@@ -546,6 +548,8 @@ mod tests {
         std::fs::write(&taken, "mine").unwrap();
         let mut project = NewProject::new(folder.display().to_string());
         assert_eq!(project.name, "New Project 2");
+        project.name = "New Project".into();
+        assert!(project.free_file().is_err());
         for name in ["", "  ", "..."] {
             project.name = name.into();
             assert!(project.file().is_err(), "{name}");

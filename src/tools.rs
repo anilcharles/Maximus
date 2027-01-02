@@ -794,7 +794,7 @@ const TOOLS: &[Tool] = &[
         Reads,
         Nothing,
         list_scenes,
-        "Gives the folder that scenes are saved in, the scenes, 3D models, HDRIs, images and sounds there, the last scenes \
+        "Gives the folder of the open project, the projects in it and beside it, the 3D models, HDRIs, images and sounds there, the last scenes \
          that were used, the examples, and work that was not saved before Maximus stopped."
     ),
     tool!(
@@ -2397,7 +2397,7 @@ struct NewScene {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OpenScene {
-    /// The name of a file in the folder of scenes, or the whole path of one that was used before.
+    /// The name of a project from `files` in list_scenes, or the whole path of one that was used before.
     /// Also a file from `unsaved_work` in list_scenes: that goes on with it, and it has to be saved.
     file: Option<String>,
     /// The name of an example, instead of a file.
@@ -2437,7 +2437,8 @@ struct ChangeScenes {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct SaveScene {
-    /// The name of a file in the folder of scenes. Without it, the project's own file.
+    /// Saves it as another project with this name, in a new folder beside that of the open one. Without
+    /// it, the project's own file.
     file: Option<String>,
     /// Replaces another scene that has this name already. Ask the person first.
     #[serde(default)]
@@ -4210,7 +4211,7 @@ fn step_back(editor: &mut Editor, given: Steps, back: bool) -> Result<Outcome, S
     ))
 }
 
-/// Where tools can open and save scenes: next to the open one, or else next to the last one.
+/// The folder of the open project, or else of the last one. What belongs to it is there.
 pub fn folder(editor: &Editor) -> Result<PathBuf, String> {
     let known = editor
         .path()
@@ -4237,6 +4238,30 @@ pub fn location(editor: &Editor) -> Result<PathBuf, String> {
         .map(|name| folder.join(name));
     let location = file.as_deref().and_then(project_file::location_of);
     Ok(location.map_or(folder.clone(), Into::into))
+}
+
+/// The project that a tool means: in the folder of the open one, or beside that, with or without a folder
+/// of its own. `None` if there is none with this name.
+fn known_project(editor: &Editor, name: &str) -> Result<Option<PathBuf>, String> {
+    let location = location(editor)?;
+    let own = project_file::in_own_folder(&location, name);
+    let own = own.parent().unwrap_or(&location);
+    for folder in [&*folder(editor)?, &*location, own] {
+        let file = file_in(folder, name)?;
+        if file.exists() && !folder.is_symlink() {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+/// Where a tool saves a new project.
+fn new_file(editor: &Editor, name: &str) -> Result<PathBuf, String> {
+    let file = project_file::in_own_folder(&location(editor)?, name);
+    match file.parent().is_some_and(project_file::is_free) {
+        true => Ok(file),
+        false => Err(format!("A folder for {name:?} exists already.")),
+    }
 }
 
 /// The file that a tool means, if it may use it.
@@ -4278,6 +4303,23 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
         names.truncate(PAGE);
         names
     };
+    // The projects beside it, each in a folder of its own.
+    let mut projects = named(&[ENDING, OLD_ENDING]);
+    let location = location(editor)?;
+    for beside in std::fs::read_dir(&location).into_iter().flatten().flatten() {
+        if projects.len() >= PAGE {
+            break;
+        }
+        let name = beside.file_name().to_string_lossy().into_owned();
+        let Some(own) = project_file::existing(&beside.path().join(&name)) else {
+            continue;
+        };
+        let file = own.file_name().unwrap_or_default().to_string_lossy();
+        if !beside.path().is_symlink() && !projects.contains(&file.as_ref().into()) {
+            projects.push(file.into_owned());
+        }
+    }
+    projects.sort();
     let recent = editor
         .preferences
         .recent
@@ -4293,7 +4335,7 @@ fn list_scenes(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
     examples.push(json!({ "name": V8.id, "about": V8.about, "downloaded": is_here }));
     Ok(Outcome::Tell(json!({
         "folder": folder,
-        "files": named(&[ENDING, OLD_ENDING]),
+        "files": projects,
         "models": named(&MODELS),
         "skies": named(&SKIES),
         "images": named(&["png", "jpg", "jpeg"]),
@@ -4326,15 +4368,10 @@ fn new_scene(editor: &mut Editor, given: NewScene) -> Result<Outcome, String> {
         let answer = json!({ "made": "a new project, which isn't saved yet", "objects": names });
         return Ok(Outcome::Done("Made a new project".into(), answer));
     };
-    let location = location(editor)?;
-    // Projects can also lie there without a folder of their own.
-    if file_in(&location, name)?.exists() {
+    if known_project(editor, name)?.is_some() {
         return Err(format!("A project called {name:?} exists already."));
     }
-    let file = project_file::in_own_folder(&location, name);
-    if !file.parent().is_some_and(project_file::is_free) {
-        return Err(format!("A folder for {name:?} exists already."));
-    }
+    let file = new_file(editor, name)?;
     may_close(editor, given.discard_changes)?;
     template.create(&file)?;
     let missing = editor.open_file(&file)?;
@@ -4366,7 +4403,10 @@ fn open_scene(editor: &mut Editor, given: OpenScene) -> Result<Outcome, String> 
             let known = editor.preferences.recent.iter();
             let path = match known.into_iter().find(|path| **path == Path::new(&file)) {
                 Some(path) => path.clone(),
-                None => file_in(&folder(editor)?, &file)?,
+                None => match known_project(editor, &file)? {
+                    Some(path) => path,
+                    None => file_in(&folder(editor)?, &file)?,
+                },
             };
             may_close(editor, given.discard_changes)?;
             missing = editor.open_file(&path)?;
@@ -4479,8 +4519,14 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
     }
     let path = match given.file {
         Some(name) => {
-            let folder = folder(editor)?;
-            let path = file_in(&folder, &name)?;
+            let path = match known_project(editor, &name)? {
+                Some(path) => path,
+                // The same project with the other ending.
+                None if Path::new(&name).file_stem() == editor.path().and_then(Path::file_stem) => {
+                    file_in(&folder(editor)?, &name)?
+                }
+                None => new_file(editor, &name)?,
+            };
             let own = editor
                 .path()
                 .is_some_and(|own| std::path::absolute(own).is_ok_and(|own| own == path));
@@ -4490,7 +4536,8 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
                      replaced and use replace."
                 ));
             }
-            std::fs::create_dir_all(&folder)
+            let folder = path.parent().unwrap_or(&path);
+            std::fs::create_dir_all(folder)
                 .map_err(|error| format!("Could not make {}: {error}", folder.display()))?;
             path
         }
@@ -5320,6 +5367,16 @@ pub mod tests {
         assert_eq!(editor.path(), Some(&*folder.join("Plain/Plain.maximus")));
         let again = call(&mut editor, "new_scene", json!({ "name": "Yard" }));
         assert!(again.unwrap_err().contains("exists"));
+        // One without a name gets its folder once it is saved.
+        editor.preferences.recent = vec![folder.join("Plain/Plain.maximus")];
+        call(&mut editor, "new_scene", json!({})).unwrap();
+        call(&mut editor, "save_scene", json!({ "file": "Late" })).unwrap();
+        assert_eq!(editor.path(), Some(&*folder.join("Late/Late.maximus")));
+        let listed = call(&mut editor, "list_scenes", json!({})).unwrap();
+        let all = ["Late.maximus", "Plain.maximus", "Yard.maximus"];
+        assert_eq!(listed["files"], json!(all));
+        call(&mut editor, "open_scene", json!({ "file": "Plain" })).unwrap();
+        assert_eq!(editor.path(), Some(&*folder.join("Plain/Plain.maximus")));
         assert_eq!(editor.document.objects.len(), 5);
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -5368,7 +5425,9 @@ pub mod tests {
             "keep me"
         );
         call(&mut editor, "save_scene", json!({ "file": "second" })).unwrap();
-        assert!(!editor.is_unsaved() && editor.path() == Some(&folder.join("second.maximus")));
+        assert!(
+            !editor.is_unsaved() && editor.path() == Some(&folder.join("second/second.maximus"))
+        );
         call(&mut editor, "open_scene", json!({ "file": "first" })).unwrap();
         assert_eq!(editor.document.objects.len(), 5);
         // Saving keeps the old ending, until the new one is asked for.

@@ -160,7 +160,7 @@ Do these by hand:
 16. Open Agents at the right end of the toolbar. Run an agent that is installed: it should say that it is
     connected to Maximus once you are signed in. Ask it to add an object, and undo that. Its tab shows when it works, waits for an
     answer and is done, also on the button while the panel is closed. Type W, E and R in it: no tool of the editor
-    changes. Select an object and click its name below. Open a Terminal: it starts in the folder of the project. Copy and paste with the keys of a terminal, scroll, and
+    changes. Select an object and click its name below. Open a Terminal: it starts in the folder of the project, and `claude` typed there (not on Windows) lists maximus in `/mcp`. Copy and paste with the keys of a terminal, scroll, and
     close both with their x and by closing the window, which asks first while one works: nothing of them still runs. Cancel the question about unsaved changes after that: they go on.
     Agents also work while Connect AI Tools is off, and in a second Maximus.
 17. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
