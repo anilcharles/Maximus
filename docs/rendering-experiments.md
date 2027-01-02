@@ -227,6 +227,29 @@ with the modes of DLSS. While one is on, it sets the resolution. `--with high+dl
 
 - **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
 
+Measured on an RTX 5070 Ti with Linux, Vulkan and driver 595.99.02, with the High preset and without a window, on 2027-01-02. Frames a second, with the
+milliseconds of the graphics card in brackets. The runs at 4K were quick ones.
+
+| Mode | Forest, 1440p | Forest, 4K | `outdoor`, 1440p | `outdoor`, 4K |
+|---|---|---|---|---|
+| 100%, no upscaling | 73 (13.38) | 53 (19.04) | 343 (2.90) | 232 (4.27) |
+| 67%, our own shader | 88 (11.39) | 67 (14.88) | 417 (2.39) | 298 (3.33) |
+| DLAA, 100% | 70 (14.32) | 48 (20.67) | 260 (3.83) | 163 (6.09) |
+| Quality, 67% | 83 (12.09) | 62 (16.10) | 323 (3.08) | 218 (4.55) |
+| Balanced, 58% | 86 (11.65) | 65 (15.22) | 340 (2.93) | 234 (4.24) |
+| Performance, 50% | 87 (11.47) | 66 (15.07) | 338 (2.94) | 219 (4.51) |
+| Ultra Performance, 33% | 92 (10.89) | 73 (13.69) | 389 (2.56) | 266 (3.71) |
+
+The same test as for our own shader, drawn at 67%. Lower is closer to the truth:
+
+| | `outdoor`, still | `outdoor`, moving | `night`, still | `night`, moving |
+|---|---|---|---|---|
+| Our own shader | 9.4 | 11.6 | 2.8 | 5.1 |
+| DLSS | **5.1** | **9.8** | **1.7** | **3.5** |
+
+Verdict: DLSS looks better than our own shader and costs more time. In scenes as light as `outdoor`, its Quality mode is slower than no upscaling at all.
+Why Performance was slower than Balanced there at 4K is not known. The time of DLSS alone was not measured, and neither were Windows and the real window.
+
 Not built:
 
 - **Ray Reconstruction**, which cleans up rays. It wants the noisy light of each ray, which no pass here gives out as it asks.
