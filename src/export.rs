@@ -27,7 +27,7 @@ use crate::{
     model::other_files,
     pictures::{clean, full_path},
     scripts::ScriptAsset,
-    settings::{PRESETS, Settings},
+    settings::PRESETS,
 };
 
 /// The folder with everything of a game, next to its program.
@@ -42,6 +42,7 @@ pub const ICON: &str = "icon.png";
 pub const FORMAT: u32 = 1;
 /// The sides of the icon. The largest that a Mac shows.
 const ICON_SIZE: u32 = 1024;
+pub const FIRST_VERSION: &str = "1.0";
 
 /// What a game is called, and how it starts. All scenes of a project have the same.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -53,9 +54,16 @@ pub struct ExportSettings {
     /// A picture for the program and its window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<PathBuf>,
+    /// Who made it. Belongs to the place where it keeps what players save.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub developer: String,
+    /// Nothing for the first one, `FIRST_VERSION`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub version: String,
     /// It starts in a window instead of the whole screen.
     pub windowed: bool,
-    /// The preset that it starts with. Players can choose another one.
+    /// The preset that it starts with. Players can choose another one. Nothing for what is switched on in the
+    /// Render tab when it is exported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
 }
@@ -65,11 +73,34 @@ impl ExportSettings {
         *self == Self::default()
     }
 
-    /// The name of the preset that it starts with.
-    pub fn quality(&self) -> &'static str {
-        let chosen = self.quality.as_deref();
-        let known = PRESETS.iter().find(|(name, _)| Some(*name) == chosen);
-        known.map_or_else(|| Settings::default().nearest_preset(), |(name, _)| *name)
+    /// The name of the preset that it starts with, if one was chosen.
+    pub fn preset(&self) -> Option<&'static str> {
+        let chosen = self.quality.as_deref()?;
+        let known = PRESETS.iter().find(|(name, _)| *name == chosen);
+        known.map(|(name, _)| *name)
+    }
+
+    pub fn version(&self) -> &str {
+        match self.version.trim() {
+            "" => FIRST_VERSION,
+            version => version,
+        }
+    }
+
+    /// What is wrong with what was typed.
+    pub fn problem(&self, name: &str) -> Option<&'static str> {
+        let name = clean(name);
+        if name.trim_matches('.').is_empty() {
+            return Some("Give the game a name.");
+        }
+        // On Linux, its program is called the same and lies next to these folders.
+        if [FILES, "steam-audio"].contains(&name.as_str()) {
+            return Some("The game can't have this name. Its own files are called like that.");
+        }
+        let parts: Vec<_> = self.version().split('.').collect();
+        let is_number = |part: &&str| part.parse::<u16>().is_ok();
+        (parts.len() > 3 || !parts.iter().all(is_number))
+            .then_some("The version has to be up to three numbers, such as 1.0 or 1.2.5.")
     }
 }
 
@@ -81,7 +112,12 @@ pub struct Game {
     /// The version of Maximus that it was made with.
     pub engine: String,
     pub windowed: bool,
+    /// A preset, or all techniques.
     pub quality: String,
+    #[serde(default)]
+    pub developer: String,
+    #[serde(default)]
+    pub version: String,
 }
 
 /// Everything that is needed to write a game while the editor goes on.
@@ -246,7 +282,7 @@ impl Order {
         self.copy_libraries(new)?;
         let game = serde_json::to_string_pretty(&self.game).map_err(|error| error.to_string())?;
         write(GAME, game.as_bytes())?;
-        finish(new, &program, &self.game.name, icon.as_ref())
+        finish(new, &program, &self.game, icon.as_ref())
     }
 
     /// What the program opens while it runs, and the licenses of what is given away with the game.
@@ -333,12 +369,19 @@ impl Order {
     }
 }
 
-/// Models and HDRIs can be in the assets without being used anywhere.
+/// Models, HDRIs and images can be in the assets without being used anywhere. Sounds stay, because scripts
+/// play them by their names.
 fn drop_unused(document: &mut Document) {
     let ids: Vec<_> = document.files.iter().map(|file| file.id).collect();
     for id in ids {
         if document.file_users(id).is_empty() {
             document.files.retain(|file| file.id != id);
+        }
+    }
+    let ids: Vec<_> = document.images.iter().map(|image| image.id).collect();
+    for id in ids {
+        if document.readers(id).is_empty() {
+            document.images.retain(|image| image.id != id);
         }
     }
 }
@@ -501,20 +544,25 @@ fn icns(icon: &RgbaImage) -> Result<Vec<u8>, String> {
 
 /// What the system shows about an app.
 #[cfg(any(target_os = "macos", test))]
-fn info(name: &str) -> String {
+fn info(game: &Game) -> String {
     let escaped = |text: &str| {
         text.replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
-    let id: String = name
-        .chars()
-        .map(|letter| match letter.is_ascii_alphanumeric() {
-            true => letter.to_ascii_lowercase(),
-            false => '-',
-        })
-        .collect();
-    let name = escaped(&clean(name));
+    // Only these letters are allowed. Others get their numbers, so that no two names become the same.
+    let part = |text: &str| -> String {
+        let letters = text.chars().map(|letter| match letter {
+            _ if letter.is_ascii_alphanumeric() => letter.to_ascii_lowercase().to_string(),
+            _ if letter.is_ascii() => "-".into(),
+            _ => format!("{:x}", u32::from(letter)),
+        });
+        letters.collect()
+    };
+    let parts = [&game.developer, &game.name].map(|text| part(text.trim()));
+    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    let id = parts.join(".");
+    let name = escaped(&clean(&game.name));
     include_str!("../assets/macos/Info.plist")
         .replace(
             "io.github.anilcharles.maximus",
@@ -533,12 +581,12 @@ fn info(name: &str) -> String {
             &format!("<string>{name}</string>"),
         )
         .replace("developer-tools", "games")
-        .replace("VERSION", "1.0")
+        .replace("VERSION", &game.version)
 }
 
 /// What only one system needs: the icon, and the signature that a Mac asks for.
 #[cfg(target_os = "macos")]
-fn finish(new: &Path, _: &Path, name: &str, icon: Option<&RgbaImage>) -> Result<(), String> {
+fn finish(new: &Path, _: &Path, game: &Game, icon: Option<&RgbaImage>) -> Result<(), String> {
     let failed = |error: io::Error| format!("Could not finish the app: {error}");
     let contents = new.join("Contents");
     let icon = match icon {
@@ -548,7 +596,10 @@ fn finish(new: &Path, _: &Path, name: &str, icon: Option<&RgbaImage>) -> Result<
     // Info.plist names it.
     let file = contents.join("Resources/Icon.icns");
     fs::write(file, icns(&icon)?).map_err(failed)?;
-    fs::write(contents.join("Info.plist"), info(name)).map_err(failed)?;
+    fs::write(contents.join("Info.plist"), info(game)).map_err(failed)?;
+    // What the Finder notes about files that were copied would keep it from being signed.
+    let mut notes = std::process::Command::new("/usr/bin/xattr");
+    notes.arg("-cr").arg(new).status().map_err(failed)?;
     // The signature of Maximus doesn't fit any more. Every Mac comes with this program.
     let output = std::process::Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", "-"])
@@ -576,15 +627,19 @@ fn icons_with_space(icon: &RgbaImage) -> RgbaImage {
 }
 
 #[cfg(windows)]
-fn finish(_: &Path, program: &Path, name: &str, icon: Option<&RgbaImage>) -> Result<(), String> {
+fn finish(_: &Path, program: &Path, game: &Game, icon: Option<&RgbaImage>) -> Result<(), String> {
     let bytes = fs::read(program).map_err(|error| error.to_string())?;
-    let bytes = with_resources(&bytes, name, icon)?;
+    let bytes = with_resources(&bytes, game, icon)?;
     fs::write(program, bytes).map_err(|error| format!("Could not finish the program: {error}"))
 }
 
 /// The same program for Windows with another icon, and another name in the Task Manager.
 #[cfg(windows)]
-fn with_resources(program: &[u8], name: &str, icon: Option<&RgbaImage>) -> Result<Vec<u8>, String> {
+fn with_resources(
+    program: &[u8],
+    game: &Game,
+    icon: Option<&RgbaImage>,
+) -> Result<Vec<u8>, String> {
     let failed = |error: &dyn std::fmt::Display| {
         format!("The program could not get its name and icon: {error}")
     };
@@ -604,8 +659,14 @@ fn with_resources(program: &[u8], name: &str, icon: Option<&RgbaImage>) -> Resul
         .map_err(|error| failed(&error))?
     {
         for table in &mut about.strings {
-            for key in ["ProductName", "FileDescription"] {
-                table.strings.insert(key.into(), name.into());
+            for (key, text) in [
+                ("ProductName", &game.name),
+                ("FileDescription", &game.name),
+                ("CompanyName", &game.developer),
+                ("ProductVersion", &game.version),
+                ("FileVersion", &game.version),
+            ] {
+                table.strings.insert(key.into(), text.clone());
             }
         }
         resources
@@ -647,7 +708,7 @@ fn line_up(table: &mut editpe::ResourceTable) {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn finish(_: &Path, _: &Path, _: &str, _: Option<&RgbaImage>) -> Result<(), String> {
+fn finish(_: &Path, _: &Path, _: &Game, _: Option<&RgbaImage>) -> Result<(), String> {
     Ok(())
 }
 
@@ -671,6 +732,12 @@ impl Exporting {
     pub fn cancel(&self) {
         self.progress.given_up.store(true, Ordering::Relaxed);
     }
+
+    /// Before Maximus ends. Otherwise half a game would stay in a hidden folder.
+    pub fn cancel_and_wait(&self) {
+        self.cancel();
+        let _ = self.answer.recv_timeout(std::time::Duration::from_secs(20));
+    }
 }
 
 impl Editor {
@@ -687,6 +754,12 @@ impl Editor {
     fn export_order(&self, folder: &Path) -> Result<Order, String> {
         if self.example.is_some() {
             return Err("Examples can't be exported. Use File > Edit a Copy first.".into());
+        }
+        if self.exporting.is_some() {
+            return Err("Another game is being exported. Wait until it is done.".into());
+        }
+        if let Some(problem) = self.document.export.problem(&self.game_name()) {
+            return Err(problem.into());
         }
         let document = self.in_order();
         let all = std::iter::once(&document).chain(&document.others);
@@ -707,15 +780,19 @@ impl Editor {
             name: self.game_name(),
             engine: crate::update::VERSION.into(),
             windowed: settings.windowed,
-            quality: settings.quality().into(),
+            quality: (settings.preset()).map_or_else(|| self.settings.to_string(), String::from),
+            developer: settings.developer.trim().into(),
+            version: settings.version().into(),
         };
         let program = std::env::current_exe().and_then(|program| program.canonicalize());
         let program = program.map_err(|error| format!("Maximus can't find itself: {error}"))?;
+        let folder = full_path(&folder.to_string_lossy());
+        let folder = std::path::absolute(folder).map_err(|error| error.to_string())?;
         Ok(Order {
             code,
             game,
             icon: None,
-            folder: full_path(&folder.to_string_lossy()),
+            folder,
             program,
             document,
         })
@@ -768,6 +845,7 @@ impl Editor {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::settings::Settings;
     use crate::{editor::Command, model::tests::write_square, scene_tabs::SceneAct};
 
     /// Says in which scene it is, and how many it was in.
@@ -919,6 +997,10 @@ impl Game for Rules {
         let error = order.write(&Progress::default()).unwrap_err();
         assert!(error.contains("square.gltf"), "{error}");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        Arc::make_mut(&mut editor.document.export).version = "1.x".into();
+        let error = editor.export_order(&folder).err().unwrap();
+        assert!(error.contains("version"), "{error}");
+        Arc::make_mut(&mut editor.document.export).version.clear();
         // So is code that doesn't work.
         let id = editor.document.scripts[0].id;
         editor.document.script_mut(id).unwrap().code += "\nlet";
@@ -926,6 +1008,36 @@ impl Game for Rules {
         let error = editor.export_order(&folder).err().unwrap();
         assert!(error.contains("code of the game"), "{error}");
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_game_starts_as_the_render_tab_says() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::New);
+        editor.settings = Settings::parse("high+wind+manylights").unwrap();
+        // The place can be typed as seen from the folder where Maximus was started.
+        let order = editor.export_order(Path::new("games")).unwrap();
+        assert!(order.folder.is_absolute());
+        assert_eq!(
+            Settings::remembered(&order.game.quality),
+            Some(editor.settings)
+        );
+        Arc::make_mut(&mut editor.document.export).quality = Some("low".into());
+        let order = editor.export_order(Path::new("games")).unwrap();
+        assert_eq!(order.game.quality, "low");
+    }
+
+    #[test]
+    fn images_that_nothing_shows_stay_out() {
+        let (mut editor, model) = project("unused");
+        let image = model.with_file_name("a.png");
+        editor.run_now(Command::Material(crate::material_editor::Act::ImportFile(
+            image,
+        )));
+        assert_eq!(editor.document.images.len(), 1);
+        drop_unused(&mut editor.document);
+        assert!(editor.document.images.is_empty());
+        fs::remove_dir_all(model.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -956,12 +1068,26 @@ impl Game for Rules {
         let file = icns(&icon).unwrap();
         assert_eq!(&file[..4], b"icns");
         assert_eq!(file[4..8], (file.len() as u32).to_be_bytes());
-        let info = info("Cat & Dog");
+        let game = Game {
+            format: FORMAT,
+            name: "Cat & Dog".into(),
+            engine: String::new(),
+            windowed: false,
+            quality: String::new(),
+            developer: "Übung".into(),
+            version: "1.2".into(),
+        };
+        let info = info(&game);
         assert!(info.contains("<string>Cat &amp; Dog</string>"), "{info}");
-        assert!(info.contains("made.with.maximus.cat---dog"), "{info}");
+        assert!(
+            info.contains("made.with.maximus.dcbung.cat---dog<"),
+            "{info}"
+        );
         assert!(info.contains("IconFile</key><string>Icon.icns<"), "{info}");
         assert!(
-            !info.contains("VERSION") && !info.contains(">maximus<"),
+            info.contains("<string>1.2<")
+                && !info.contains("VERSION")
+                && !info.contains(">maximus<"),
             "{info}"
         );
     }

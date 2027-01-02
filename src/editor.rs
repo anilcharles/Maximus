@@ -308,6 +308,16 @@ pub enum Level {
     Error,
 }
 
+impl Level {
+    fn for_log(self) -> log::Level {
+        match self {
+            Self::Info => log::Level::Info,
+            Self::Warning => log::Level::Warn,
+            Self::Error => log::Level::Error,
+        }
+    }
+}
+
 /// A line in the console.
 pub struct Message {
     pub level: Level,
@@ -811,9 +821,14 @@ impl Editor {
 
     /// Adds a line to the console.
     pub fn say(&mut self, level: Level, text: impl Into<String>) {
+        let text = text.into();
+        if self.player.is_some() {
+            // Nobody sees the Console there.
+            log::log!(level.for_log(), "{text}");
+        }
         self.messages.push(Message {
             level,
-            text: text.into(),
+            text,
             time: self.started.elapsed().as_secs(),
         });
         if self.messages.len() > 1000 {
@@ -2132,6 +2147,9 @@ impl Editor {
 
     /// When the system ends Maximus, nobody was asked about unsaved changes.
     pub fn keep_before_exit(&mut self) {
+        if let Some(exporting) = &self.exporting {
+            exporting.cancel_and_wait();
+        }
         if !self.recovery.is_over() {
             self.keep_copy();
             if let Err(error) = self.recovery.finish() {

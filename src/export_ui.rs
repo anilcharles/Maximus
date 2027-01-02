@@ -12,13 +12,13 @@ use crate::{
     editor::{Editor, Level},
     editor_ui::capitalized,
     editor_windows::short,
-    export::{check_place, place_of, program_in},
+    export::{FIRST_VERSION, check_place, place_of, program_in},
     file_window::Purpose,
     icons,
     picture_ui::{main_button, text_field},
-    pictures::{clean, full_path},
+    pictures::full_path,
     scripts::Outcome,
-    settings::PRESETS,
+    settings::{PRESETS, Settings, TECHNIQUES},
     update_ui::{progress_line, run, show_file},
     widgets::{
         BRIGHT, HALT, LINE, Look, SOFT, STRIP, TEXT, bold, check, close_button, drop_button, font,
@@ -84,8 +84,8 @@ impl Editor {
 
     /// Why the project can't be exported now. Nothing if it can.
     fn export_problem(&self, folder: &str) -> Option<String> {
-        if clean(&self.game_name()).trim_matches('.').is_empty() {
-            return Some("Give the game a name.".into());
+        if let Some(problem) = self.document.export.problem(&self.game_name()) {
+            return Some(problem.into());
         }
         let folder = full_path(folder);
         if !folder.is_absolute() {
@@ -94,7 +94,7 @@ impl Editor {
         if let Err(problem) = check_place(&place_of(&folder, &self.game_name())) {
             return Some(problem);
         }
-        let mut scenes = std::iter::once(&self.document).chain(&self.document.others);
+        let mut scenes = std::iter::once(&self.document).chain(self.scenes.others());
         if !scenes.any(Document::has_running_scripts) {
             return None;
         }
@@ -195,12 +195,36 @@ impl Editor {
         }
     }
 
+    /// How many techniques that are on now a preset doesn't have.
+    fn left_out(&self, preset: &str) -> usize {
+        let preset = Settings::parse(preset).unwrap_or_default();
+        let names = TECHNIQUES.iter().map(|(name, _)| *name);
+        names
+            .filter(|name| self.settings.has(name) && !preset.has(name))
+            .count()
+    }
+
     fn export_choices(&mut self, ui: &mut Ui, window: &mut ExportWindow, done: &mut Done) {
         let usual = self.name();
         let mut export = (*self.document.export).clone();
         row(ui, "Name", |ui| {
             let field = TextEdit::singleline(&mut export.name)
                 .hint_text(usual)
+                .margin(egui::Margin::symmetric(6, 3))
+                .desired_width(ui.available_width());
+            ui.add(field);
+        });
+        row(ui, "Developer", |ui| {
+            let field = TextEdit::singleline(&mut export.developer)
+                .hint_text("You or your studio")
+                .margin(egui::Margin::symmetric(6, 3))
+                .desired_width(ui.available_width() - 150.0);
+            let about = "Players' settings are kept in a folder with this name and that of the game. \
+                         Change neither once people play it.";
+            ui.add(field).on_hover_text(about);
+            ui.label("Version");
+            let field = TextEdit::singleline(&mut export.version)
+                .hint_text(FIRST_VERSION)
                 .margin(egui::Margin::symmetric(6, 3))
                 .desired_width(ui.available_width());
             ui.add(field);
@@ -222,18 +246,31 @@ impl Editor {
             }
         });
         row(ui, "Quality", |ui| {
-            let chosen = export.quality();
-            let button = drop_button(ui, &capitalized(chosen));
+            let chosen = export.preset();
+            let own = "As in the Render tab";
+            let button = drop_button(ui, &chosen.map_or(own.into(), capitalized));
             Popup::menu(&button)
                 .close_behavior(PopupCloseBehavior::CloseOnClick)
                 .show(|ui| {
+                    if menu_item(ui, own, "", chosen.is_none(), true) {
+                        export.quality = None;
+                    }
                     for (name, _) in PRESETS {
-                        if menu_item(ui, &capitalized(name), "", *name == chosen, true) {
+                        if menu_item(ui, &capitalized(name), "", Some(*name) == chosen, true) {
                             export.quality = Some((*name).into());
                         }
                     }
                 });
-            ui.label(RichText::new("Players can change it while they play.").color(SOFT));
+            ui.label(
+                RichText::new(match chosen.map_or(0, |name| self.left_out(name)) {
+                    0 => "Players can change it while they play.".into(),
+                    1 => "Leaves out 1 technique that is on in the Render tab.".into(),
+                    count => {
+                        format!("Leaves out {count} techniques that are on in the Render tab.")
+                    }
+                })
+                .color(SOFT),
+            );
         });
         row(ui, "", |ui| {
             let mut full_screen = !export.windowed;

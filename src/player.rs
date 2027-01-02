@@ -6,13 +6,16 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align, CentralPanel, Color32, CornerRadius, Id, Key, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2,
+    Align, Align2, CentralPanel, Color32, CornerRadius, Id, Key, Rect, Sense, Stroke, Ui, Vec2,
+    pos2, vec2,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     editor::{Command, Editor, Play},
+    editor_ui::label_at,
     export::{CODE, FILES, FORMAT, GAME, Game, ICON, PROJECT},
+    game::Memories,
     pictures::clean,
     scripts::Built,
     settings::{PRESETS, Settings},
@@ -26,8 +29,14 @@ const FRAMES_BEFORE: u8 = 3;
 /// The volume of the whole game goes down to this, in decibels, before it is silent.
 const QUIETEST: f32 = -40.0;
 const SILENT: f32 = -80.0;
+/// In the folder of the player.
+const LOG: &str = "log.txt";
 /// One press of a key changes the volume by this much, in percent.
 const VOLUME_STEP: u32 = 5;
+
+/// The same for the speed of the mouse, and its limits.
+const MOUSE_STEP: u32 = 10;
+const MOUSE: [i32; 2] = [10, 400];
 
 const MENU_WIDTH: f32 = 420.0;
 const ROW: f32 = 46.0;
@@ -42,6 +51,10 @@ pub struct Choices {
     pub windowed: Option<bool>,
     /// In percent.
     pub volume: u32,
+    /// How far the camera turns with the mouse, in percent.
+    pub mouse_speed: u32,
+    /// Moving the mouse up looks down.
+    pub mouse_inverted: bool,
     pub no_vsync: bool,
 }
 
@@ -51,8 +64,19 @@ impl Default for Choices {
             quality: None,
             windowed: None,
             volume: 100,
+            mouse_speed: 100,
+            mouse_inverted: false,
             no_vsync: false,
         }
+    }
+}
+
+impl Choices {
+    /// What the game gets when the mouse was moved this far.
+    pub fn mouse_way(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let speed = self.mouse_speed as f32 / 100.0;
+        let up = if self.mouse_inverted { -speed } else { speed };
+        [x * speed, y * up]
     }
 }
 
@@ -60,6 +84,8 @@ impl Default for Choices {
 enum State {
     /// With the frames that were shown since the window opened.
     Loading(u8),
+    /// The same on the way to another scene. The one before stays in sight.
+    Between(u8),
     Ready,
 }
 
@@ -77,6 +103,8 @@ enum Row {
     Quit,
     Quality,
     Volume,
+    MouseSpeed,
+    Invert,
     FullScreen,
     Vsync,
     Back,
@@ -98,6 +126,8 @@ pub struct Player {
     row: usize,
     /// How loud the whole game is without what the player chose, in decibels.
     loudness: Option<f32>,
+    /// The scene that comes next, and what is remembered there.
+    next: Option<(usize, Memories)>,
 }
 
 /// The folder with a game that belongs to this program, if there is one.
@@ -111,8 +141,8 @@ pub fn files() -> Option<PathBuf> {
     files.join(GAME).is_file().then_some(files)
 }
 
-/// Where a game with this name keeps what belongs to the player.
-pub fn own_folder(name: &str) -> Option<PathBuf> {
+/// Where a game keeps what belongs to the player.
+pub fn own_folder(game: &Game) -> Option<PathBuf> {
     let folder = |name| std::env::var_os(name).filter(|value| !value.is_empty());
     let home = || folder("HOME").map(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
@@ -123,7 +153,38 @@ pub fn own_folder(name: &str) -> Option<PathBuf> {
         let data = folder("XDG_DATA_HOME").map(PathBuf::from);
         data.or_else(|| Some(home()?.join(".local/share")))?
     };
-    Some(base.join(clean(name)))
+    Some(base.join(place_of(game)))
+}
+
+/// What the folders of a game are called, so that two with the same name don't get in each other's way.
+pub fn place_of(game: &Game) -> PathBuf {
+    let developer = clean(&game.developer);
+    match developer.trim_matches('.').is_empty() {
+        true => clean(&game.name).into(),
+        false => Path::new(&developer).join(clean(&game.name)),
+    }
+}
+
+/// Writes down what happens, because nobody sees it otherwise. The file from the time before stays.
+pub fn start_log(folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let path = folder.join(LOG);
+    let _ = std::fs::rename(&path, folder.join("log-before.txt"));
+    let file = std::fs::File::create(&path)?;
+    let mut log = env_logger::Builder::new();
+    log.filter_level(log::LevelFilter::Warn)
+        .filter_module("maximus", log::LevelFilter::Info)
+        .parse_default_env()
+        .target(env_logger::Target::Pipe(Box::new(file)));
+    if log.try_init().is_err() {
+        return Ok(());
+    }
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        log::error!("{why}");
+        usual(why);
+    }));
+    Ok(())
 }
 
 impl Player {
@@ -145,6 +206,7 @@ impl Player {
             menu: None,
             row: 0,
             loudness: None,
+            next: None,
         })
     }
 
@@ -155,6 +217,16 @@ impl Player {
         let known = text.and_then(|text| serde_json::from_str(&text).ok());
         self.choices = known.unwrap_or_default();
         self.folder = folder;
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.state != State::Ready
+    }
+
+    /// Another scene comes next, once it was said that it is being loaded.
+    pub fn go_to(&mut self, place: usize, memories: Memories) {
+        self.next = Some((place, memories));
+        self.state = State::Between(0);
     }
 
     pub fn is_windowed(&self) -> bool {
@@ -195,6 +267,8 @@ impl Player {
             Some(Page::Settings) => &[
                 Row::Quality,
                 Row::Volume,
+                Row::MouseSpeed,
+                Row::Invert,
                 Row::FullScreen,
                 Row::Vsync,
                 Row::Back,
@@ -212,6 +286,8 @@ impl Player {
                 None => "Recommended".into(),
             }),
             Row::Volume => Some(format!("{}%", self.choices.volume)),
+            Row::MouseSpeed => Some(format!("{}%", self.choices.mouse_speed)),
+            Row::Invert => on(self.choices.mouse_inverted),
             Row::FullScreen => on(!self.is_windowed()),
             Row::Vsync => on(!self.choices.no_vsync),
             _ => None,
@@ -227,6 +303,8 @@ impl Row {
             Self::Quit => "Quit Game",
             Self::Quality => "Quality",
             Self::Volume => "Volume",
+            Self::MouseSpeed => "Mouse Speed",
+            Self::Invert => "Invert Mouse",
             Self::FullScreen => "Full Screen",
             Self::Vsync => "VSync",
             Self::Back => "Back",
@@ -280,11 +358,28 @@ impl Editor {
         }
         self.set_player_volume();
         self.start(true);
-        // It doesn't take the mouse from another program that is in front by now.
+        self.pause_behind_others();
+        Ok(())
+    }
+
+    /// It doesn't take the mouse from another program that is in front by now.
+    fn pause_behind_others(&mut self) {
         if (self.window.as_ref()).is_some_and(|window| !window.has_focus()) {
             self.open_player_menu();
         }
-        Ok(())
+    }
+
+    /// Goes on in the next scene, once the person knows that it is being loaded.
+    fn load_next_scene(&mut self) {
+        let Some(player) = &mut self.player else {
+            return;
+        };
+        player.state = State::Ready;
+        if let Some((place, memories)) = player.next.take() {
+            self.play = Play::Playing;
+            self.play_on(place, memories);
+            self.pause_behind_others();
+        }
     }
 
     /// The group of the Mixer that has all others in it gets louder or quieter.
@@ -375,6 +470,15 @@ impl Editor {
                 player.remember();
                 self.set_player_volume();
             }
+            Row::MouseSpeed => {
+                let speed = player.choices.mouse_speed as i32 + by * MOUSE_STEP as i32;
+                player.choices.mouse_speed = speed.clamp(MOUSE[0], MOUSE[1]) as u32;
+                player.remember();
+            }
+            Row::Invert => {
+                player.choices.mouse_inverted = !player.choices.mouse_inverted;
+                player.remember();
+            }
             Row::FullScreen => self.toggle_player_screen(),
             Row::Vsync => {
                 player.choices.no_vsync = !player.choices.no_vsync;
@@ -401,6 +505,16 @@ impl Editor {
                 }
             }
         }
+        if let Some(Player {
+            state: State::Between(shown),
+            ..
+        }) = self.player.as_deref_mut()
+        {
+            *shown += 1;
+            if *shown > FRAMES_BEFORE {
+                self.load_next_scene();
+            }
+        }
         // The system can change it too, such as the green button on a Mac.
         let full = self.window.as_ref().map(|window| window.fullscreen());
         if let (Some(full), Some(player)) = (full, &mut self.player)
@@ -413,12 +527,21 @@ impl Editor {
             let rect = ui.max_rect();
             self.set_viewport(rect);
             let player = self.player.as_ref();
-            if player.is_some_and(|player| player.state != State::Ready) {
+            if player.is_some_and(|player| matches!(player.state, State::Loading(_))) {
                 self.player_loading(ui, rect);
                 return;
             }
             ui.painter().image(VIEWPORT, rect, WHOLE, Color32::WHITE);
             self.paint_game_text(ui, rect);
+            if self
+                .player
+                .as_ref()
+                .is_some_and(|player| player.is_loading())
+            {
+                let corner = rect.right_bottom() - vec2(24.0, 20.0);
+                label_at(ui, corner, Align2::RIGHT_BOTTOM, "Loading…");
+                ui.request_repaint();
+            }
             if let Some(problem) = self.alert.clone() {
                 // The game can't go on, so there is nothing to continue.
                 self.grabbed = false;
@@ -481,7 +604,10 @@ impl Editor {
         }
         let width = MENU_WIDTH.min(rect.width() - 40.0);
         let problem = problem.map(|text| {
-            let text = format!("The game had to stop.\n{text}");
+            let mut text = format!("The game had to stop.\n{text}");
+            if let Some(folder) = &player.folder {
+                text += &format!("\n\nMore is in {}", folder.join(LOG).display());
+            }
             ui.painter().layout(text, font(15.0), SOFT, width)
         });
         let above = problem.as_ref().map_or(0.0, |text| text.size().y + 18.0);
@@ -606,7 +732,7 @@ mod tests {
         assert_eq!(editor.title(), "My: Game");
         // It begins with the first scene, although the second one was open.
         assert_eq!(shown(&editor), "First 1");
-        for _ in 0..8 {
+        for _ in 0..16 {
             draw(&mut editor, &context, Vec::new());
         }
         assert_eq!(shown(&editor), "Second 2");
@@ -623,14 +749,22 @@ mod tests {
         press(&mut editor, &context, Key::ArrowRight);
         press(&mut editor, &context, Key::ArrowDown);
         press(&mut editor, &context, Key::ArrowLeft);
+        press(&mut editor, &context, Key::ArrowDown);
+        press(&mut editor, &context, Key::ArrowLeft);
+        press(&mut editor, &context, Key::ArrowDown);
+        press(&mut editor, &context, Key::Enter);
         assert_eq!(editor.settings.preset(), Some(PRESETS[0].0));
         assert!(editor.document.mixer.groups[0].volume < 0.0);
+        let player = editor.player.as_ref().unwrap();
+        assert_eq!(player.choices.mouse_way([10.0, 10.0]), [9.0, -9.0]);
         // What was chosen is there the next time.
         let mut again = Player::open(&files_in(&place)).unwrap();
         again.keep_in(Some(own));
         let expected = Choices {
             quality: Some(PRESETS[0].0.into()),
             volume: 95,
+            mouse_speed: 90,
+            mouse_inverted: true,
             ..Default::default()
         };
         assert_eq!(again.choices, expected);

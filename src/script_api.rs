@@ -2571,6 +2571,11 @@ pub fn restart() {
     unsafe { host::restart() }
 }
 
+/// Ends the game. An exported game closes, and in Maximus it is like Stop.
+pub fn quit() {
+    unsafe { host::quit() }
+}
+
 fn say(level: u32, text: &str) {
     unsafe { host::say(level, text.as_ptr(), text.len() as u32) }
 }
@@ -2618,6 +2623,7 @@ mod host {
         pub fn time() -> f32;
         pub fn random() -> f32;
         pub fn restart();
+        pub fn quit();
         pub fn sound(
             name: *const u8,
             length: u32,

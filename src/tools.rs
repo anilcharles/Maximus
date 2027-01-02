@@ -633,8 +633,7 @@ const TOOLS: &[Tool] = &[
         export_game,
         "Makes a game of its own from the project, which people play without Maximus: a folder, or an app on \
          a Mac. It is for the system that Maximus runs on, and goes into the folder Exported Games next to the \
-         project. Only a game that was exported there before is replaced. What is given for the name, the \
-         icon, the quality and the window is kept in the project. Save the project too."
+         project. Only a game that was exported there before is replaced. What is given here is kept in the project. Save the project too."
     ),
     tool!(
         "change_view_settings",
@@ -2182,7 +2181,12 @@ struct ExportGame {
     /// A PNG or JPEG picture in the folder of the project, for the program. An empty text takes the logo of
     /// Maximus again.
     icon: Option<String>,
-    /// The quality that it starts with: low, medium, high, ultra or cinematic. Players can change it.
+    /// Who makes the game. Together with the name, it says where players' settings are kept.
+    developer: Option<String>,
+    /// Up to three numbers, such as 1.0 or 1.2.5.
+    version: Option<String>,
+    /// The quality that it starts with: low, medium, high, ultra or cinematic, or an empty text for what the
+    /// editor shows now, which is usual. Players can change it.
     quality: Option<String>,
     /// It starts in full screen, which is usual, or in a window.
     full_screen: Option<bool>,
@@ -3598,12 +3602,20 @@ fn export_game(editor: &mut Editor, given: ExportGame) -> Result<Outcome, String
     if let Some(name) = given.name {
         export.name = name;
     }
+    if let Some(developer) = given.developer {
+        export.developer = developer;
+    }
+    if let Some(version) = given.version {
+        export.version = version;
+    }
     match given.icon.as_deref() {
         Some("") => export.icon = None,
         Some(name) => export.icon = Some(file_in(&folder, name)?),
         None => {}
     }
-    if let Some(quality) = given.quality {
+    if given.quality.as_deref() == Some("") {
+        export.quality = None;
+    } else if let Some(quality) = given.quality {
         if !crate::settings::PRESETS
             .iter()
             .any(|(name, _)| *name == quality)

@@ -1190,9 +1190,26 @@ impl Arguments {
 /// Plays the exported game that belongs to this program, and nothing else.
 fn play(files: &std::path::Path) -> Result<(), Box<dyn Error>> {
     let mut player = Player::open(files)?;
-    player.keep_in(player::own_folder(&player.game.name));
+    let folder = player::own_folder(&player.game);
+    if let Some(folder) = &folder
+        && let Err(error) = player::start_log(folder)
+    {
+        eprintln!(
+            "There is no log, because {} can't be used: {error}",
+            folder.display()
+        );
+    }
+    let game = &player.game;
+    log::info!(
+        "{} {}, made with Maximus {}",
+        game.name,
+        game.version,
+        game.engine
+    );
+    let cache = texture_cache::TextureCache::of_program(&player::place_of(game));
+    player.keep_in(folder);
     let mut editor = Editor::new(Some(Settings::default()), None);
-    editor.set_cache(texture_cache::TextureCache::of_this_computer());
+    editor.set_cache(cache);
     editor.become_player(player);
     let event_loop = event_loop()?;
     let waker = event_loop.create_proxy();
@@ -1200,19 +1217,32 @@ fn play(files: &std::path::Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Shows why it ends to those who can't read the command line.
+fn say_why(error: &str) {
+    eprintln!("{error}");
+    #[cfg(windows)]
+    windows_start::say(error);
+    #[cfg(target_os = "macos")]
+    if player::files().is_some() {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(error)
+            .show();
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     windows_start::prepare();
-    env_logger::init();
     if let Some(files) = player::files() {
         if let Err(error) = play(&files) {
-            eprintln!("{error}");
-            #[cfg(windows)]
-            windows_start::say(&error.to_string());
+            log::error!("{error}");
+            say_why(&error.to_string());
             std::process::exit(1);
         }
         return;
     }
+    env_logger::init();
     let arguments = match Arguments::parse(std::env::args().skip(1)) {
         Ok(arguments) => arguments,
         Err(error) => {
@@ -1223,9 +1253,7 @@ fn main() {
         }
     };
     if let Err(error) = arguments.run() {
-        eprintln!("{error}");
-        #[cfg(windows)]
-        windows_start::say(&error.to_string());
+        say_why(&error.to_string());
         std::process::exit(1);
     }
 }

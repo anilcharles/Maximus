@@ -430,7 +430,15 @@ impl Editor {
     /// Everything that goes on by itself while there is code: compiling it, and the game. Call for
     /// every frame.
     pub fn go_on_playing(&mut self) {
-        if self.example.is_none() && !self.show_start {
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.is_loading())
+        {
+            return;
+        }
+        // Players have no compiler, and nothing to compile.
+        if self.player.is_none() && self.example.is_none() && !self.show_start {
             let waits = self.waits_to_play.is_some();
             self.builds.go_on(&self.document.scripts, waits);
         }
@@ -467,7 +475,7 @@ impl Editor {
             self.camera = game.camera(physics, self.time);
             self.view = View::Perspective;
         }
-        let (restarts, error) = (game.restarts(), game.take_error());
+        let (restarts, quits, error) = (game.restarts(), game.quits(), game.take_error());
         let goes_to = game.goes_to();
         for (level, text) in game.take_said() {
             self.say(level, text);
@@ -477,10 +485,28 @@ impl Editor {
             self.let_go_of_mouse();
             self.full_window = false;
             self.fail(format!("The game stopped.\n{error}"));
+        } else if quits {
+            self.game_quits();
         } else if let Some((place, memories)) = goes_to {
-            self.play_on(place, memories);
+            match &mut self.player {
+                Some(player) => {
+                    player.go_to(place, memories);
+                    self.play = Play::Paused;
+                }
+                None => self.play_on(place, memories),
+            }
         } else if restarts {
             self.restart_game();
+        }
+    }
+
+    /// A script ended the game.
+    fn game_quits(&mut self) {
+        if self.player.is_some() {
+            self.play = Play::Paused;
+            self.commands.push(Command::Quit);
+        } else {
+            self.stop();
         }
     }
 
@@ -496,7 +522,7 @@ impl Editor {
 
     /// The game goes on in another scene, as if nothing was loaded in between. Stop goes back to the scene
     /// where it was started.
-    fn play_on(&mut self, place: usize, memories: Memories) {
+    pub fn play_on(&mut self, place: usize, memories: Memories) {
         let first = self.played_from.unwrap_or(self.scenes.place());
         let held = self.game.as_mut();
         let held = held.map(|game| std::mem::take(&mut game.input.held));
@@ -569,6 +595,10 @@ impl Editor {
 
     /// The hidden mouse was moved, which turns the camera.
     pub fn move_mouse(&mut self, x: f32, y: f32) {
+        let [x, y] = match &self.player {
+            Some(player) => player.choices.mouse_way([x, y]),
+            None => [x, y],
+        };
         if let Some(game) = self.game.as_mut().filter(|_| self.grabbed) {
             if self.play == Play::Playing {
                 game.input.mouse[0] += x;

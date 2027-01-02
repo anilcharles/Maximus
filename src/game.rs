@@ -235,6 +235,7 @@ struct Host {
     time: f32,
     seed: u64,
     restarts: bool,
+    quits: bool,
     stage: Stage,
     /// What is remembered now. `stage` has what it was when the scene started.
     memories: Memories,
@@ -315,6 +316,7 @@ impl Module {
             time: 0.0,
             seed: 0x9E37_79B9_7F4A_7C15,
             restarts: false,
+            quits: false,
             stage: Stage::default(),
             memories: Memories::new(),
             goes_to: None,
@@ -505,10 +507,11 @@ impl Game {
         &self.host().characters
     }
 
-    /// Something went wrong, or a script wants to start again or to go to another scene. Then no more
+    /// Something went wrong, or a script wants to end, to start again or to go to another scene. Then no more
     /// steps follow.
     pub fn has_ended(&self) -> bool {
-        self.error.is_some() || self.host().restarts || self.host().goes_to.is_some()
+        let host = self.host();
+        self.error.is_some() || host.restarts || host.quits || host.goes_to.is_some()
     }
 
     /// The place of the scene that a script wants to go to, and what is remembered there.
@@ -524,6 +527,11 @@ impl Game {
     /// A script wants the game to start from the beginning.
     pub fn restarts(&self) -> bool {
         self.host().restarts
+    }
+
+    /// A script wants the game to end.
+    pub fn quits(&self) -> bool {
+        self.host().quits
     }
 
     /// What went wrong, once.
@@ -2060,6 +2068,9 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     linker.func_wrap(M, "is_sounding", |caller: Of, sound: u32| {
         u32::from(caller.data().sounding.contains(&sound))
     })?;
+    linker.func_wrap(M, "quit", |mut caller: Of| {
+        caller.data_mut().quits = true;
+    })?;
     linker.func_wrap(M, "restart", |mut caller: Of| {
         caller.data_mut().restarts = true;
     })?;
@@ -2333,6 +2344,12 @@ impl Script for Test {{
         );
         test.play(3.0);
         assert!(test.game().restarts() && test.game().time() < 0.6);
+        assert!(!test.game().quits());
+        // Or end.
+        let quits = script("", &update.replace("restart", "quit"), "");
+        let mut test = Test::new(vec![object("A", Body::None, Vec3::Y)], &quits);
+        test.play(3.0);
+        assert!(test.game().quits() && test.game().time() < 0.6);
     }
 
     #[test]
