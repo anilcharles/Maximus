@@ -20,8 +20,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // A box around the block, as seen from the camera.
     let near = cluster_distance(place.z);
     let far = cluster_distance(place.z + 1u);
-    let a = (vec2f(place.xy) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy;
-    let b = (vec2f(place.xy + 1u) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy;
+    let rise = vec2f(0.0, frame.previous_jitter.z);
+    let a = (vec2f(place.xy) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy - rise;
+    let b = (vec2f(place.xy + 1u) / vec2f(CLUSTERS.xy) * 2.0 - 1.0) * frame.slopes.xy - rise;
     let low = min(a * near, a * far);
     let high = max(b * near, b * far);
 

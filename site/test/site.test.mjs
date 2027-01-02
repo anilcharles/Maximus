@@ -46,6 +46,19 @@ test('the summit has its pictures, and the menu leads to pages', () => {
   for (const [, link] of menu.matchAll(/ href="([^"]+)"/g)) assert.ok(!link.includes('#'), link);
 });
 
+test('the menu and the front page lead to the downloads, one for each system', () => {
+  for (const page of [BASE, `${BASE}docs/`]) assert.ok(pages.get(page).includes(`href="${BASE}download/"`), page);
+  const workflow = read('.github/workflows/release.yml');
+  const page = pages.get(BASE + 'download/');
+  const files = [...read('site/src/release.ts').matchAll(/ file: '(maximus-([a-z0-9-]+)\.[a-z.]+)'/g)];
+  assert.equal(files.length, 3);
+  for (const [, , name] of files) assert.ok(workflow.includes(`{ name: ${name},`), name);
+  // The files of a version, and a word for each that is missing or still being built. Or that there is none yet.
+  const offered = files.filter(([, file]) => page.includes(`/${file}"`)).length;
+  if (offered) assert.equal(offered + page.split('Not available in this version').length - 1, files.length);
+  else assert.ok(page.includes('The first version is not out yet'));
+});
+
 test('every feature has a page, which the list of features shows', () => {
   const ids = [...read('site/src/features.ts').matchAll(/ id: '([^']+)'/g)].map((m) => m[1]);
   assert.ok(ids.length);

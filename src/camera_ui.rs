@@ -392,6 +392,23 @@ impl Editor {
         const NAMES: f32 = 128.0;
         section(ui, "Camera", |ui| {
             let usual = Object::new(Shape::Camera);
+            let reset = wide_property(ui, "Picture", NAMES, camera.panorama, |ui| {
+                let chosen = Some(usize::from(camera.panorama));
+                if let Some(clicked) = choices(ui, &["Frame", "360°"], chosen) {
+                    camera.panorama = clicked == 1;
+                }
+            });
+            if reset {
+                camera.panorama = false;
+            }
+            if camera.panorama {
+                ui.label(soft(
+                    "The Render Queue saves everything around the camera, to look around in on the web, \
+                     on a phone or with a headset. It is always path traced. The horizon is in its \
+                     middle, in the direction where the camera looks.",
+                ));
+                return self.camera_buttons(ui, index);
+            }
             let changed = camera.filmback != usual.filmback;
             let reset = wide_property(ui, "Filmback", NAMES, changed, |ui| {
                 let button = drop_button(ui, camera.filmback.name());
@@ -434,6 +451,16 @@ impl Editor {
                 let about = "From left to right. It follows from the sensor and the focal length.";
                 ui.label(soft(text)).on_hover_text(about);
             });
+            let changed = camera.straight;
+            let reset = wide_property(ui, "Straight Verticals", NAMES, changed, |ui| {
+                check(ui, &mut camera.straight, "").on_hover_text(
+                    "Keeps the edges of buildings upright when the camera looks up or down, as in \
+                     architectural photos. Up to 45°.",
+                );
+            });
+            if reset {
+                camera.straight = false;
+            }
             let changed = camera.f_stop != usual.f_stop;
             let reset = wide_property(ui, "Aperture", NAMES, changed, |ui| {
                 value_bar(
@@ -469,26 +496,30 @@ impl Editor {
             if reset {
                 camera.focus = usual.focus;
             }
-            ui.add_space(4.0);
-            let width = (ui.available_width() - 20.0 - 6.0) / 2.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let piloted = self.piloted() == Some(index);
-                let (icon, name) = match piloted {
-                    true => (icons::LEAVE, "Stop Piloting"),
-                    false => (icons::PILOT, "Pilot"),
-                };
-                let pilot = wide_button(ui, icon, name, false, width);
-                if pilot.on_hover_text(pilot_keys()).clicked() {
-                    let command = Command::Pilot((!piloted).then_some(index));
-                    self.commands.push(command);
-                }
-                let render = wide_button(ui, icons::PICTURE, "Render…", false, width);
-                let about = "Opens the Render Queue with only this camera ticked";
-                if render.on_hover_text(about).clicked() {
-                    self.commands.push(Command::ShowQueue(Some(index)));
-                }
-            });
+            self.camera_buttons(ui, index);
+        });
+    }
+
+    fn camera_buttons(&mut self, ui: &mut Ui, index: usize) {
+        ui.add_space(4.0);
+        let width = (ui.available_width() - 20.0 - 6.0) / 2.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let piloted = self.piloted() == Some(index);
+            let (icon, name) = match piloted {
+                true => (icons::LEAVE, "Stop Piloting"),
+                false => (icons::PILOT, "Pilot"),
+            };
+            let pilot = wide_button(ui, icon, name, false, width);
+            if pilot.on_hover_text(pilot_keys()).clicked() {
+                let command = Command::Pilot((!piloted).then_some(index));
+                self.commands.push(command);
+            }
+            let render = wide_button(ui, icons::PICTURE, "Render…", false, width);
+            let about = "Opens the Render Queue with only this camera ticked";
+            if render.on_hover_text(about).clicked() {
+                self.commands.push(Command::ShowQueue(Some(index)));
+            }
         });
     }
 

@@ -423,6 +423,7 @@ impl Document {
             let sun = &mut self.objects[index];
             if named("sun_height") || named("sun_direction") {
                 sun.set_sun(lighting.sun_height, lighting.sun_direction);
+                sun.daylight = None;
             }
             sun.color = lighting.sun_color;
             sun.power = lighting.sun_strength;

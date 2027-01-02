@@ -28,6 +28,7 @@ failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_ar
 
 Two more check upscaling: that it comes closer to a picture with 16 times as many pixels, and that it keeps a
 detailed sky sharp.
+One checks that upright lines stay upright in a camera that looks up, and one that a 360° picture shows every side.
 
 Do these by hand:
 
@@ -90,6 +91,9 @@ Do these by hand:
    Set the Sky's Source to Physical and move the Sun from 90 to -10 degrees: the light should change
    smoothly, to orange and then dark. Choose Color: the colors from before should be back. Import a `.hdr` file
    and drag it from Assets into the scene, turn it, and press Match to HDRI on the Sun. Hide the Sun: its light should go.
+   Show it again, set Set By to Place and Time, and choose Physical for the sky. Drag Time: the sun rises in the east and sets when
+   the text below says. Choose Sydney, then Other, change the latitude, and turn North. Turn the sun with its handle: the text says so, and
+   the button puts it back. Undo it all.
 8. Right click in Assets and choose New Material: it should be there, without a tab. Then choose Material >
    New Material on a cube, and press Edit in the inspector to open its tab. Drop an image file on the window, connect it to Base Color and
    apply it. In a node, drag a number, type one and pick a color, and undo each. Drag the red, green and blue bars
@@ -131,7 +135,7 @@ Do these by hand:
    the floor and comes back. Do it once with Path Traced too.
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
-   save. Undo what it did, then turn it off: the tool should lose its connection.
+   save. Let it put the sun where it is in a city at an hour. Undo what it did, then turn it off: the tool should lose its connection.
 16. Open Agents at the right end of the toolbar. Run an agent that is installed: it should say that it is
     connected to Maximus once you are signed in. Ask it to add an object, and undo that. Its tab shows when it works, waits for an
     answer and is done, also on the button while the panel is closed. Type W, E and R in it: no tool of the editor
@@ -140,8 +144,10 @@ Do these by hand:
     Agents also work while Connect AI Tools is off, and in a second Maximus.
 17. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
-   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Choose another
-   folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
+   cameras from the Render Queue, once in realtime and once path traced, and cancel one. Check Straight Verticals and look up at something tall:
+   its edges stay upright, in the preview, in Realtime, Path Traced and the picture. Choose 360° and render: everything around is in it.
+   Press T and click two corners, drag from one point to another, and press Esc: the lengths are right.
+   Choose another folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
 18. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and

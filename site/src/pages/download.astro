@@ -1,0 +1,33 @@
+---
+import Site from '../layouts/Site.astro';
+import { REPO, url } from '../engine';
+import { DOWNLOADS, VERSION } from '../release';
+---
+<Site title="Download Maximus" description="Download Maximus, an open-source game engine, for macOS, Windows and Linux.">
+  <section class="wrap docs-head"><h1>Download Maximus</h1>
+    {VERSION
+      ? <p>Version {VERSION.name}, from {VERSION.date}. Free and open source, under the MIT License. <a href={VERSION.notes}>What is new</a></p>
+      : <p>The first version is not out yet. It will be here to download, free and open source. Until then, you can <a href="#source">build Maximus yourself</a>.</p>}
+  </section>
+
+  <section class="wrap downloads" aria-label="Downloads">
+    {DOWNLOADS.map(({ id, name, needs, start, href, size }) => <div id={id}>
+      <h2>{name}</h2>
+      <p>{needs}</p>
+      {href
+        ? <a class="button" href={href} aria-label={`Download for ${name}, ${size}`}>Download <span class="size">{size}</span></a>
+        : <p class="soon">{VERSION ? 'Not available in this version' : 'Coming with the first version'}</p>}
+      {href && <p class="start">{start}</p>}
+    </div>)}
+    <p>Your graphics card needs Metal, DirectX 12 or Vulkan. <a href={url('docs/')}>How to get started</a></p>
+  </section>
+
+  <section class="wrap block split" id="source"><div><h2>Build it yourself</h2></div>
+    <div class="prose">
+      <p>You need Git, <a href="https://rustup.rs">Rust</a> and a C++ compiler. The first build takes a few minutes. <a href={url('docs/') + '#build'}>More about building it</a></p>
+      <pre tabindex="0"><code>git clone {REPO}.git
+cd Maximus
+cargo run --release</code></pre>
+    </div>
+  </section>
+</Site>
