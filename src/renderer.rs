@@ -2866,6 +2866,12 @@ mod tests {
 
     const SIZE: UVec2 = UVec2::new(160, 90);
 
+    /// A renderer that has only ever seen this document.
+    fn fresh(gpu: &Gpu, library: &Library, document: &Document, size: UVec2) -> Renderer {
+        let scene = library.scene(document, Moves::Game);
+        Renderer::new(gpu, scene, picture::FORMAT, size)
+    }
+
     fn draw(gpu: &Gpu, renderer: &mut Renderer, time: f32) -> Picture {
         // The random numbers of a frame depend on its number.
         renderer.number = 0;
