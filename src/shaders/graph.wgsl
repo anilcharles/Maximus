@@ -2,14 +2,17 @@
 // `parameters`, `colors`, `values` and `image_sampler`. materials.rs adds the graphs themselves.
 // Displacement needs the same formulas on the processor: change material_values.rs too.
 
+// How large a pixel is when an image is read. What the camera sees sets it to `frame.wind.w`.
+var<private> image_pixel: f32 = 1.0;
+
 // Reads an image, as a color or as plain numbers. `image` counts from 0. virtual_textures.rs makes a
 // version that reads tiles.
 fn read_image(is_color: bool, image: u32, uv: vec2f, uv_x: vec2f, uv_y: vec2f) -> vec4f {
-    //#virtual if uses(USE_VIRTUALTEXTURING) { return read_virtual(is_color, image, uv, uv_x, uv_y); }
+    //#virtual if uses(USE_VIRTUALTEXTURING) { return read_virtual(is_color, image, uv, uv_x * image_pixel, uv_y * image_pixel); }
     if is_color {
-        return textureSampleGrad(colors, image_sampler, uv, image, uv_x, uv_y);
+        return textureSampleGrad(colors, image_sampler, uv, image, uv_x * image_pixel, uv_y * image_pixel);
     }
-    return textureSampleGrad(values, image_sampler, uv, image, uv_x, uv_y);
+    return textureSampleGrad(values, image_sampler, uv, image, uv_x * image_pixel, uv_y * image_pixel);
 }
 
 // How rough and metallic something is, its color and its small bumps, all from its images.

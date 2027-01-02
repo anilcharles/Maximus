@@ -52,6 +52,8 @@ jobs:
       - run: cargo fmt --check
       - run: rustfmt --edition 2024 --check src/script_api.rs src/player_script.rs docs/templates/scripts/*/*.rs
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: ./get-dlss.sh # only checked, never released
+      - run: cargo clippy --locked --all-targets --features dlss -- -D warnings
       - run: ./get-denoiser.sh
       - run: ./get-steam-audio.sh
       - run: cargo test --locked
