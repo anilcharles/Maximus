@@ -2064,9 +2064,9 @@ impl Drawing {
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
-    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss and dlssauto only
-    /// do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
-    /// preset alone leaves it as it is.
+    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss, dlssauto
+    /// and frames2 to frames6 only do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
+    /// preset alone leaves them as they are.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.

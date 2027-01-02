@@ -225,8 +225,11 @@ Ghosting, flicker and light leaking have not been measured yet.
 `cargo run --release --features dlss` after `./get-dlss.sh`, on a GeForce RTX graphics card with Vulkan. The Render tab then has a menu
 with the modes of DLSS. While one is on, it sets the resolution. `--with high+dlss+scale67` does the same. Auto, or `dlssauto`, takes
 the mode that NVIDIA advises for the size of the picture: Quality up to 2560×1440, Performance up to 4K, and Ultra Performance above.
+Another menu has frame generation: `--with high+dlss+scale67+frames4`.
 
 - **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
+- **Frame Generation** shows one to five made-up frames for each that is drawn, as many as the graphics card can. They look
+  smoother, but a game answers no faster: the frame that was drawn is held back until the made-up ones were shown.
 
 Measured on an RTX 5070 Ti with Linux, Vulkan and driver 595.99.02, with the High preset and without a window, on 2027-01-02. Frames a second, with the
 milliseconds of the graphics card in brackets. The runs at 4K were quick ones.
@@ -260,15 +263,14 @@ the truth, where nothing moved. Our own shader and MetalFX don't do it yet, beca
 Not built:
 
 - **Ray Reconstruction**, which cleans up rays. It wants the noisy light of each ray, which no pass here gives out as it asks.
-- **Frame Generation**, which shows made-up frames between those that are drawn, and **Reflex**, which NVIDIA requires with it.
-  Written for Linux and never run, on the branch `feature/nvidia-frame-generation`.
+- **Reflex**, which shortens the wait between a key and the picture. NVIDIA requires it in what is released with Frame Generation.
 
 Before anyone gets a build with DLSS in it, NVIDIA's license and guides ask for this:
 
 - Written approval by NVIDIA of its marks, and of naming it on a website.
 - The logo on the start screen or in the credits, and the notice that is in the About window already.
 - NVIDIA's list for a release names an application id from them. Until then, `src/dlss/ngx.rs` has an id of our own, which they allow.
-- A notice to NVIDIA before something is sold.
+- Reflex, as above, and a notice to NVIDIA before something is sold.
 - A license for those who get it that protects NVIDIA's files, which MIT alone does not do.
 
 ### Presets
