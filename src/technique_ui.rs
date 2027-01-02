@@ -22,6 +22,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "sky",
             "gi",
             "demandprobes",
+            "simpleleaves",
             "reflections",
             "subsurface",
         ],
@@ -61,7 +62,8 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
 const LAMPS: &str = "lampshadows";
 const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
-const NEEDS: [(&str, &str); 3] = [
+const NEEDS: [(&str, &str); 4] = [
+    ("simpleleaves", "gi"),
     ("demandprobes", "gi"),
     ("virtualshadows", "shadows"),
     ("showclusters", "virtualizedgeometry"),
@@ -85,7 +87,11 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
         "sun" | "lights" | "sky" | "showclusters" => return None,
         "shadows" => ("Costs time", WARNING, costs("0.8 to 1.8")),
         "gtao" => ("Costs time", WARNING, costs("0.7 to 1.1")),
-        "gi" => ("Costs time", WARNING, costs("1.7 to 3.5")),
+        "gi" => (
+            "Costs time",
+            WARNING,
+            costs("1.7 to 3.5") + " That was before it reached further than 43 m.",
+        ),
         LAMPS => ("Costs time", WARNING, costs("1.1 to 2.2")),
         EVERY_LAMP => (
             "Costs time",
@@ -150,6 +156,13 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             text(
                 "a forest with detailed trees takes a third less time. Simple scenes take as long as before.",
             ),
+        ),
+        "simpleleaves" => (
+            "Forests",
+            DIM,
+            "Light rays find leaves about a quarter sooner with it, measured without a graphics card. \
+             Not measured on a Mac yet."
+                .into(),
         ),
         "demandprobes" => (
             "Saves time",

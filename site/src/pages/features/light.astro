@@ -33,7 +33,7 @@ import night from '../../assets/fire.jpg';
     ['An HDRI', 'A photo from all around that lights the scene and shows in reflections. Turn it, or hide it behind a plain background.'],
     ['Match to HDRI', 'Turns the sun to the brightest place of the photo, so that shadows fit.'],
   ]} />
-  <Details title="Light in realtime" text="Each of these is a switch in the Render tab. Presets from Low to Cinematic choose most of them for you. Automatic Exposure you switch on yourself." items={techniques('gi', 'demandprobes', 'reflections', 'gtao', 'subsurface', 'volumetrics', 'autoexposure', 'clusters')} />
+  <Details title="Light in realtime" text="Each of these is a switch in the Render tab. Presets from Low to Cinematic choose most of them for you. Automatic Exposure and Simple Leaves you switch on yourself." items={techniques('gi', 'demandprobes', 'simpleleaves', 'reflections', 'gtao', 'subsurface', 'volumetrics', 'autoexposure', 'clusters')} />
   <Details title="Shadows in realtime" text="Many Lights is off in every preset, so that you decide when to use it." items={techniques('shadows', 'virtualshadows', 'lampshadows', 'manylights', 'contactshadows')} />
   <Details title={'Three ways to follow light'} text={'Path Traced is there in the same window, for the same scene. Choose how it finds the light.'} items={[
     ['Brute Force', 'Follows every path on its own. The most exact picture, for final images and to check the others.'],
