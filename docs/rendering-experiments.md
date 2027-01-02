@@ -982,7 +982,7 @@ Red is the time that a technique takes, and green is the time that it saves.
 **Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
 compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets
 warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory keeps the number from the M1 Max.
-On a slow graphics card, or while something else uses it, differences can be chance.
+On a slow graphics card, or while something else uses it, differences can be chance. It always measures Realtime, and changes to it from Path Traced or Static.
 
 ### Cheaper ambient occlusion and far shadows
 
