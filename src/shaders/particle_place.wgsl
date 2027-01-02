@@ -17,6 +17,8 @@
 // How air.wgsl added up the fog
 @group(0) @binding(15) var fog_cells: texture_3d<f32>;
 @group(0) @binding(16) var linear_sampler: sampler;
+// How many lamps are near enough, and their numbers
+@group(0) @binding(17) var<storage, read> lamps: array<u32>;
 
 // Must match particle_sort.wgsl. The first four are what an indirect draw reads.
 struct Drawn {
@@ -30,9 +32,6 @@ struct Drawn {
     // How many there are, seen or not
     total: u32,
 }
-
-// Only the first lamps shine on them.
-const LAMPS = 64u;
 
 // How much light goes on in a direction, for light that arrives with this cosine. 1 is as much as all
 // around.
@@ -112,9 +111,9 @@ fn drop_item(emitter: Emitter, number: u32, slot: u32) -> Item {
     return item;
 }
 
-fn flying_item(emitter: Emitter, number: u32, slot: u32, now: f32, piece: u32) -> Item {
+fn flying_item(emitter: Emitter, wave: Wave, number: u32, slot: u32, now: f32, piece: u32) -> Item {
     var item: Item;
-    let birth = birth_of(emitter, number, now);
+    let birth = birth_of(emitter, wave, number, now);
     item.kind = emitter.kind;
     item.seed = birth.second.z;
     item.part = now / birth.life;
@@ -140,10 +139,14 @@ fn flying_item(emitter: Emitter, number: u32, slot: u32, now: f32, piece: u32) -
     if line > 0.0 {
         item.tail = place_after(emitter, birth, event, max(before, event.age));
     }
+    let larger = mix(1.0, emitter.end_size, item.part);
+    let fainter = mix(1.0, emitter.end_opacity, item.part);
     let thin = 1.0 - (f32(piece) + 0.5) / f32(emitter.pieces) * f32(emitter.trail > 0.0);
     if emitter.kind == SPARKS {
-        item.radius = 0.004 * emitter.size * thin;
-        item.alpha = thin;
+        item.radius = 0.004 * emitter.size * thin * larger;
+        item.alpha = thin * fainter;
+        // A line of several pieces has no ends between them.
+        item.seed = f32(emitter.trail > 0.0);
         return item;
     }
     let part = item.part;
@@ -157,8 +160,8 @@ fn flying_item(emitter: Emitter, number: u32, slot: u32, now: f32, piece: u32) -
         item.radius = (0.45 * birth.width + 0.05 + 0.2 * height) * uneven;
         item.alpha = 0.55 * smoothstep(0.0, 0.12, part) * pow(1.0 - part, 1.5);
     }
-    item.radius *= emitter.size * thin;
-    item.alpha *= thin;
+    item.radius *= emitter.size * thin * larger;
+    item.alpha *= thin * fainter;
     return item;
 }
 
@@ -171,12 +174,12 @@ fn item_of(index: u32) -> Item {
     if particle >= wave.count {
         return item;
     }
-    let number = wave.first + particle;
+    let number = wave.first + particle * wave.stride;
     let slot = path_of(wave, particle);
     if emitter.kind == DUST || emitter.kind == RAIN || emitter.kind == SNOW {
         item = drop_item(emitter, number, slot);
     } else {
-        item = flying_item(emitter, number, slot, wave.age - f32(particle) * wave.step,
+        item = flying_item(emitter, wave, number, slot, wave.age - f32(particle) * wave.step,
             place % emitter.pieces);
     }
     item.kind |= wave.emitter << 8u;
@@ -195,8 +198,8 @@ fn light_up(item: ptr<function, Item>, direction: vec3f, distance: f32) {
         around = (sky_irradiance(vec3f(0.0, 1.0, 0.0)) + sky_irradiance(vec3f(0.0, -1.0, 0.0))) * 0.5;
     }
     if uses(USE_LIGHTS) {
-        for (var i = 0u; i < min(frame.light_count, LAMPS); i++) {
-            let light = lights[i];
+        for (var i = 1u; i <= lamps[0]; i++) {
+            let light = lights[lamps[i]];
             let way = light.position - position;
             // Inside of smoke, a lamp isn't endlessly bright.
             let away = max(length(way), (*item).radius * 0.5 + 0.05);

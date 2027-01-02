@@ -849,8 +849,9 @@ and `reflections`.
 Add them from the Add menu. Smoke, fire and sparks come out of the object's box, and dust, rain and snow fill it. **Amount** is
 how much there is, where 1 is usual, **Range** how high they get, and **In Wind** how much the wind of the World tab
 takes them along. What an object that moves gives off stays behind it as a trail. The Inspector's sections Particles, Timing,
-Movement and Collision have the rest: bursts, a line behind each, whirls, and what happens where they meet something. Scripts call
-`burst()`, `stop_particles()` and `start_particles()`.
+Movement and Collision have the rest: bursts, a line behind each, size, color and opacity in the end, whirls, and what happens
+where they meet something. **Preview** lets them move in the viewport without the game. Scripts call `burst()`,
+`burst_at(place, way)` for sparks where something hits, `set_amount(amount)`, `stop_particles()` and `start_particles()`.
 
 **Solved once, drawn at any time.** Most engines move particles on by a little in each picture. Here, formulas for
 gravity, air and wind give the exact place of a particle at any time, and the graphics card works them out in each picture. The
@@ -860,11 +861,12 @@ whole way with up to six bounces is followed and kept. That has three effects:
 - The same moment always looks the same, also when an animation is played backwards, in the Render Queue and in Path Traced.
 - Collisions work with every mesh of the scene, also behind the camera and out of the picture, and nobody has to place
   shapes for them. Rain and snow need one ray for each fall, from 100 meters above, so none falls under a roof.
-- A new ray is only needed for new particles, and about four times a second while something in the scene moves.
+- A new ray is only needed for new particles, after changes to what stands in the way, and about four times a second while something in the scene moves.
 
 The processor only says which particles there are, as a few lines for each object. The graphics card places them, lights
-them, sorts them by distance and draws them: up to 100,000 for each object and 262,144 in all, which share the room fairly.
-They are lit by the sun with its shadows, by the sky and by the first 64 lamps, and are drawn after the fog. Fire and sparks have
+them, sorts them by distance and draws them: up to 100,000 for each object and 262,144 in all. When there is no room for
+more, every second one is left out where there are most of them and far from the camera first; the others stay as they are.
+They are lit by the sun with its shadows, by the sky and by the 64 nearest lamps, and are drawn after the fog. Fire and sparks have
 a lamp of their own, which flickers and lights what is around them (**Light**). Smoke and fire have no hard edge where they meet
 something. Without them in the scene they cost nothing, so there is no technique to switch on.
 

@@ -84,7 +84,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             let light = color * (item.around * 0.3 + item.sun * 0.15);
             return vec4f((light * item.fog.a + item.fog.rgb) * shape, shape * 0.6);
         }
-        return vec4f(spark_glow(item, color) * shape * item.fog.a, 0.0);
+        let spark = spark_shape(item, in.place.x, in.place.y) * in.alpha;
+        return vec4f(spark_glow(item, color) * spark * item.fog.a, 0.0);
     }
     let middle = dot(in.place, in.place);
     if middle >= 1.0 {

@@ -49,6 +49,10 @@ pub struct ChangeParticles {
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<[f32; 3]>")]
     end_color: Option<Option<[f32; 3]>>,
+    /// How many times as large as at first each one is in the end, from 0 to 10.
+    end_size: Option<f32>,
+    /// How much of each one can still be seen in the end, from 0 to 1.
+    end_opacity: Option<f32>,
     /// For rain and snow: they fall around the camera wherever it is, and the scale says how far. Without it,
     /// they only fall in the object's box.
     around_camera: Option<bool>,
@@ -78,6 +82,8 @@ pub fn change_particles(editor: &mut Editor, given: ChangeParticles) -> Result<O
         ("trail", given.trail.is_some()),
         ("light", given.light.is_some()),
         ("end_color", given.end_color.is_some()),
+        ("end_size", given.end_size.is_some()),
+        ("end_opacity", given.end_opacity.is_some()),
     ];
     let only_fall = [
         ("weight", given.weight.is_some()),
@@ -119,6 +125,8 @@ pub fn change_particles(editor: &mut Editor, given: ChangeParticles) -> Result<O
         (&mut new.bounce, given.bounce),
         (&mut new.trail, given.trail),
         (&mut new.light, given.light),
+        (&mut new.end_size, given.end_size),
+        (&mut new.end_opacity, given.end_opacity),
     ] {
         *value = given.unwrap_or(*value);
     }

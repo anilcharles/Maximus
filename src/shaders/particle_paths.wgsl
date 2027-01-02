@@ -31,7 +31,8 @@ struct Emitter {
     version: u32,
     // How many pieces the line of each particle has.
     pieces: u32,
-    padding: u32,
+    // How large they are in the end, and how much of them can be seen then, as a part of at first.
+    end_size: f32,
     life: f32,
     reach: f32,
     size: f32,
@@ -59,7 +60,7 @@ struct Emitter {
     // 1 if the box is around the camera, and what is in it stays where it is in the world.
     has_center: f32,
     moved_boxes: vec3i,
-    padding_2: u32,
+    end_opacity: f32,
     // How fast those of middle speed fall, in the space of the box.
     falling: vec3f,
     padding_3: u32,
@@ -84,6 +85,10 @@ struct Wave {
     path_count: u32,
     // The place of its first particle among those.
     path_start: u32,
+    // How much larger the number of each is than of the one before.
+    stride: u32,
+    // Where the box is for these in `places`, or NO_PATH if it is where the emitter's is.
+    place: u32,
 }
 
 // From here on, a particle flies freely.
@@ -198,11 +203,16 @@ struct Birth {
     second: vec3f,
 }
 
-fn birth_of(emitter: Emitter, number: u32, age: f32) -> Birth {
+fn birth_of(emitter: Emitter, wave: Wave, number: u32, age: f32) -> Birth {
     var birth: Birth;
     birth.first = chances(number, emitter.seed, 0u);
     birth.second = chances(number, emitter.seed, 1u);
-    let box = box_at(emitter, age);
+    var box: mat3x4f;
+    if wave.place == NO_PATH {
+        box = box_at(emitter, age);
+    } else {
+        box = places[wave.place];
+    }
     let sides = box_sides(box);
     birth.position = box_point(box, birth.first - 0.5);
     birth.width = min(sides.x, sides.z);

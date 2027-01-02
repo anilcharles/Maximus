@@ -6,13 +6,13 @@
 @group(0) @binding(2) var<storage, read_write> items: array<Item>;
 @group(0) @binding(3) var<storage, read> lights: array<Light>;
 @group(0) @binding(4) var<storage, read> drawn: array<u32>;
+// How many lamps are near enough, and their numbers
+@group(0) @binding(5) var<storage, read> lamps: array<u32>;
 @group(0) @binding(10) var particle_noise: texture_3d<f32>;
 @group(0) @binding(11) var particle_sampler: sampler;
 
 // Must match the mask in rays.rs.
 const NOT_GLOWING = 1u;
-// As in particle_place.wgsl.
-const LAMPS = 64u;
 
 fn is_free(origin: vec3f, direction: vec3f, distance: f32) -> f32 {
     var query: ray_query;
@@ -40,8 +40,8 @@ fn light_up(@builtin(global_invocation_id) id: vec3u) {
             * (sky_irradiance(vec3f(0.0, 1.0, 0.0)) + sky_irradiance(vec3f(0.0, -1.0, 0.0)));
     }
     if uses(USE_LIGHTS) {
-        for (var i = 0u; i < min(frame.light_count, LAMPS); i++) {
-            let light = lights[i];
+        for (var i = 1u; i <= lamps[0]; i++) {
+            let light = lights[lamps[i]];
             let way = light.position - item.position;
             let away = length(way);
             if away >= light.range || away < 1e-4 {

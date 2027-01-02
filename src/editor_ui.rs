@@ -1487,14 +1487,30 @@ impl Editor {
                     0.0..=5.0,
                     false,
                 );
+                let is_on = self.is_previewing_characters();
+                let follows = self.previewed_clip().is_some();
+                let can = self.play == Play::Stopped && !follows;
+                ui.add_enabled_ui(can, |ui| {
+                    let (icon, text) = match is_on && !follows {
+                        true => (icons::STOP, "Stop"),
+                        false => (icons::PLAY, "Preview"),
+                    };
+                    let width = ui.available_width();
+                    let button = wide_button(ui, icon, text, false, width).on_hover_text(
+                        "Lets all particles and characters move in the viewport, without the game",
+                    );
+                    if button.clicked() {
+                        self.commands.push(Command::PreviewCharacters);
+                    }
+                });
                 ui.label(soft(match object.shape {
                     Shape::Dust => {
                         "Fills its box. In the Hierarchy it can be chosen without the things in it."
                     }
                     Shape::Rain | Shape::Snow => {
-                        "Falls while the scene plays, with the wind of the World tab."
+                        "Falls while the scene plays or with Preview, with the wind of the World tab."
                     }
-                    _ => "Come out of its box, and move while the scene plays.",
+                    _ => "Come out of its box, and move while the scene plays or with Preview.",
                 }));
             });
             particle_sections(ui, object, self.can_bounce_light);

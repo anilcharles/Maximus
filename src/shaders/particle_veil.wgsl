@@ -33,7 +33,7 @@ fn draw(@builtin(global_invocation_id) id: vec3u) {
     var count = 0u;
     var query: ray_query;
     rayQueryInitialize(&query, particle_world,
-        RayDesc(RAY_FLAG_CULL_BACK_FACING, 0xffu, 0.0, far, origin, direction));
+        RayDesc(EACH_ONCE, 0xffu, 0.0, 1.0e5, origin, direction));
     while rayQueryProceed(&query) {
         var item = particles[rayQueryGetCandidateIntersection(&query).primitive_index / 8u];
         let kind = item.kind & 0xffu;

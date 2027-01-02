@@ -1910,23 +1910,48 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             host.hide(index, hidden != 0);
         }
     })?;
-    linker.func_wrap(M, "particles", |mut caller: Of, object: u32, what: u32| {
-        let host = caller.data_mut();
-        let Some(index) = host.changeable(object) else {
-            return 0;
-        };
-        let now = f64::from(host.time);
-        u32::from(host.characters.say_of_particles(index, |said| match what {
-            0 => said.burst(now),
-            1 => {
-                said.stopped.get_or_insert(now);
+    linker.func_wrap(
+        M,
+        "particles",
+        |mut caller: Of, object: u32, what: u32, amount: f32| {
+            let host = caller.data_mut();
+            let Some(index) = host.changeable(object) else {
+                return 0;
+            };
+            let now = f64::from(host.time);
+            let place = host.transform_of(index, host.physics.as_ref());
+            let usual = host.document.objects[index].power;
+            u32::from(host.characters.say_of_particles(index, |said| match what {
+                0 => said.burst(now, place),
+                1 => said.stop(now, usual),
+                2 => said.start(now, usual),
+                _ if amount.is_finite() => said.set_amount(now, amount.clamp(0.0, 1000.0), usual),
+                _ => {}
+            }))
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "burst_at",
+        |mut caller: Of, object: u32, x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32| {
+            let host = caller.data_mut();
+            let (position, way) = (vec3(x, y, z), vec3(to_x, to_y, to_z));
+            let Some(index) = host.changeable(object) else {
+                return 0;
+            };
+            if !position.is_finite() || !way.is_finite() {
+                return 0;
             }
-            _ if said.stopped.is_some() => {
-                (said.began, said.stopped) = (now, None);
-            }
-            _ => {}
-        }))
-    })?;
+            let now = f64::from(host.time);
+            let own = host.transform_of(index, host.physics.as_ref());
+            let (scale, turn, _) = own.to_scale_rotation_translation();
+            let turn = way
+                .try_normalize()
+                .map_or(turn, |way| Quat::from_rotation_arc(Vec3::Y, way));
+            let place = Mat4::from_scale_rotation_translation(scale, turn, position);
+            u32::from((host.characters).say_of_particles(index, |said| said.burst(now, place)))
+        },
+    )?;
     linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
         if let Some(index) = host.changeable(object) {
@@ -2531,8 +2556,8 @@ impl Script for Test {{
     fn scripts_start_and_stop_particles() {
         let mut sparks = object("A", Body::None, Vec3::Y);
         (sparks.shape, sparks.particles) = (Shape::Sparks, Some(Default::default()));
-        let start = "if !me.burst() { log(\"none\"); }";
-        let update = "if time() > 0.5 { me.stop_particles(); }\n            if time() > 1.5 { me.start_particles(); }";
+        let start = "me.burst(); me.burst_at(vec3(0.0, 5.0, 0.0), Vec3::X);";
+        let update = "if time() > 0.5 { me.stop_particles(); }\n            if time() > 1.5 { me.start_particles(); me.set_amount(3.0); }";
         let mut test = Test::new(vec![sparks], &script(start, update, ""));
         let mut said = |seconds| {
             test.play(seconds);
@@ -2545,11 +2570,15 @@ impl Script for Test {{
             known.unwrap()
         };
         let first = said(0.2);
-        assert!(first.calls.len() == 1 && first.stopped.is_none());
-        let stopped = said(1.0).stopped.unwrap();
-        assert!((0.45..0.6).contains(&stopped), "{stopped}");
+        assert!(first.calls.len() == 2 && first.stops.is_empty());
+        assert!(first.calls[0].place.w_axis.y > 0.9 && first.calls[1].place.w_axis.y == 5.0);
+        let stop = said(1.0).stops[0];
+        assert!(
+            (0.45..0.6).contains(&stop.0) && stop.1.is_none(),
+            "{stop:?}"
+        );
         let again = said(2.0);
-        assert!(again.stopped.is_none() && again.began > 1.4);
+        assert!(again.stops[0].1.unwrap() > 1.4 && again.amount == Some(3.0));
     }
 
     #[test]

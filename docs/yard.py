@@ -259,9 +259,11 @@ def main():
             thing.update(power=0.12, color=[0.55, 0.7, 1], rotation=[-35, 48, 0])
         elif thing["name"] == "Sky":
             thing["sky"]["strength"] = 0.035
-        elif thing["name"] == "Firelight":
-            thing.update(power=20, reach=14, position=[-2, 0.42, 0.4], scale=[0.02] * 3, color=[1, 0.5, 0.2])
-    objects[:] = [thing for thing in objects if thing["name"] not in ("Smoke", "Camera", "Bucket")]
+        elif thing["name"] == "Flames":
+            # Here the fire itself lights the yard, with no lamp in it.
+            thing.update(power=0.8, color=[1, 0.2, 0.02])
+            thing["particles"]["light"] = 12
+    objects[:] = [thing for thing in objects if thing["name"] not in ("Smoke", "Camera", "Bucket", "Firelight")]
     objects.append({"name": "Street Light", "shape": "lamp", "position": [-3.1, 3.0, -2.85], "scale": [0.02] * 3,
                     "color": [1, 0.7, 0.38], "power": 8, "reach": 12})
     scene["name"] = "Yard by Night"

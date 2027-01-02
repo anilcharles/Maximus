@@ -23,7 +23,7 @@ fn meet(origin: vec3f, direction: vec3f, far: f32, is_seen: bool, from_camera: b
     for (var turn = 0u; turn < 2u; turn++) {
         var query: ray_query;
         rayQueryInitialize(&query, particle_world,
-            RayDesc(RAY_FLAG_CULL_BACK_FACING, 0xffu, 0.0, far, origin, direction));
+            RayDesc(EACH_ONCE, 0xffu, 0.0, 1.0e5, origin, direction));
         while rayQueryProceed(&query) {
             let found = rayQueryGetCandidateIntersection(&query);
             let item = particles[found.primitive_index / 8u];
@@ -60,7 +60,7 @@ fn particles_between(origin: vec3f, direction: vec3f, distance: f32) -> f32 {
     var kept = 1.0;
     var query: ray_query;
     rayQueryInitialize(&query, particle_world,
-        RayDesc(RAY_FLAG_CULL_BACK_FACING, 0xffu, 0.0, distance, origin, direction));
+        RayDesc(EACH_ONCE, 0xffu, 0.0, 1.0e5, origin, direction));
     while rayQueryProceed(&query) {
         let item = particles[rayQueryGetCandidateIntersection(&query).primitive_index / 8u];
         // The lamp of a fire is inside of it.

@@ -29,7 +29,8 @@ const MOST_IN_SLICE = 64u;
 fn slice_of(depth: f32) -> u32 {
     let near = bitcast<f32>(drawn.nearest);
     let far = bitcast<f32>(drawn.farthest);
-    let part = (far - depth) / max(far - near, 1e-6);
+    // Thinner near the camera, where more are close to each other.
+    let part = log(far / depth) / max(log(far / near), 1e-6);
     return min(u32(saturate(part) * f32(SLICES)), SLICES - 1u);
 }
 

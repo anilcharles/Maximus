@@ -9,6 +9,10 @@
 // Fades away this close to the camera, in meters.
 const NEAR_PUFF = 0.1;
 
+// Every ray leaves what is around a particle once, also if it starts in there. That can be behind what the
+// ray ends at, so such a ray has to go on, and `passed` looks where the particle itself is.
+const EACH_ONCE = RAY_FLAG_CULL_FRONT_FACING;
+
 struct Passed {
     look: Look,
     // Where the ray is nearest to its middle.
@@ -35,7 +39,8 @@ fn passed(item: Item, origin: vec3f, direction: vec3f, far: f32) -> Passed {
             return out;
         }
         if out.kind == SPARKS {
-            out.look.glow = spark_glow(item, item.around) * shape;
+            let spark = spark_shape(item, length(aside), 1.0 - 2.0 * part) * item.alpha;
+            out.look.glow = spark_glow(item, item.around) * spark;
         } else {
             out.look.alpha = shape * 0.6;
         }

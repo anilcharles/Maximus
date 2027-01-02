@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, RwLock};
 
+use glam::Mat4;
 use serde::{Deserialize, Serialize};
 
 /// The limits of the numbers. The inspector and the AI tools have the same.
@@ -15,6 +16,7 @@ pub const WEIGHT: [f32; 2] = [-2.0, 4.0];
 pub const DRAG: [f32; 2] = [0.0, 20.0];
 pub const SWIRL: [f32; 2] = [0.0, 5.0];
 pub const TRAIL: [f32; 2] = [0.0, 2.0];
+pub const END_SIZE: [f32; 2] = [0.0, 10.0];
 pub const LIGHT: [f32; 2] = [0.0, 1000.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,6 +97,10 @@ pub struct ParticleSettings {
     /// The color that they have in the end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_color: Option<[f32; 3]>,
+    /// How many times as large as at first they are in the end.
+    pub end_size: f32,
+    /// How much of them can still be seen in the end. Smoke and fire fade away by themselves too.
+    pub end_opacity: f32,
     /// They are around the camera, wherever that is, instead of in their box.
     pub around_camera: bool,
 }
@@ -117,6 +123,8 @@ impl Default for ParticleSettings {
             trail: 0.0,
             light: 0.0,
             end_color: None,
+            end_size: 1.0,
+            end_opacity: 1.0,
             around_camera: false,
         }
     }
@@ -192,6 +200,8 @@ impl ParticleSettings {
             (self.bounce, PART),
             (self.trail, TRAIL),
             (self.light, LIGHT),
+            (self.end_size, END_SIZE),
+            (self.end_opacity, PART),
         ];
         let colors = color.map(|part| (part, [0.0, 1.0]));
         let is_right = (numbers.iter().chain(&colors))
@@ -203,28 +213,99 @@ impl ParticleSettings {
     }
 }
 
+/// A burst that a script asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Call {
+    pub time: f64,
+    /// Where the box was then, or where the script wants it.
+    pub place: Mat4,
+    /// The amount then, if a script changed it.
+    pub amount: Option<f32>,
+}
+
 /// What scripts said about the particles of one object.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Said {
     /// When it came into the game, from which everything else is counted.
     pub began: f64,
-    /// Since when no new ones come.
-    pub stopped: Option<f64>,
-    /// The moments when they asked for a burst, and how many of those nobody knows any more.
-    pub calls: Vec<f64>,
+    /// From when to when it was stopped. The last one may have no end yet.
+    pub stops: Vec<(f64, Option<f64>)>,
+    /// What the amount became, and when. It is 0 while it is stopped.
+    pub amounts: Vec<(f64, f32)>,
+    /// The amount that a script wants.
+    pub amount: Option<f32>,
+    /// The amount at a time before the first of `amounts`, and the sum of all amounts until then, each times
+    /// its seconds.
+    pub before: Option<(f64, f32, f64)>,
+    pub calls: Vec<Call>,
+    /// How many of them nobody knows any more.
     pub forgotten: usize,
 }
 
 impl Said {
     /// How many bursts stay known. Older ones are long over.
     const MOST: usize = 256;
+    const MOST_AMOUNTS: usize = 4096;
 
-    pub fn burst(&mut self, time: f64) {
+    pub fn burst(&mut self, time: f64, place: Mat4) {
         if self.calls.len() >= 2 * Self::MOST {
             self.calls.drain(..Self::MOST);
             self.forgotten += Self::MOST;
         }
-        self.calls.push(time);
+        let amount = self.amount;
+        self.calls.push(Call {
+            time,
+            place,
+            amount,
+        });
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stops.last().is_some_and(|(_, end)| end.is_none())
+    }
+
+    /// `usual` is the amount of the object in the scene.
+    pub fn stop(&mut self, time: f64, usual: f32) {
+        if !self.is_stopped() {
+            self.stops.push((time, None));
+            self.change(time, 0.0, usual);
+        }
+    }
+
+    pub fn start(&mut self, time: f64, usual: f32) {
+        if let Some((_, end @ None)) = self.stops.last_mut() {
+            *end = Some(time);
+            self.change(time, self.amount.unwrap_or(usual), usual);
+        }
+    }
+
+    pub fn set_amount(&mut self, time: f64, amount: f32, usual: f32) {
+        self.amount = Some(amount);
+        if !self.is_stopped() {
+            self.change(time, amount, usual);
+        }
+    }
+
+    fn change(&mut self, time: f64, amount: f32, usual: f32) {
+        let last = self.amounts.last().map_or(usual, |(_, amount)| *amount);
+        if (last - amount).abs() <= 0.001 * last {
+            return;
+        }
+        if let Some((when, known)) = self.amounts.last_mut()
+            && *when == time
+        {
+            *known = amount;
+            return;
+        }
+        if self.amounts.len() >= 2 * Self::MOST_AMOUNTS {
+            let (mut from, mut amount, mut sum) = self.before.unwrap_or((self.began, usual, 0.0));
+            for (when, next) in self.amounts.drain(..Self::MOST_AMOUNTS) {
+                sum += (when - from) * f64::from(amount);
+                (from, amount) = (when, next);
+            }
+            self.before = Some((from, amount, sum));
+        }
+        self.amounts.push((time, amount));
     }
 }
 

@@ -107,7 +107,7 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
     if emitter.hits == 0u {
         return;
     }
-    let number = wave.first + index;
+    let number = wave.first + index * wave.stride;
     let slot = path_of(wave, index);
     if emitter.kind == RAIN || emitter.kind == SNOW {
         solve_drop(emitter, slot, number);
@@ -119,7 +119,7 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
     if is_known && (emitter.world_moves == 0.0 || now - paths[slot].checked < AGAIN) {
         return;
     }
-    let birth = birth_of(emitter, number, now);
+    let birth = birth_of(emitter, wave, number, now);
     var event = start_of(birth);
     var count = 0u;
     var from_age = 0.0;

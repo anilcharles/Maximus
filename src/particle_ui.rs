@@ -121,6 +121,27 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
                 ),
             ],
         );
+        rows(
+            ui,
+            [
+                (
+                    "End Size",
+                    &mut new.end_size,
+                    usual.end_size,
+                    limits::END_SIZE,
+                    true,
+                    "How many times as large as at first each one is in the end",
+                ),
+                (
+                    "End Opacity",
+                    &mut new.end_opacity,
+                    usual.end_opacity,
+                    limits::PART,
+                    false,
+                    "How much of each one can still be seen in the end",
+                ),
+            ],
+        );
         property(ui, "End Color", false, |ui| {
             let mut on = new.end_color.is_some();
             if check(ui, &mut on, "").changed() {

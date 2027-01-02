@@ -2212,23 +2212,41 @@ impl Object {
         unsafe { host::hide(self.0, 0) }
     }
 
-    /// Lets as many particles as Burst in the Inspector says come out of it at once, such as sparks where
-    /// something hits. Returns false if it has no particles.
+    /// Lets as many particles as Burst in the Inspector says come out of it at once. Returns false if it has no
+    /// particles.
     ///
     /// For an explosion, make a copy where it should be: `spawn("Explosion", place)`. What comes Once starts
     /// when the copy is made.
     pub fn burst(self) -> bool {
-        unsafe { host::particles(self.0, 0) != 0 }
+        unsafe { host::particles(self.0, 0, 0.0) != 0 }
+    }
+
+    /// The same somewhere else, such as sparks where something hits. One object is enough for all hits. `way` is
+    /// where they fly to, or `Vec3::ZERO` for where the object itself sends them.
+    ///
+    /// ```
+    /// if let Some(hit) = ray(from, to) {
+    ///     find("Hit Sparks").unwrap().burst_at(hit.position, hit.normal);
+    /// }
+    /// ```
+    pub fn burst_at(self, place: Vec3, way: Vec3) -> bool {
+        unsafe { host::burst_at(self.0, place.x, place.y, place.z, way.x, way.y, way.z) != 0 }
+    }
+
+    /// Changes the Amount of its particles, such as rain that gets heavier or an engine that smokes more. Those
+    /// that are there stay.
+    pub fn set_amount(self, amount: f32) {
+        unsafe { host::particles(self.0, 3, amount) };
     }
 
     /// No new particles come out of it. Those that are there stay until they are gone by themselves.
     pub fn stop_particles(self) {
-        unsafe { host::particles(self.0, 1) };
+        unsafe { host::particles(self.0, 1, 0.0) };
     }
 
     /// New particles come again after `stop_particles`.
     pub fn start_particles(self) {
-        unsafe { host::particles(self.0, 2) };
+        unsafe { host::particles(self.0, 2, 0.0) };
     }
 
     /// Remembers something about this object, such as a door that is open. Each object of a scene has its own,
@@ -2782,7 +2800,16 @@ mod host {
         pub fn hide(object: u32, hidden: u32);
         /// `what` is 0 to collapse, 1 to get up, 2 to ask if it lies and 3 to leave the body behind.
         pub fn body(object: u32, what: u32) -> u32;
-        pub fn particles(object: u32, what: u32) -> u32;
+        pub fn particles(object: u32, what: u32, amount: f32) -> u32;
+        pub fn burst_at(
+            object: u32,
+            x: f32,
+            y: f32,
+            z: f32,
+            to_x: f32,
+            to_y: f32,
+            to_z: f32,
+        ) -> u32;
         pub fn remove(object: u32);
         pub fn copy(object: u32) -> u32;
         /// `what` is 0 for an object of the scene, and 1 for a reusable one.

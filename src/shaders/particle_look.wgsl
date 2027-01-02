@@ -76,8 +76,8 @@ fn look_at_puff(item: Item, color: vec3f, offset: vec3f) -> Look {
         // that many flames together don't get brighter without end.
         let hot = heat * (1.0 - 0.8 * item.part);
         let brightest = max(color.r, max(color.g, max(color.b, 1e-4)));
-        look.glow = brightest * pow(color / brightest, vec3f(1.45 - 0.95 * hot))
-            * (0.25 + 4.0 * hot * hot * hot) * heat;
+        look.glow = brightest * pow(color / brightest, vec3f(1.5 - 0.75 * hot))
+            * (0.25 + 1.5 * hot * hot * hot) * heat;
         look.alpha = heat * 0.5;
     } else if kind == SPLASH {
         // A crown of droplets
@@ -94,5 +94,17 @@ fn look_at_puff(item: Item, color: vec3f, offset: vec3f) -> Look {
 // The light of a spark: white hot at first, and nearly black in the end.
 fn spark_glow(item: Item, color: vec3f) -> vec3f {
     let cooling = 1.0 - item.part;
-    return mix(color, vec3f(1.0), 0.6 * cooling * cooling * cooling) * 60.0 * cooling * cooling;
+    return mix(color, vec3f(1.0), 0.35 * cooling * cooling * cooling) * 30.0 * cooling * cooling;
+}
+
+// How bright the line of a spark is: brightest in its middle and at its front, and round at both ends.
+// `along` goes from -1 at its end to 1 at its front.
+fn spark_shape(item: Item, across: f32, along: f32) -> f32 {
+    let wide = 1.0 - across * across;
+    if item.seed > 0.0 {
+        return wide;
+    }
+    let narrow = mix(0.35, 1.0, along * 0.5 + 0.5);
+    let end = along * along * along * along;
+    return max(1.0 - across * across / (narrow * narrow), 0.0) * (1.0 - end) * narrow;
 }
