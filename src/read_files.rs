@@ -111,13 +111,13 @@ impl Look {
         }
     }
 
-    /// The same in lists where its meshes and images start at these places.
-    fn moved(&self, first_mesh: usize, first_image: usize) -> Self {
+    /// The same in lists where its meshes start at this place and its images are at these.
+    fn moved(&self, first_mesh: usize, images: &[usize]) -> Self {
         let mut moved = self.clone();
         for (mesh, material) in &mut moved.meshes {
             *mesh += first_mesh;
             if let Some(material) = material {
-                material.images = material.images.moved(first_image);
+                material.images = material.images.moved(images);
             }
         }
         moved
@@ -182,10 +182,10 @@ impl ReadModel {
         self.files.iter().all(Stamp::is_current)
     }
 
-    /// Its pieces for lists where its meshes and images start at these places.
-    pub fn pieces_at(&self, first_mesh: usize, first_image: usize) -> Vec<LoadedPiece> {
+    /// Its pieces for lists where its meshes start at this place and its images are at these.
+    pub fn pieces_at(&self, first_mesh: usize, images: &[usize]) -> Vec<LoadedPiece> {
         let moved = |piece: &LoadedPiece| LoadedPiece {
-            look: piece.look.moved(first_mesh, first_image),
+            look: piece.look.moved(first_mesh, images),
             ..piece.clone()
         };
         self.pieces.iter().map(moved).collect()
