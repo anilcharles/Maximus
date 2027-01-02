@@ -114,6 +114,7 @@ struct Wave {
     step: f32,
     first_path: u32,
     path_count: u32,
+    path_start: u32,
 }
 
 /// The same before the graphics card needs it.
@@ -486,6 +487,8 @@ fn plan(
                 step: step as f32,
                 first_path,
                 path_count,
+                // The first ones have numbers below 0, which shaders can't divide.
+                path_start: first.rem_euclid(i64::from(path_count.max(1))) as u32,
             });
             plan.count += count;
             plan.pieces += count * data.pieces;
@@ -678,7 +681,7 @@ impl Crowd {
     }
 
     /// Finds out which particles there are and, with `world`, what new ones hit. False if there are none.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one for each thing it needs")]
     fn update(
         &mut self,
         device: &wgpu::Device,
@@ -823,6 +826,7 @@ impl Particles {
     }
 
     /// Finds where they are and draws them.
+    #[expect(clippy::too_many_arguments, reason = "one for each thing it needs")]
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -926,12 +930,399 @@ fn place_pipeline(device: &wgpu::Device, entry: &str) -> wgpu::ComputePipeline {
 }
 
 #[cfg(test)]
+impl Particles {
+    /// How far away each one is that was drawn last, in the order that they were drawn in.
+    pub fn drawn_depths(&self, gpu: &crate::gpu::Gpu) -> Vec<f32> {
+        let read = |buffer| bytemuck::pod_collect_to_vec::<u8, u32>(&tests::read(gpu, buffer));
+        let count = read(&self.drawn)[1] as usize;
+        let (items, order) = (read(&self.items.buffer), read(&self.order.buffer));
+        (order[..count].iter())
+            .map(|&item| f32::from_bits(items[item as usize * ITEM_SIZE as usize / 4 + 11]))
+            .collect()
+    }
+}
+
+/// Each particle is two pyramids for rays: 6 corners, and 8 triangles.
+const CORNERS: [u32; 24] = [
+    0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 2, 1, 3, 2, 1, 4, 3, 1, 5, 4, 1, 2, 5,
+];
+
+/// The particles for the path tracer: something that rays can hit around each of them.
+pub struct Traced {
+    pub crowd: Crowd,
+    place: wgpu::ComputePipeline,
+    items: Room,
+    corners: Room,
+    indices: Room,
+    /// Its size is for this many particles.
+    hull: Option<(wgpu::Blas, u32)>,
+    tlas: wgpu::Tlas,
+    /// How many there are, as the shaders want to know it.
+    drawn: Option<wgpu::Buffer>,
+    /// Lighting them, and drawing them on what the denoiser made.
+    veil: Option<[wgpu::ComputePipeline; 2]>,
+}
+
+impl Traced {
+    /// What path_trace.wgsl needs to see them, or to do without.
+    pub fn code(is_there: bool) -> &'static str {
+        match is_there {
+            true => concat!(
+                include_str!("shaders/particle_look.wgsl"),
+                include_str!("shaders/particle_rays.wgsl"),
+                include_str!("shaders/path_particles.wgsl")
+            ),
+            false => include_str!("shaders/no_particles.wgsl"),
+        }
+    }
+
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let room = |label, usage| Room::new(device, label, usage);
+        Self {
+            crowd: Crowd::new(device, queue),
+            place: place_pipeline(device, "place_all"),
+            items: room("traced particles", Usage::COPY_SRC),
+            corners: room("particle corners", Usage::BLAS_INPUT),
+            indices: room("particle triangles", Usage::BLAS_INPUT | Usage::COPY_DST),
+            hull: None,
+            drawn: None,
+            veil: None,
+            tlas: device.create_tlas(&wgpu::CreateTlasDescriptor {
+                label: Some("particles"),
+                max_instances: 1,
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            }),
+        }
+    }
+
+    /// Finds where they are at a time. True if what `bindings` gives has changed.
+    #[expect(clippy::too_many_arguments, reason = "one for each thing it needs")]
+    pub fn follow(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        known: (&wgpu::Buffer, &SceneData),
+        world: &World,
+        scene: &Scene,
+        moment: Moment,
+    ) -> bool {
+        let is_there = (self.crowd).update(
+            device,
+            queue,
+            encoder,
+            known,
+            Some(world),
+            scene,
+            moment,
+            &mut None,
+        );
+        if !is_there {
+            self.tlas[0] = None;
+            self.drawn = None;
+            encoder.build_acceleration_structures([], [&self.tlas]);
+            return false;
+        }
+        let pieces = self.crowd.plan.pieces;
+        let before = self.items.buffer.clone();
+        self.items.fit(device, u64::from(pieces) * ITEM_SIZE);
+        self.corners.fit(device, u64::from(pieces) * 6 * 12);
+        if self.indices.buffer.size() < u64::from(pieces) * 24 * 4 {
+            let indices: Vec<_> = (0..pieces + pieces / 4)
+                .flat_map(|piece| CORNERS.map(|corner| piece * 6 + corner))
+                .collect();
+            self.indices.write(device, queue, &indices);
+        }
+        let drawn = [0, 0, 0, 0, 0, 0, pieces];
+        let drawn = gfx::buffer(device, "traced particle count", &drawn, Usage::STORAGE);
+        let mut resources = vec![
+            (0, known.0.as_entire_binding()),
+            (4, self.crowd.paths.buffer.as_entire_binding()),
+            (5, self.items.buffer.as_entire_binding()),
+            (6, drawn.as_entire_binding()),
+            (8, known.1.materials.as_entire_binding()),
+            (9, self.corners.buffer.as_entire_binding()),
+        ];
+        resources.extend(self.crowd.bindings());
+        let bindings = gfx::bind(device, &self.place.get_bind_group_layout(0), &resources);
+        {
+            let mut pass = gfx::compute_pass(encoder, &mut None, "traced particles");
+            pass.set_pipeline(&self.place);
+            pass.set_bind_group(0, &bindings, &[]);
+            pass.dispatch_workgroups(pieces.div_ceil(GROUP), 1, 1);
+        }
+        self.drawn = Some(drawn);
+        let size = |pieces: u32| wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3,
+            vertex_count: pieces * 6,
+            index_format: Some(wgpu::IndexFormat::Uint32),
+            index_count: Some(pieces * 24),
+            // Rays go through most of them.
+            flags: wgpu::AccelerationStructureGeometryFlags::empty(),
+        };
+        if self.hull.as_ref().is_none_or(|(_, most)| *most < pieces) {
+            let most = pieces + pieces / 4;
+            let blas = device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("particles"),
+                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: vec![size(most)],
+                },
+            );
+            self.hull = Some((blas, most));
+        }
+        let (blas, _) = self.hull.as_ref().expect("it was just made");
+        let rows = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        self.tlas[0] = Some(wgpu::TlasInstance::new(
+            blas,
+            rows,
+            0,
+            0xff,
+            0,
+            wgpu::AccelerationStructureInstanceFlags::empty(),
+        ));
+        let size = size(pieces);
+        let entry = wgpu::BlasBuildEntry {
+            blas,
+            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                size: &size,
+                vertex_buffer: &self.corners.buffer,
+                first_vertex: 0,
+                vertex_stride: 12,
+                index_buffer: Some(&self.indices.buffer),
+                first_index: Some(0),
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        };
+        encoder.build_acceleration_structures([&entry], [&self.tlas]);
+        before != self.items.buffer
+    }
+
+    /// Draws those that the last call of `follow` found, without noise, to what the denoiser adds to its picture.
+    pub fn draw_veil(
+        &mut self,
+        gpu: &crate::gpu::Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &crate::renderer::Renderer,
+        world: &World,
+        veil: &TextureView,
+    ) {
+        let device = &gpu.device;
+        let pipelines = self.veil.get_or_insert_with(|| {
+            [
+                ("light_up", include_str!("shaders/particle_light.wgsl")),
+                ("draw", include_str!("shaders/particle_veil.wgsl")),
+            ]
+            .map(|(entry, source)| {
+                let module = gfx::shader(device, "particle veil", source);
+                gfx::compute_pipeline(device, "particle veil", &module, entry)
+            })
+        });
+        let [light, draw] = &pipelines.clone();
+        let frame = (0, renderer.frame_buffer().as_entire_binding());
+        if let Some(drawn) = &self.drawn {
+            let resources = [
+                frame.clone(),
+                (1, world.tlas.as_binding()),
+                (2, self.items.buffer.as_entire_binding()),
+                (3, renderer.data().lights.as_entire_binding()),
+                (4, drawn.as_entire_binding()),
+            ];
+            let bindings = gfx::bind(device, &light.get_bind_group_layout(0), &resources);
+            let mut pass = gfx::compute_pass(encoder, &mut None, "particle light");
+            pass.set_pipeline(light);
+            pass.set_bind_group(0, &bindings, &[]);
+            pass.dispatch_workgroups(self.crowd.plan.pieces.div_ceil(GROUP), 1, 1);
+        }
+        let panorama = renderer.panorama();
+        let mut resources = vec![
+            frame,
+            (1, view(renderer.surfaces().1)),
+            (2, view(veil)),
+            (20, view(&panorama.view)),
+            (21, wgpu::BindingResource::Sampler(&panorama.sampler)),
+        ];
+        resources.extend(self.bindings());
+        let bindings = gfx::bind(device, &draw.get_bind_group_layout(0), &resources);
+        let size = renderer.size().into();
+        gfx::compute(encoder, &mut None, "particle veil", draw, &bindings, size);
+    }
+
+    /// What particle_rays.wgsl reads.
+    pub fn bindings(&self) -> [(u32, wgpu::BindingResource<'_>); 4] {
+        [
+            (11, self.items.buffer.as_entire_binding()),
+            (12, view(&self.crowd.noise.0)),
+            (13, wgpu::BindingResource::Sampler(&self.crowd.noise.1)),
+            (14, self.tlas.as_binding()),
+        ]
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         animation::Moves,
         document::{self, Document, Library, Shape},
     };
+
+    use crate::{
+        camera::Camera,
+        gpu::Gpu,
+        renderer::{Frame, Renderer},
+        settings::Settings,
+    };
+
+    pub fn read(gpu: &Gpu, buffer: &wgpu::Buffer) -> Vec<u8> {
+        let usage = Usage::COPY_DST | Usage::MAP_READ;
+        let copy = gfx::empty_buffer(&gpu.device, "copy", buffer.size(), usage);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(buffer, 0, &copy, 0, buffer.size());
+        gpu.queue.submit([encoder.finish()]);
+        gpu.read_buffer(&copy).unwrap()
+    }
+
+    /// Where all particles are at the last of `times`, if the scene was looked at at all of them. The one
+    /// that isn't there is `None`.
+    fn places(
+        gpu: &Gpu,
+        times: &[f32],
+        change: impl Fn(&mut Vec<document::Object>),
+    ) -> Vec<Option<Vec3>> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = Renderer::new(gpu, scene(change), format, glam::UVec2::splat(64));
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let mut world = World::new(device, queue, &renderer.scene, renderer.data());
+        let mut traced = Traced::new(device, queue);
+        for &time in times {
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 1.0, 5.0), Vec3::Y),
+                time,
+                settings: Settings::parse("none").unwrap(),
+                grid: false,
+            };
+            let uniform = renderer.prepare(&frame);
+            renderer.write_frame(&uniform);
+            let moment = Moment {
+                time,
+                wind: Vec2::ZERO,
+                camera: frame.camera.position,
+            };
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let scene = &renderer.scene;
+            world.follow(&mut encoder, scene, renderer.data(), time, None);
+            let known = (renderer.frame_buffer(), renderer.data());
+            traced.follow(device, queue, &mut encoder, known, &world, scene, moment);
+            queue.submit([encoder.finish()]);
+        }
+        let items: Vec<f32> = bytemuck::pod_collect_to_vec(&read(gpu, &traced.items.buffer));
+        let (items, _) = items.as_chunks::<{ ITEM_SIZE as usize / 4 }>();
+        (items.iter())
+            .take(traced.crowd.plan.pieces as usize)
+            .map(|item| (item[7] > 0.001).then(|| Vec3::from_slice(item)))
+            .collect()
+    }
+
+    /// The ground, a roof two meters above it, and something above the roof.
+    fn below_a_roof(
+        objects: &mut Vec<document::Object>,
+        shape: Shape,
+        change: impl Fn(&mut document::Object),
+    ) {
+        let mut ground = document::Object::new(Shape::Plane);
+        ground.scale = Vec3::new(40.0, 1.0, 40.0);
+        let mut roof = document::Object::new(Shape::Cube);
+        roof.scale = Vec3::new(4.0, 0.2, 4.0);
+        roof.position.y = 2.0;
+        let mut falling = document::Object::new(shape);
+        falling.position.y = 3.0;
+        falling.sway = 0.0;
+        change(&mut falling);
+        objects.extend([ground, roof, falling]);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn particles_stop_at_what_is_in_their_way() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let is_under = |place: &Vec3| {
+            place.x.abs() < 1.6 && place.z.abs() < 1.6 && (0.1..1.85).contains(&place.y)
+        };
+        for (shape, at) in [
+            (Shape::Rain, 3.0),
+            (Shape::Snow, 20.0),
+            (Shape::Sparks, 1.0),
+        ] {
+            let seen = |on_hit: Option<OnHit>| {
+                let change = |objects: &mut Vec<document::Object>| {
+                    below_a_roof(objects, shape, |falling| {
+                        let settings = falling.particles.as_mut().unwrap();
+                        settings.around_camera = false;
+                        settings.on_hit = on_hit.unwrap_or(settings.on_hit);
+                        if shape == Shape::Sparks {
+                            (settings.lifetime, falling.power) = (2.5, 20.0);
+                        } else {
+                            falling.scale = Vec3::new(12.0, 8.0, 12.0);
+                            falling.power = 4.0;
+                        }
+                    });
+                };
+                let places = places(&gpu, &[at], change);
+                places.into_iter().flatten().collect::<Vec<_>>()
+            };
+            let under = |places: &[Vec3]| places.iter().filter(|place| is_under(place)).count();
+            let through = |places: &[Vec3]| places.iter().filter(|place| place.y < -0.05).count();
+            let (free, stopped) = (seen(Some(OnHit::Pass)), seen(None));
+            println!(
+                "{shape:?}: {} and {} of them, {} and {} under the roof",
+                free.len(),
+                stopped.len(),
+                under(&free),
+                under(&stopped)
+            );
+            assert!(under(&free) > 20 && through(&free) > 20, "{shape:?}");
+            assert_eq!((under(&stopped), through(&stopped)), (0, 0), "{shape:?}");
+            // Next to the roof, they get to the ground. Sparks jump around on the roof.
+            let high = match shape {
+                Shape::Sparks => 2.1..2.3,
+                _ => 0.0..0.3,
+            };
+            assert!(
+                stopped.iter().any(|place| high.contains(&place.y)),
+                "{shape:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_time_looks_the_same_however_it_is_reached() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        for shape in [Shape::Sparks, Shape::Smoke, Shape::Rain] {
+            let change = |objects: &mut Vec<document::Object>| below_a_roof(objects, shape, |_| ());
+            let all: Vec<_> = (0..=40).map(|step| 1.0 + step as f32 * 0.05).collect();
+            let played = places(&gpu, &all, change);
+            let jumped = places(&gpu, &[3.0], change);
+            let back = places(&gpu, &[9.0, 3.0], change);
+            assert!(played.iter().flatten().count() > 20, "{shape:?}");
+            for other in [jumped, back] {
+                assert_eq!(played.len(), other.len());
+                for (a, b) in played.iter().zip(&other) {
+                    let same = match (a, b) {
+                        (Some(a), Some(b)) => a.distance(*b) < 5e-3,
+                        (a, b) => a == b,
+                    };
+                    assert!(same, "{shape:?}: {a:?} and {b:?}");
+                }
+            }
+        }
+    }
 
     fn scene(change: impl Fn(&mut Vec<document::Object>)) -> Scene {
         let mut document = Document::default();
@@ -1055,19 +1446,22 @@ mod tests {
                 }
             });
             scene.emitters[0].said.write().unwrap().calls = vec![6.9, 6.95, 7.0];
-            let plan = at(&scene, 7.03);
-            let paths = plan.waves.iter().flat_map(|wave| {
-                (0..wave.count).map(|index| match wave.path_count {
-                    0 => wave.first_path + index,
-                    count => wave.first_path + wave.first.wrapping_add(index) % count,
-                })
-            });
-            let mut paths: Vec<_> = paths.collect();
-            assert!(paths.iter().all(|path| *path < plan.paths));
-            paths.sort_unstable();
-            let count = paths.len();
-            paths.dedup();
-            assert_eq!(paths.len(), count, "{timing:?}");
+            // At the start, some came before 0.
+            for time in [0.3, 7.03] {
+                let plan = at(&scene, time);
+                let paths = plan.waves.iter().flat_map(|wave| {
+                    (0..wave.count).map(|index| match wave.path_count {
+                        0 => wave.first_path + index,
+                        count => wave.first_path + (wave.path_start + index) % count,
+                    })
+                });
+                let mut paths: Vec<_> = paths.collect();
+                assert!(paths.iter().all(|path| *path < plan.paths));
+                paths.sort_unstable();
+                let count = paths.len();
+                paths.dedup();
+                assert_eq!(paths.len(), count, "{timing:?}");
+            }
         }
     }
 }

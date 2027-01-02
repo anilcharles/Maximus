@@ -9,6 +9,8 @@
 @group(0) @binding(5) var<storage, read_write> items: array<Item>;
 @group(0) @binding(6) var<storage, read_write> drawn: Drawn;
 @group(0) @binding(7) var<storage, read> lights: array<Light>;
+@group(0) @binding(8) var<storage, read> materials: array<Material>;
+@group(0) @binding(9) var<storage, read_write> corners: array<f32>;
 @group(0) @binding(12) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(13) var shadow_sampler: sampler_comparison;
 @group(0) @binding(14) var<uniform> views: array<View, VIEWS>;
@@ -71,7 +73,7 @@ fn drop_item(emitter: Emitter, number: u32, slot: u32) -> Item {
     var radius: f32;
     if emitter.kind == RAIN {
         radius = 0.0016 + 0.001 * drop.second.y;
-        item.alpha = 0.7 * edge;
+        item.alpha = 0.55 * edge;
         item.tail = item.position - velocity * 0.03;
     } else {
         let small = drop.second.y * drop.second.y;
@@ -104,6 +106,9 @@ fn drop_item(emitter: Emitter, number: u32, slot: u32) -> Item {
         }
     }
     item.radius = radius * emitter.size;
+    // None right in front of the camera's eye, where it would be a large blurred ball.
+    let near = select(vec2f(0.25, 0.7), vec2f(0.6, 3.0), emitter.kind == RAIN);
+    item.alpha *= smoothstep(near.x, near.y, distance(item.position, frame.camera_position.xyz));
     return item;
 }
 
@@ -240,10 +245,37 @@ fn place(@builtin(global_invocation_id) id: vec3u) {
     atomicMax(&drawn.farthest, bitcast<u32>(item.depth));
 }
 
-// For the path tracer: all of them, each in its own place.
+// For the path tracer: all of them, each in its own place, and with the corners of something that rays can
+// hit around it.
 @compute @workgroup_size(64)
 fn place_all(@builtin(global_invocation_id) id: vec3u) {
-    if id.x < arrayLength(&items) {
-        items[id.x] = item_of(id.x);
+    if id.x >= drawn.total {
+        return;
+    }
+    var item = item_of(id.x);
+    item.around = particle_color(item, materials[emitters[item.kind >> 8u].material].color);
+    items[id.x] = item;
+    // Two pyramids with a square between them, which a ball fits in, or longer ones around a line.
+    var end = item.position;
+    if is_line(item.kind & 0xffu) {
+        end = item.tail;
+    }
+    let way = item.position - end;
+    let length = length(way);
+    let up = select(vec3f(0.0, 1.0, 0.0), way / max(length, 1e-9), length > 1e-6);
+    let side = normalize(cross(up, select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(up.x) < 0.7)));
+    let other = cross(up, side);
+    let is_there = f32(item.alpha > 0.001);
+    // At least a pixel from the camera: see particle_veil.wgsl.
+    let pixel = 1.4 * frame.slopes.y * frame.size.w * distance(item.position, frame.camera_position.xyz);
+    let wide = max(item.radius, pixel) * select(1.75, 2.5, length > 0.0) * is_there;
+    let high = wide + 1.1 * length * is_there;
+    let middle = (item.position + end) * 0.5;
+    var around = array(middle + up * high, middle - up * high, middle + side * wide,
+        middle + other * wide, middle - side * wide, middle - other * wide);
+    for (var i = 0u; i < 6u; i++) {
+        corners[id.x * 18u + i * 3u] = around[i].x;
+        corners[id.x * 18u + i * 3u + 1u] = around[i].y;
+        corners[id.x * 18u + i * 3u + 2u] = around[i].z;
     }
 }

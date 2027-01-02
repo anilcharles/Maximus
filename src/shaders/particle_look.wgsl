@@ -1,6 +1,16 @@
 // What particles look like, for the engine and for the path tracer. For shaders that say
 // `//#use particle_look` and have `particle_noise` and `particle_sampler`.
 
+// Must match `Kind` in particle_settings.rs.
+const SMOKE = 0u;
+const DUST = 1u;
+const SPARKS = 2u;
+const FIRE = 3u;
+const RAIN = 4u;
+const SNOW = 5u;
+// Only for drawing: a drop that has hit something.
+const SPLASH = 6u;
+
 // One piece of a particle as it is drawn. Must match `ITEM_SIZE` in particles.rs.
 struct Item {
     position: vec3f,
@@ -29,11 +39,6 @@ struct Item {
 
 fn is_line(kind: u32) -> bool {
     return kind == SPARKS || kind == RAIN;
-}
-
-fn particle_color(item: Item, color: vec3f) -> vec3f {
-    let emitter = emitters[item.kind >> 8u];
-    return mix(color, emitter.end_color, emitter.has_end_color * smoothstep(0.1, 0.9, item.part));
 }
 
 fn wisps_at(item: Item, offset: vec3f, scale: f32) -> f32 {
@@ -65,13 +70,14 @@ fn look_at_puff(item: Item, color: vec3f, offset: vec3f) -> Look {
         let round = sqrt(max(1.0 - dot(tongue, tongue), 0.0));
         // Flames are worn away from their edges, the older the more.
         look.wisps = wisps_at(item, offset * vec3f(1.0, 0.5, 1.0), 2.4);
-        let worn = 0.3 + 0.55 * item.part;
-        let heat = smoothstep(worn, worn + 0.4, look.wisps * 0.7 + round * 0.45) * round * item.alpha;
-        // Yellow where it is hottest, and red at last. It hides what is behind it, so that many flames
-        // together don't get brighter without end.
-        let hot = heat * (1.0 - item.part);
-        look.glow = mix(color * (1.0 - 0.5 * item.part), vec3f(1.0, 0.62, 0.22), 0.5 * hot)
-            * (1.0 + 2.6 * hot) * heat;
+        let worn = 0.34 + 0.5 * item.part;
+        let heat = smoothstep(worn, worn + 0.4, look.wisps * 0.95 + round * 0.3) * round * item.alpha;
+        // Like all that is hot, it turns from red to yellow the brighter it is. It hides what is behind it, so
+        // that many flames together don't get brighter without end.
+        let hot = heat * (1.0 - 0.8 * item.part);
+        let brightest = max(color.r, max(color.g, max(color.b, 1e-4)));
+        look.glow = brightest * pow(color / brightest, vec3f(1.45 - 0.95 * hot))
+            * (0.25 + 4.0 * hot * hot * hot) * heat;
         look.alpha = heat * 0.5;
     } else if kind == SPLASH {
         // A crown of droplets

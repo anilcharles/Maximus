@@ -22,7 +22,7 @@ export const FEATURES = [
   { id: 'landscapes', group: 'Build', picture: mountains, name: 'Landscapes', line: 'Mountains, valleys and rivers, carved by water.' },
   { id: 'light', group: 'Light and film', picture: film, name: 'Light', line: 'Realtime while you work, path traced for the final picture.' },
   { id: 'materials', group: 'Light and film', picture: nodes, name: 'Materials', line: 'Connect nodes and watch the surface change.' },
-  { id: 'effects', group: 'Light and film', picture: harbor, name: 'Water, weather and fire', line: 'Waves, mist, clouds, wind, smoke and sparks.' },
+  { id: 'effects', group: 'Light and film', picture: harbor, name: 'Water, weather and fire', line: 'Waves, mist, clouds, rain, snow, smoke, fire and sparks.' },
   { id: 'cameras', group: 'Light and film', picture: cameras, name: 'Cameras and film looks', line: 'Real lenses, film colors and pictures of any size.' },
   { id: 'game-code', group: 'Play', picture: code, name: 'Game code', line: 'Rules in Rust that compile while you type.' },
   { id: 'physics', group: 'Play', picture: physics, name: 'Physics', line: 'Let things fall, roll and crash into each other.' },

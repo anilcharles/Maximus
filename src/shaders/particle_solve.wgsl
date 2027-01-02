@@ -1,4 +1,5 @@
 //#use particle_paths
+//#use particle_look
 // Finds where particles hit the scene. Usually this happens only once for each, when it is new: its whole way
 // is followed with rays. See particles.rs.
 

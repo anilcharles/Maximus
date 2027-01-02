@@ -2348,6 +2348,31 @@ impl Script for Test {{
     }
 
     #[test]
+    fn scripts_start_and_stop_particles() {
+        let mut sparks = object("A", Body::None, Vec3::Y);
+        (sparks.shape, sparks.particles) = (Shape::Sparks, Some(Default::default()));
+        let start = "if !me.burst() { log(\"none\"); }";
+        let update = "if time() > 0.5 { me.stop_particles(); }\n            if time() > 1.5 { me.start_particles(); }";
+        let mut test = Test::new(vec![sparks], &script(start, update, ""));
+        let mut said = |seconds| {
+            test.play(seconds);
+            let mut known = None;
+            let host = test.game().host_mut();
+            assert!(
+                host.characters
+                    .say_of_particles(1, |said| known = Some(said.clone()))
+            );
+            known.unwrap()
+        };
+        let first = said(0.2);
+        assert!(first.calls.len() == 1 && first.stopped.is_none());
+        let stopped = said(1.0).stopped.unwrap();
+        assert!((0.45..0.6).contains(&stopped), "{stopped}");
+        let again = said(2.0);
+        assert!(again.stopped.is_none() && again.began > 1.4);
+    }
+
+    #[test]
     fn the_game_can_start_again() {
         let update = "if time() > 0.5 { restart(); }";
         let mut test = Test::new(

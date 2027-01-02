@@ -157,13 +157,16 @@ mod tests {
         let mut method = Method::BruteForce;
         for (index, name) in method.names().iter().enumerate() {
             method.choose(index);
-            let extra = Graphs::default().path_code() + code(method);
-            let source = gfx::full_source(&extra, include_str!("shaders/path_trace.wgsl"));
-            let module = wgsl::parse_str(&source)
-                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&source)));
-            let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
-            if let Err(error) = validator.validate(&module) {
-                panic!("{name}: {}", error.emit_to_string(&source));
+            for has_particles in [false, true] {
+                let particles = crate::particles::Traced::code(has_particles);
+                let extra = Graphs::default().path_code() + code(method) + particles;
+                let source = gfx::full_source(&extra, include_str!("shaders/path_trace.wgsl"));
+                let module = wgsl::parse_str(&source)
+                    .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&source)));
+                let mut validator = Validator::new(ValidationFlags::all(), Capabilities::all());
+                if let Err(error) = validator.validate(&module) {
+                    panic!("{name}: {}", error.emit_to_string(&source));
+                }
             }
         }
     }

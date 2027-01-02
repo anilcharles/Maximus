@@ -125,7 +125,7 @@ Do these by hand:
    once. Click one of its trees: the box gets selected. Look at it Path Traced. Turn it into objects,
    undo that, save the scene and open it again.
 12. Drag a Decal onto a wall and an image with transparent parts onto the decal. Make the window larger and
-   smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Dust and Sparks and play: they move. In the Render tab, switch on Fog and Clouds and
+   smaller, and look through a camera: the decal stays. Add Water, scale it and put a cube into it: it mirrors the cube. Add Smoke, Fire, Dust, Sparks, Rain and Snow and play: they move, sparks bounce off a cube, and no rain falls under it. Switch to Path Traced: they are there too. In the Render tab, switch on Fog and Clouds and
    Wind. Switch on Many Lights in a scene with several lamps and raise the Source Radius of one: every lamp casts shadows, and that one soft ones, like in Path Traced. Raise the fog and the clouds in the World tab, change the wind, and play: plants and their
    shadows sway. Switch on Depth of Field, Motion Blur, Contact Shadows and Automatic Exposure, one at a
    time, and play: the first blurs what is far from the middle of the picture, the second what moves.

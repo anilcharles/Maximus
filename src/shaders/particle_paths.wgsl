@@ -9,16 +9,6 @@
 @group(0) @binding(10) var particle_noise: texture_3d<f32>;
 @group(0) @binding(11) var particle_sampler: sampler;
 
-// Must match `Kind` in particle_settings.rs.
-const SMOKE = 0u;
-const DUST = 1u;
-const SPARKS = 2u;
-const FIRE = 3u;
-const RAIN = 4u;
-const SNOW = 5u;
-// Only for drawing: a drop that has hit something.
-const SPLASH = 6u;
-
 // Must match `OnHit` in particle_settings.rs.
 const PASS = 0u;
 const BOUNCE = 1u;
@@ -92,6 +82,8 @@ struct Wave {
     // numbers, or 0 if each has one of its own.
     first_path: u32,
     path_count: u32,
+    // The place of its first particle among those.
+    path_start: u32,
 }
 
 // From here on, a particle flies freely.
@@ -115,6 +107,11 @@ struct Path {
     // How old the particle was when this was found out.
     checked: f32,
     events: array<Event, MOST_EVENTS>,
+}
+
+fn particle_color(item: Item, color: vec3f) -> vec3f {
+    let emitter = emitters[item.kind >> 8u];
+    return mix(color, emitter.end_color, emitter.has_end_color * smoothstep(0.1, 0.9, item.part));
 }
 
 // pcg3d, from "Hash Functions for GPU Rendering" (Jarzynski and Olano, 2020).
@@ -320,5 +317,5 @@ fn path_of(wave: Wave, index: u32) -> u32 {
     if wave.first_path == NO_PATH || wave.path_count == 0u {
         return select(wave.first_path + index, NO_PATH, wave.first_path == NO_PATH);
     }
-    return wave.first_path + (wave.first + index) % wave.path_count;
+    return wave.first_path + (wave.path_start + index) % wave.path_count;
 }

@@ -31,11 +31,12 @@ pub struct Work {
 }
 
 /// Where the path tracer leaves matte and glossy light.
-pub type Samples = [wgpu::TextureView; 2];
+pub type Samples = [wgpu::TextureView; 3];
 
 /// `size` is a single pixel if there is no denoiser.
 pub fn create_samples(device: &wgpu::Device, size: (u32, u32)) -> Samples {
-    ["new matte light", "new glossy light"].map(|label| texture(device, label, size))
+    ["new matte light", "new glossy light", "particle veil"]
+        .map(|label| texture(device, label, size))
 }
 
 fn texture(device: &wgpu::Device, label: &str, size: (u32, u32)) -> wgpu::TextureView {
@@ -176,6 +177,7 @@ impl Denoiser {
                     (16, view(renderer.glow())),
                     (17, view(&known[0])),
                     (18, view(&known[1])),
+                    (19, view(&samples[2])),
                     (20, view(&renderer.panorama().view)),
                     (
                         21,

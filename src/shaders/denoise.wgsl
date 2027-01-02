@@ -35,6 +35,8 @@
 
 // The light that surfaces give off, or a single pixel if none does.
 @group(0) @binding(16) var glow_texture: texture_2d<f32>;
+// From particle_veil.wgsl: the light of particles, and how much they hide. All 0 if there are none.
+@group(0) @binding(19) var veil_texture: texture_2d<f32>;
 
 // Must match `Work` in denoiser.rs.
 struct Work {
@@ -525,6 +527,8 @@ fn compose(@builtin(global_invocation_id) id: vec3u) {
         }
         light = fog(light, -view, distance(frame.camera_position.xyz, world_position(uv, depth)));
     }
+    let veil = textureLoad(veil_texture, place, 0);
+    light = light * (1.0 - veil.a) + veil.rgb;
     if work.exact > 0.0 {
         let sum = total[id.y * u32(frame.size.x) + id.x];
         light = mix(light, sum.rgb / max(sum.w, 1.0), work.exact);

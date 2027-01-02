@@ -5304,8 +5304,11 @@ mod tests {
             without.objects.last_mut().unwrap().power = 0.0;
             assert!(draw(&mut new(&one), "", 2.0) == draw(&mut new(&without), "", 2.0));
         }
-        let picture = draw(&mut new(&all), "", 2.0);
+        let mut renderer = new(&all);
+        let picture = draw(&mut renderer, "", 2.0);
         save_for_a_look(&picture, "particles");
+        let depths = renderer.particles.as_ref().unwrap().drawn_depths(&gpu);
+        assert!(depths.len() > 500 && depths.is_sorted_by(|a, b| a >= b));
         for extra in ["+virtualshadows", "+volumetrics", "+reflections"] {
             let other = draw(&mut new(&all), extra, 2.0);
             save_for_a_look(&other, &format!("particles{extra}"));
