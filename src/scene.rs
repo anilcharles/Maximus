@@ -697,7 +697,7 @@ impl Scene {
 
     /// If there are particles that something can be in the way of.
     pub fn particles_hit(&self) -> bool {
-        self.emitters.iter().any(|emitter| emitter.hits())
+        (self.emitters.iter()).any(|emitter| emitter.hits() || emitter.is_volume())
     }
 
     /// How many objects are not see-through. They come first.

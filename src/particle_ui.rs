@@ -65,7 +65,19 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
     };
     let usual = ParticleSettings::new(kind);
     let mut new = known;
+    let can_flow = matches!(kind, Kind::Smoke | Kind::Fire);
+    let flows = can_flow && known.volume;
     section(ui, "Particles", |ui| {
+        if can_flow {
+            flag(ui, "Volume", &mut new.volume, usual.volume);
+            ui.label(soft(match new.volume {
+                true => {
+                    "Air that really flows: it curls, and goes around what is in its way. The four \
+                     nearest are drawn like that, and Path Traced shows particles."
+                }
+                false => "Soft balls. With Volume, it is air that really flows, which costs more.",
+            }));
+        }
         rows(
             ui,
             [(
@@ -77,6 +89,11 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
                 "How many times as large as usual each one is",
             )],
         );
+        if flows {
+            let about = "How fine it is. 2 takes about eight times as long as 1";
+            let (detail, usual) = (&mut new.detail, usual.detail);
+            rows(ui, [("Detail", detail, usual, limits::DETAIL, true, about)]);
+        }
         if kind.fills() {
             if kind != Kind::Dust {
                 flag(
@@ -104,14 +121,6 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
                     "How many times as long as usual each one lasts",
                 ),
                 (
-                    "Trail",
-                    &mut new.trail,
-                    usual.trail,
-                    limits::TRAIL,
-                    true,
-                    "How long the line behind each one is, in seconds",
-                ),
-                (
                     "Light",
                     &mut new.light,
                     usual.light,
@@ -121,27 +130,37 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
                 ),
             ],
         );
-        rows(
-            ui,
-            [
-                (
-                    "End Size",
-                    &mut new.end_size,
-                    usual.end_size,
-                    limits::END_SIZE,
-                    true,
-                    "How many times as large as at first each one is in the end",
-                ),
-                (
-                    "End Opacity",
-                    &mut new.end_opacity,
-                    usual.end_opacity,
-                    limits::PART,
-                    false,
-                    "How much of each one can still be seen in the end",
-                ),
-            ],
-        );
+        if !flows {
+            rows(
+                ui,
+                [
+                    (
+                        "Trail",
+                        &mut new.trail,
+                        usual.trail,
+                        limits::TRAIL,
+                        true,
+                        "How long the line behind each one is, in seconds",
+                    ),
+                    (
+                        "End Size",
+                        &mut new.end_size,
+                        usual.end_size,
+                        limits::END_SIZE,
+                        true,
+                        "How many times as large as at first each one is in the end",
+                    ),
+                    (
+                        "End Opacity",
+                        &mut new.end_opacity,
+                        usual.end_opacity,
+                        limits::PART,
+                        false,
+                        "How much of each one can still be seen in the end",
+                    ),
+                ],
+            );
+        }
         property(ui, "End Color", false, |ui| {
             let mut on = new.end_color.is_some();
             if check(ui, &mut on, "").changed() {
@@ -155,7 +174,7 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
     if !kind.fills() {
         section(ui, "Timing", |ui| {
             choice(ui, "Come", &mut new.timing, usual.timing, &TIMINGS);
-            if new.timing != Timing::Steady {
+            if new.timing != Timing::Steady && !flows {
                 rows(
                     ui,
                     [(
@@ -218,6 +237,15 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
             );
         });
         section(ui, "Collision", |ui| {
+            if flows {
+                ui.label(soft(match has_rays {
+                    true => "It goes around what is solid, but not around leaves and what glows.",
+                    false => {
+                        "This graphics card can't trace rays, so here it goes through everything."
+                    }
+                }));
+                return;
+            }
             choice(ui, "On Hit", &mut new.on_hit, usual.on_hit, &ON_HIT);
             if new.on_hit == OnHit::Bounce {
                 let about = "How much of their speed they keep";

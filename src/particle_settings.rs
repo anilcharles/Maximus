@@ -17,6 +17,7 @@ pub const DRAG: [f32; 2] = [0.0, 20.0];
 pub const SWIRL: [f32; 2] = [0.0, 5.0];
 pub const TRAIL: [f32; 2] = [0.0, 2.0];
 pub const END_SIZE: [f32; 2] = [0.0, 10.0];
+pub const DETAIL: [f32; 2] = [0.25, 2.0];
 pub const LIGHT: [f32; 2] = [0.0, 1000.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,6 +104,16 @@ pub struct ParticleSettings {
     pub end_opacity: f32,
     /// They are around the camera, wherever that is, instead of in their box.
     pub around_camera: bool,
+    /// Smoke and fire are air that flows instead of particles. See fluids.rs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub volume: bool,
+    /// How many times as fine as usual the cells of a volume are.
+    #[serde(skip_serializing_if = "is_one")]
+    pub detail: f32,
+}
+
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
 }
 
 impl Default for ParticleSettings {
@@ -126,6 +137,8 @@ impl Default for ParticleSettings {
             end_size: 1.0,
             end_opacity: 1.0,
             around_camera: false,
+            volume: false,
+            detail: 1.0,
         }
     }
 }
@@ -202,6 +215,7 @@ impl ParticleSettings {
             (self.light, LIGHT),
             (self.end_size, END_SIZE),
             (self.end_opacity, PART),
+            (self.detail, DETAIL),
         ];
         let colors = color.map(|part| (part, [0.0, 1.0]));
         let is_right = (numbers.iter().chain(&colors))

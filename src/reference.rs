@@ -193,6 +193,7 @@ impl Reference {
             time: frame.time,
             wind: (renderer.scene.sky)(frame.time).weather.wind(),
             camera: frame.camera.position,
+            toward: frame.camera.forward(),
         };
         let (device, queue) = (&gpu.device, &gpu.queue);
         let scene = &renderer.scene;
