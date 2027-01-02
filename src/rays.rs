@@ -42,7 +42,8 @@ pub struct World {
     /// The patches that stand in for meshes of leaves, if they do.
     stand_ins: Option<StandIns>,
     pub tlas: wgpu::Tlas,
-    /// Where each mesh starts, and whether it is seen from both sides.
+    /// Where each mesh starts, whether it is seen from both sides, and its first patch. Then how all
+    /// patches look.
     pub meshes: wgpu::Buffer,
     /// The moment that `follow` last placed the objects for. `None` if the scene was edited.
     placed: Option<f32>,
@@ -108,7 +109,8 @@ impl World {
     }
 
     /// Follows an edit of the scene. Unless everything was kept, whatever was bound to this
-    /// has to be bound again, and all objects placed again.
+    /// has to be bound again, and all objects placed again. Returns what the edit was for this: with simple
+    /// leaves, another material can replace them while everything else is kept.
     pub fn edit(
         &mut self,
         device: &wgpu::Device,
@@ -116,17 +118,19 @@ impl World {
         scene: &Scene,
         data: &SceneData,
         edit: Edit,
-    ) {
+    ) -> Edit {
         self.placed = None;
         // Nobody needs a mesh again that isn't in memory any more.
         self.resting
             .retain(|resting| resting.source.strong_count() > 0);
-        // Another material can give a mesh other patches, or none.
-        if edit == Edit::ReplacedMeshes || edit != Edit::Kept && self.is_simple() {
+        let other_leaves =
+            (self.stand_ins.as_mut()).is_some_and(|stand_ins| stand_ins.edit(device, queue, scene));
+        let edit = match edit {
+            Edit::Kept if other_leaves => Edit::Replaced,
+            edit => edit,
+        };
+        if edit == Edit::ReplacedMeshes || other_leaves {
             let known = std::mem::take(&mut self.blases);
-            if let Some(stand_ins) = &mut self.stand_ins {
-                stand_ins.edit(device, queue, scene);
-            }
             let (stand_ins, resting) = (self.stand_ins.as_ref(), &self.resting);
             self.blases = create_blases(device, queue, scene, data, &known, resting, stand_ins);
             self.rest(known);
@@ -135,6 +139,7 @@ impl World {
         if edit != Edit::Kept {
             self.tlas = create_tlas(device, scene);
         }
+        edit
     }
 
     /// Whether patches stand in for leaves.
@@ -389,9 +394,10 @@ struct StandIn {
 }
 
 impl StandIns {
-    /// Follows an edit. What didn't change is kept.
-    fn edit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) {
+    /// Follows an edit. What didn't change is kept. Returns true if anything did.
+    fn edit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene) -> bool {
         let leaves = voxels::leaves(scene);
+        let before = (self.made.len(), self.meshes.clone());
         (self.made).retain(|made| leaves.iter().any(|(_, subject)| *subject == made.subject));
         let mut new: Vec<Subject> = Vec::new();
         for (_, subject) in &leaves {
@@ -399,6 +405,7 @@ impl StandIns {
                 new.push(subject.clone());
             }
         }
+        let has_new = !new.is_empty();
         let mut encoder = device.create_command_encoder(&Default::default());
         let patches = voxels::patches(&new);
         for (subject, patches) in new.into_iter().zip(patches) {
@@ -426,6 +433,7 @@ impl StandIns {
                 self.meshes.insert(mesh, (place, firsts[place]));
             }
         }
+        has_new || before != (self.made.len(), self.meshes.clone())
     }
 
     fn blas(&self, mesh: usize) -> Option<&wgpu::Blas> {

@@ -1,4 +1,5 @@
-//! Voxel Trees: distant leaves drawn as voxels the size of a pixel, instead of as triangles with holes.
+//! Voxel Trees: distant leaves drawn as voxels the size of a pixel, instead of as triangles with holes. And
+//! Simple Leaves, which light rays hit instead of the real ones, made from the same voxels: see `Patches`.
 //!
 //! Each mesh of leaves becomes a list of small parts of its surface, all equally large, with a color and a
 //! direction. Any first part of that list is spread evenly over the whole plant. So each view takes as

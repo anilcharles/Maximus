@@ -15,7 +15,8 @@ the renderer: `cargo test -- --ignored`. They compare an edited scene with a new
 animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
 one that has the same values, a ball of each Shading Model and of glass in realtime with the path-traced one, and path-traced pictures with
 different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), also large ones and a thousand that overlap, mirrors show
-what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One draws textures
+what the path tracer shows and bounced light follows edits, also with demand-driven light probes. Two check that light bounces 100 m from the camera, and that simple leaves
+give nearly the same light as the real ones, also after edits and after the preview of a camera was drawn. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
 ends at the exact picture, and that its blotches stay calm while a scene plays. One checks that the processor draws the same as the graphics card, if it can: see [Path tracing on the processor](../rendering-experiments.md#path-tracing-on-the-processor). The one for pictures that stand still is only checked after `./get-denoiser.sh`. One

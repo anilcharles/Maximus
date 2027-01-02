@@ -165,7 +165,8 @@ struct Targets {
     /// Which images some of these read.
     images: wgpu::TextureView,
     /// Whether `lighting` reads the probes, or what stands in for them.
-    has_probes: bool,
+    /// Which probes it is bound to: see `Shared::probes_made`.
+    probes_made: u32,
     /// The same for the shadows of lamps.
     has_lamp_shadows: bool,
     /// What makes the picture larger, and the result.
@@ -295,6 +296,9 @@ struct Shared {
     probes: Option<Probes>,
     /// Only once it is needed.
     demand_pipeline: Option<wgpu::ComputePipeline>,
+    /// How many times there were new probes, to notice what is still bound to the ones before. More than one
+    /// picture shares them.
+    probes_made: u32,
     no_probes: probes::Textures,
     /// The same.
     reflections: Option<reflections::Pipelines>,
@@ -501,6 +505,7 @@ impl Renderer {
             linear_sampler,
             probes: None,
             demand_pipeline: None,
+            probes_made: 0,
             reflections: None,
             many_lights: None,
             world: None,
@@ -603,7 +608,8 @@ impl Renderer {
             self.targets.subsurface = None;
         }
         if let Some(world) = &mut shared.world {
-            world.edit(device, &self.queue, &self.scene, &shared.data, edit);
+            let edited = world.edit(device, &self.queue, &self.scene, &shared.data, edit);
+            edit = edited;
         }
         if let Some(pipelines) = &mut shared.many_lights {
             pipelines.graphs_replaced(device, self.scene.graphs.shader_code());
@@ -810,13 +816,12 @@ impl Renderer {
         let mut settings = settings;
         settings.switch("manylights", many_lights);
         // The shadows of lamps show single leaves.
-        let simple = bounces && settings.has("lightvoxels") && !many_lights;
-        if (self.shared.world.as_ref()).is_some_and(|world| world.is_simple() != simple) {
+        let simple = bounces && settings.has("simpleleaves") && !many_lights;
+        // A picture without rays, such as the preview of a camera, leaves those of the others alone.
+        let is_other = |world: &World| world.is_simple() != simple;
+        if (bounces || many_lights) && self.shared.world.as_ref().is_some_and(is_other) {
             self.shared.world = None;
             self.shared.probes = None;
-            self.shared.demand_pipeline = None;
-            // Everything that was bound to them is made again.
-            self.targets.has_probes = false;
         }
         if (bounces || many_lights) && self.shared.world.is_none() {
             let (device, data) = (&self.device, &self.shared.data);
@@ -833,11 +838,13 @@ impl Renderer {
         {
             let probes = Probes::new(&self.device, &self.scene, inputs);
             self.shared.probes = Some(probes);
+            self.shared.probes_made += 1;
         }
         let by_demand = bounces && settings.has("demandprobes");
-        if by_demand && self.shared.demand_pipeline.is_none() {
+        if by_demand {
             let shared = &mut self.shared;
-            shared.demand_pipeline = Some(probes::demand_pipeline(&self.device));
+            let pipeline = || probes::demand_pipeline(&self.device);
+            shared.demand_pipeline.get_or_insert_with(pipeline);
             shared.with_probes(|probes, inputs| probes.prepare_demand(&self.device, inputs));
         }
         if settings.has("lampshadows") && !self.shared.lamp_shadows.is_on() {
@@ -877,7 +884,7 @@ impl Renderer {
             || self.targets.sun.is_some() != virtual_shadows
             || self.targets.pyramid.is_some() != hides
             || self.targets.air.is_some() != has_air
-            || self.targets.has_probes != self.shared.probes.is_some()
+            || self.targets.probes_made != self.shared.probes_made
             || self.targets.has_lamp_shadows != self.shared.lamp_shadows.is_on()
             || other_lens
             || self.targets.lens.is_some() != lens::is_wanted(settings)
@@ -2240,7 +2247,7 @@ impl Targets {
             size,
             settings,
             images: shared.data.colors.clone(),
-            has_probes: shared.probes.is_some(),
+            probes_made: shared.probes_made,
             has_lamp_shadows: shared.lamp_shadows.is_on(),
             upscaler,
             gbuffer,
@@ -2960,7 +2967,7 @@ mod tests {
         let base = "none+sun+sky+shadows";
         let without = look(base);
         let exact = look(&format!("{base}+gi"));
-        let simple = look(&format!("{base}+gi+lightvoxels"));
+        let simple = look(&format!("{base}+gi+simpleleaves"));
         save_for_a_look(&exact, "simple-leaves-without");
         save_for_a_look(&simple, "simple-leaves-with");
         let (far, all) = (simple.difference(&exact), without.difference(&exact));
@@ -2968,20 +2975,56 @@ mod tests {
         println!("simple leaves: {far}, real ones again: {again}, no bounced light: {all}");
         assert!(far > 0.0 && far < 0.15 * all, "{far}, {all}");
         assert!(again < 0.05 * all, "{again}, {all}");
+        // The preview of a camera has no bounced light, and leaves that of the others alone.
+        let with_demand = format!("{base}+gi+demandprobes+simpleleaves");
+        let before = look(&with_demand);
+        let settings = Settings::parse(base).unwrap();
+        let mut side = renderer.side(SIZE, settings);
+        let small = Canvas::new(&gpu, SIZE);
+        let frame_of = |renderer: &Renderer, settings: &str| Frame {
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(renderer, 0.0)
+        };
+        let made = renderer.shared.probes_made;
+        renderer.swap(&mut side);
+        renderer.draw(&small.view, &frame_of(&renderer, base), None);
+        renderer.swap(&mut side);
+        renderer.draw(&canvas.view, &frame_of(&renderer, &with_demand), None);
+        assert_eq!(renderer.shared.probes_made, made);
+        assert!(canvas.read(&gpu).unwrap().difference(&before) < 0.05 * all);
         // An edit that gives the leaves another color, and one that takes trees away.
         for count in [15, 7] {
             document.objects.truncate(count);
             document.objects[3].color = [0.1, 0.1, 0.9];
             assert!((renderer.edit(scene(&document), 0.0)).is_ok());
             let frame = Frame {
-                settings: Settings::parse(&format!("{base}+gi+lightvoxels")).unwrap(),
+                settings: Settings::parse(&format!("{base}+gi+simpleleaves")).unwrap(),
                 ..frame(&renderer, 0.0)
             };
-            for _ in 0..40 {
+            for _ in 0..120 {
                 renderer.draw(&canvas.view, &frame, None);
             }
-            assert!(canvas.read(&gpu).unwrap().difference(&simple) > 0.0);
+            let edited = canvas.read(&gpu).unwrap();
+            let mut new = Renderer::new(&gpu, scene(&document), picture::FORMAT, size);
+            new.draw(&canvas.view, &frame, None);
+            let far = edited.difference(&canvas.read(&gpu).unwrap());
+            println!("after an edit: {far}");
+            // As much as with real leaves: see `bounced_light_follows_edits`.
+            assert!(far < 2.0, "{far}");
         }
+        // Everything else is kept when only the holes get another size, but not the simple leaves.
+        let mut with_holes = |cutoff: f32| {
+            let mut scene = scene(&document);
+            for object in &scene.objects {
+                if scene.meshes[object.mesh].is_loose() {
+                    scene.materials[object.material].images.cutoff = cutoff;
+                }
+            }
+            renderer.edit(scene, 0.0)
+        };
+        assert!(with_holes(0.5).is_ok());
+        assert!(matches!(with_holes(0.6), Ok(Edit::Replaced)));
+        assert!(matches!(with_holes(0.6), Ok(Edit::Kept)));
     }
 
     /// How far Many Lights is from the path tracer while the camera and some lamps move. They can show

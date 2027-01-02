@@ -55,7 +55,7 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "draw distant leaves as voxels the size of a pixel",
     ),
     (
-        "lightvoxels",
+        "simpleleaves",
         "with gi, light rays hit simple versions of leaves, made from voxels",
     ),
     (

@@ -2784,7 +2784,7 @@ pub fn why_not(technique: &str) -> &'static str {
     }
 }
 /// The techniques that need them.
-pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
+pub const NEEDS_RAYS: [&str; 4] = ["gi", "demandprobes", "simpleleaves", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
 pub const EXPLAINED: [Technique; 31] = [
@@ -2900,10 +2900,10 @@ pub const EXPLAINED: [Technique; 31] = [
                Close leaves, trunks, materials made of nodes and Virtual Shadows keep their meshes.",
     },
     Technique {
-        name: "lightvoxels",
-        title: "Voxel Light",
+        name: "simpleleaves",
+        title: "Simple Leaves",
         about: "Light that bounces sees simple leaves, made from voxels.",
-        more: "They cover as much as the real ones and have no holes, so rays find them sooner. Only with \
+        more: "They cover as much as the real ones and have no holes, so rays find them sooner. Leaves with materials made of nodes stay as they are. Only with \
                Bounced Light and without Many Lights, whose shadows show single leaves.",
     },
     Technique {

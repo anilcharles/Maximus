@@ -188,7 +188,8 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
     }
     let object = objects[found.instance_custom_data];
     let material = materials[object.material];
-    // x: the first index, y: the first vertex, z: 1 if it is seen from both sides
+    // x: the first index, y: the first vertex, z: 1 if it is seen from both sides,
+    // w: its first patch, or 0 if it has none
     let mesh = meshes[object.mesh];
     if mesh.w != 0u {
         hit_patch(object, material, mesh.w + found.primitive_index, origin, direction, found.t, hit);
