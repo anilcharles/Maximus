@@ -100,6 +100,7 @@ impl Document {
                     }
                     Asset::Code(id) => self.script_mut(id)?.folder.clone_from(folder),
                     Asset::Sound(id) => self.sound_mut(id)?.folder.clone_from(folder),
+                    Asset::Screen(id) => self.screen_mut(id)?.folder.clone_from(folder),
                     Asset::Attenuation(id) => {
                         self.attenuation_mut(id)?.folder.clone_from(folder);
                     }
@@ -123,6 +124,7 @@ impl Document {
             Asset::Code(id) => self.script(id)?.folder.as_deref(),
             Asset::Sound(id) => self.sound(id)?.folder.as_deref(),
             Asset::Attenuation(id) => self.attenuation(id)?.folder.as_deref(),
+            Asset::Screen(id) => self.screen(id)?.folder.as_deref(),
             Asset::Reusable(id) => self.reusable(id)?.folder.as_deref(),
             Asset::File(id) => self.file(id)?.folder.as_deref(),
             Asset::Shape(_) | Asset::Group(_) => None,
@@ -157,7 +159,7 @@ impl Document {
                         }
                     )*};
                 }
-                refile!(materials images reusables files scripts sounds attenuations);
+                refile!(materials images reusables files scripts sounds attenuations screens);
             }
         }
     }
@@ -172,7 +174,7 @@ impl Document {
                 })*
             };
         }
-        count!(materials images reusables files scripts sounds attenuations)
+        count!(materials images reusables files scripts sounds attenuations screens)
     }
 }
 

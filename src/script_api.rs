@@ -32,6 +32,9 @@ pub trait Script: Settings {
     fn __died(&mut self, _who: Object) {}
 
     #[doc(hidden)]
+    fn __pressed(&mut self, _screen: &str, _button: &str) {}
+
+    #[doc(hidden)]
     fn __is_game() -> bool
     where
         Self: Sized,
@@ -1510,6 +1513,9 @@ macro_rules! game {
             fn __died(&mut self, who: $crate::Object) {
                 $crate::Game::died(self, who);
             }
+            fn __pressed(&mut self, screen: &str, button: &str) {
+                $crate::Game::pressed(self, screen, button);
+            }
             fn __is_game() -> bool {
                 true
             }
@@ -1529,6 +1535,12 @@ pub trait Game {
     /// When an object dies, just before it is gone.
     #[allow(unused_variables)]
     fn died(&mut self, who: Object) {}
+
+    /// When a button of a screen is pressed, or a slider or a switch is changed, also while the game waits.
+    /// Both are names. What a slider or a switch is set to is a remembered value: `recall`.
+    /// `"Esc"` is the button if the player closed the screen.
+    #[allow(unused_variables)]
+    fn pressed(&mut self, screen: &str, button: &str) {}
 }
 
 /// Makes a reusable object with this name, in a place. Without one, it copies the object of the scene
@@ -1651,10 +1663,35 @@ pub fn forget(name: &str) {
     saved(3, name);
 }
 
+// ---------------------------------------------------------------- Screens
+
+/// Menus and health bars, by their names in the assets. They show what `remember` keeps, and sliders and
+/// switches in them change it.
+pub mod screen {
+    use super::host;
+
+    pub fn open(name: &str) {
+        ask(0, name);
+    }
+
+    pub fn close(name: &str) {
+        ask(1, name);
+    }
+
+    pub fn is_open(name: &str) -> bool {
+        ask(2, name) != 0
+    }
+
+    fn ask(what: u32, name: &str) -> u32 {
+        unsafe { host::screen(what, name.as_ptr(), name.len() as u32) }
+    }
+}
+
 // ---------------------------------------------------------------- Saved games
 
 /// Saves the game under a name, such as `"Slot 1"`, and returns if that worked. What `remember` and `count`
-/// know is saved, and which scene it is. Right after `load_scene` or `next_scene`, that is the next one. It is still there when the game is closed and started again.
+/// know is saved, and the scene, which is the next one right after `load_scene` or `next_scene`. It is still there
+/// when the game is closed and started again.
 ///
 /// Where things are is not saved by itself. Remember what matters, and look for it in `start`:
 ///
@@ -1720,8 +1757,8 @@ impl SavedGame {
     }
 }
 
-/// Keeps a value for good, such as a record or what the player chose. It belongs to no saved game: loading
-/// one doesn't change it, and it is there in every later game.
+/// Keeps a value for good, such as a record or what the player chose. It is there in
+/// every later game, whatever is loaded.
 ///
 /// ```
 /// keep("record", kept::<i32>("record").max(self.points));
@@ -2105,8 +2142,7 @@ impl Object {
     }
 
     /// Plays an animation once and stays as it is at its end, such as for lying down. If it
-    /// plays already, it goes on, and at its end it stays there. To see it again, play something else
-    /// before, or use `play_once`.
+    /// plays already, it goes on, and at its end it stays there. To see it again, play something else before.
     pub fn play_and_stay(self, animation: &str, fade: f32) -> bool {
         self.animate(1, animation, fade, 0.0)
     }
@@ -2245,9 +2281,8 @@ impl Object {
         unsafe { host::particles(self.0, 2, 0.0) };
     }
 
-    /// Remembers something about this object, such as a door that is open. Each object of a scene has its own,
-    /// and finds it again when the scene starts again with what is remembered: after `load_game`, or when the
-    /// player comes back to it. What was made while the game runs is not there then, so it remembers nothing.
+    /// Remembers something about this object, such as a door that is open. It finds it again after
+    /// `load_game`, or when the player comes back to the scene. What was made while the game runs remembers nothing.
     ///
     /// ```
     /// me.remember("open", true);
@@ -2917,6 +2952,8 @@ mod host {
         pub fn mouse(out: *mut f32);
         pub fn controller(out: *mut f32);
         pub fn look_speed(speed: f32);
+        /// `what` is 0 to open one, 1 to close it, and 2 to ask if it is open.
+        pub fn screen(what: u32, name: *const u8, length: u32) -> u32;
         pub fn follow(object: u32, distance: f32, height: f32, side: f32);
         pub fn camera(x: f32, y: f32, z: f32, at_x: f32, at_y: f32, at_z: f32);
         pub fn seen(what: u32, out: *mut f32);
@@ -3264,6 +3301,21 @@ extern "C" fn maximus_step(dt: f32) {
         if !script.gone.get() && script.started.get() && !LEAVES.get() {
             runs(script.object);
             script.script.borrow_mut().update(script.object, dt);
+        }
+    }
+    do_later();
+}
+
+/// A button of a screen was pressed. The names are in the text from `maximus_room`.
+#[unsafe(no_mangle)]
+extern "C" fn maximus_pressed() {
+    let text = TEXT.with_borrow(|text| String::from_utf8_lossy(text).into_owned());
+    let (screen, button) = text.split_once('\u{1}').unwrap_or_default();
+    start_new();
+    for script in all().iter().filter(|script| script.kind.is_game) {
+        if script.started.get() && !LEAVES.get() {
+            runs(script.object);
+            script.script.borrow_mut().__pressed(screen, button);
         }
     }
     do_later();

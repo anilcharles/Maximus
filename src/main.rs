@@ -138,6 +138,12 @@ mod scene_tabs;
 mod scenery_tools;
 mod scenery_ui;
 mod scenes;
+mod screen_canvas;
+mod screen_play;
+mod screen_tools;
+
+mod screen_ui;
+mod screens;
 mod script_tools;
 mod scripts;
 mod settings;
@@ -665,6 +671,17 @@ impl App {
     /// would be held forever.
     fn game_button(&mut self, button: Button, pressed: bool) {
         let is_free = self.editor.gives_keys_to_game() && !self.editor.is_typing(&self.interface);
+        if pressed && !self.editor.is_typing(&self.interface) && self.editor.screen_by_key(button) {
+            self.editor
+                .uses_controller(matches!(button, Button::Pad(_)));
+            return;
+        }
+        if pressed && is_free && self.editor.is_screen_asking() {
+            self.editor
+                .uses_controller(matches!(button, Button::Pad(_)));
+            self.editor.screen_key(button);
+            return;
+        }
         if let Some(game) = &mut self.editor.game
             && (is_free || !pressed)
         {
@@ -705,7 +722,12 @@ impl App {
                     // The game that goes on with it must not get it too.
                     continue;
                 }
-            } else if pad == Pad::Start && self.editor.player.is_some() {
+            } else if pad == Pad::Start && counts && self.editor.open_pause_screen() {
+                continue;
+            } else if pad == Pad::Start
+                && self.editor.player.is_some()
+                && !self.editor.is_screen_asking()
+            {
                 if counts {
                     self.stop_flying();
                 }
@@ -722,6 +744,18 @@ impl App {
                     Way::Down => egui::Key::ArrowDown,
                     Way::Left => egui::Key::ArrowLeft,
                     Way::Right => egui::Key::ArrowRight,
+                });
+            }
+            return;
+        }
+        if self.editor.is_screen_asking() {
+            if let Some(way) = self.controllers.lead(dt) {
+                self.editor.uses_controller(true);
+                self.editor.move_in_screen(match way {
+                    Way::Up => egui::vec2(0.0, -1.0),
+                    Way::Down => egui::vec2(0.0, 1.0),
+                    Way::Left => egui::vec2(-1.0, 0.0),
+                    Way::Right => egui::vec2(1.0, 0.0),
                 });
             }
             return;
@@ -983,12 +1017,15 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(key) = event.physical_key
                     && !event.repeat
                 {
-                    self.flying_key(key, event.state == ElementState::Pressed);
+                    let pressed = event.state == ElementState::Pressed;
+                    if !(pressed && self.editor.screen_by_key(Button::Key(key))) {
+                        self.flying_key(key, pressed);
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key
-                    && !event.repeat
+                    && (!event.repeat || self.editor.slides_with(key))
                 {
                     let pressed = event.state == ElementState::Pressed;
                     match key {

@@ -37,6 +37,7 @@ use crate::{
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
     reusable::Reusable,
     scene::{Beam, Character, Held, Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    screens::ScreenAsset,
     scripts::{AttachedScript, ScriptAsset},
     shared::WITH_SHARED,
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
@@ -1034,6 +1035,9 @@ pub struct Document {
     /// How the project is given to players.
     #[serde(default, skip_serializing_if = "ExportSettings::is_plain")]
     pub export: Arc<ExportSettings>,
+    /// What players see over the game, for all scenes of the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<Arc<ScreenAsset>>,
     /// The code files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<Arc<ScriptAsset>>,
@@ -1086,6 +1090,7 @@ impl Default for Document {
             files: Vec::new(),
             sounds: Vec::new(),
             attenuations: Vec::new(),
+            screens: Vec::new(),
             mixer: Arc::new(Mixer::starter()),
             export: Arc::default(),
             scripts: Vec::new(),
@@ -1320,6 +1325,7 @@ impl Document {
         self.check_clips()?;
         self.check_scripts()?;
         self.check_sounds()?;
+        self.check_screens()?;
         self.check_mixer()?;
         self.check_reusables()?;
         self.check_materials()?;
@@ -3711,6 +3717,8 @@ mod tests {
             mixer: _,
             // For export_game.
             export: _,
+            // For change_screens.
+            screens: _,
             // For change_folders.
             object_folders: _,
             asset_folders: _,

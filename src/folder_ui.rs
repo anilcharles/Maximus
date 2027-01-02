@@ -279,6 +279,7 @@ impl Editor {
                     | Asset::File(_)
                     | Asset::Reusable(_)
                     | Asset::Sound(_)
+                    | Asset::Screen(_)
                     | Asset::Attenuation(_)
             )
         );

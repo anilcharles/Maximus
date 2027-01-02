@@ -188,6 +188,11 @@ impl Editor {
         Some(&self.scenes.others[self.scenes.other(place)?].document.name)
     }
 
+    /// The same as a text, for menus and lists.
+    pub fn scene_called(&self, place: usize) -> String {
+        self.scene_name(place).unwrap_or_default().into()
+    }
+
     /// What saved games know a scene by.
     pub fn scene_number(&self, place: usize) -> u64 {
         let other = self.scenes.other(place);
@@ -510,6 +515,7 @@ impl Editor {
                         self.material_tabs(ui);
                         self.code_tabs(ui);
                         self.cue_tabs(ui);
+                        self.screen_tabs(ui);
                     });
                 });
         });
@@ -589,7 +595,7 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 heading(ui, &question);
-                ui.label(soft("Its objects and its own materials go too. Code, sounds and reusable objects stay in the other scenes. This can't be undone."));
+                ui.label(soft("Its objects and its own materials go too. Code, sounds, screens and reusable objects stay in the other scenes. This can't be undone."));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let delete = wide_button(ui, icons::CLOSE, "Delete", true, 90.0).clicked();
