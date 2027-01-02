@@ -1,6 +1,6 @@
 //! A scene's data on the graphics card.
 
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, ops::Range, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -32,6 +32,21 @@ pub struct ObjectData {
     /// How many vertices after each one it is as it was in the previous frame. 0 if it doesn't bend.
     before: u32,
     random: f32,
+}
+
+/// What can be drawn instead of an object's mesh. Must match `StandIn` in common.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct StandIn {
+    /// A ball around what its voxels are made from.
+    pub center: [f32; 3],
+    pub radius: f32,
+    /// Which of `Impostors`, and which voxels, counted from 1. 0 is none.
+    pub impostor: u32,
+    pub voxels: u32,
+    /// The smallest pixels that they are drawn for, without its scale. See `finest` in voxels.rs.
+    pub finest: f32,
+    pub padding: u32,
 }
 
 /// Must match `Decal` in decal.wgsl.
@@ -127,8 +142,10 @@ pub struct SceneData {
     /// The most pixels on each side of `colors` and `values`.
     largest_image: u32,
     pub objects: wgpu::Buffer,
-    /// For each object, which of `Impostors` can be drawn instead, counted from 1. 0 is none.
+    /// A `StandIn` for each object.
     pub stand_ins: wgpu::Buffer,
+    /// A copy of them, because impostors and voxels each know only their part.
+    stand_in_copy: RefCell<Vec<StandIn>>,
     pub materials: wgpu::Buffer,
     /// The settings of materials with nodes.
     pub parameters: wgpu::Buffer,
@@ -378,7 +395,12 @@ impl Changing {
             .collect();
         Self {
             objects: gfx::buffer(device, "objects", &object_copy, usage),
-            stand_ins: gfx::buffer(device, "stand-ins", &vec![0u32; object_copy.len()], usage),
+            stand_ins: gfx::buffer(
+                device,
+                "stand-ins",
+                &vec![StandIn::zeroed(); object_copy.len()],
+                usage,
+            ),
             materials: gfx::buffer(device, "materials", &material_data(scene, time), usage),
             parameters: gfx::buffer(device, "parameters", &scene.graphs.parameters, usage),
             lights: gfx::buffer(device, "lights", &light_data(scene, time), usage),
@@ -422,6 +444,7 @@ impl SceneData {
             virtual_textures: None,
             largest_image,
             stand_ins,
+            stand_in_copy: RefCell::new(vec![StandIn::zeroed(); object_copy.len()]),
             image_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("images"),
                 address_mode_u: wgpu::AddressMode::Repeat,
@@ -609,6 +632,8 @@ impl SceneData {
             let new = Changing::new(device, scene, &self.meshes, &batches, time);
             self.objects = new.objects;
             self.stand_ins = new.stand_ins;
+            let none = vec![StandIn::zeroed(); new.object_copy.len()];
+            self.stand_in_copy = RefCell::new(none);
             self.materials = new.materials;
             self.parameters = new.parameters;
             self.lights = new.lights;
@@ -637,6 +662,27 @@ impl SceneData {
         write(queue, &self.decals, &decal_data(scene, time));
         write(queue, &self.waters, &water_data(scene, time, time));
         Edit::Kept
+    }
+
+    /// Says which impostor can be drawn instead of each object.
+    pub fn set_impostors(&self, queue: &wgpu::Queue, impostors: &[u32]) {
+        let mut all = self.stand_in_copy.borrow_mut();
+        for (stand_in, impostor) in all.iter_mut().zip(impostors) {
+            stand_in.impostor = *impostor;
+        }
+        queue.write_buffer(&self.stand_ins, 0, bytemuck::cast_slice(&all));
+    }
+
+    /// Says which voxels can be drawn instead of each object, with everything but the impostor.
+    pub fn set_voxels(&self, queue: &wgpu::Queue, voxels: &[StandIn]) {
+        let mut all = self.stand_in_copy.borrow_mut();
+        for (stand_in, voxels) in all.iter_mut().zip(voxels) {
+            *stand_in = StandIn {
+                impostor: stand_in.impostor,
+                ..*voxels
+            };
+        }
+        queue.write_buffer(&self.stand_ins, 0, bytemuck::cast_slice(&all));
     }
 
     /// True if only some meshes are whole.

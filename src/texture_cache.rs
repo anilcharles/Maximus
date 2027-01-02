@@ -15,7 +15,7 @@ use std::{
 use image::RgbaImage;
 
 /// The start of every file. Change it when images are made or compressed in another way.
-const VERSION: &[u8; 8] = b"MXBC7 01";
+const VERSION: &[u8; 8] = b"MXBC7 02";
 const EXTENSION: &str = "bc7";
 /// The most bytes that all files take. The ones that weren't used for the longest time go first.
 const MOST_BYTES: u64 = 2 << 30;

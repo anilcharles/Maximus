@@ -2787,7 +2787,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 29] = [
+pub const EXPLAINED: [Technique; 30] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2893,6 +2893,13 @@ pub const EXPLAINED: [Technique; 29] = [
                every meter keep their meshes.",
     },
     Technique {
+        name: "voxeltrees",
+        title: "Voxel Trees",
+        about: "Draws distant leaves as voxels the size of a pixel.",
+        more: "Trees keep their full shape far away, and the leaves need no images with holes there. \
+               Close leaves, trunks, materials made of nodes and Virtual Shadows keep their meshes.",
+    },
+    Technique {
         name: "virtualshadows",
         title: "Virtual Shadows",
         about: "Sharp shadows of the sun, close to the camera and far away.",
@@ -2921,7 +2928,7 @@ pub const EXPLAINED: [Technique; 29] = [
         title: "Occlusion Culling",
         about: "Skips objects that are hidden behind others.",
         more: "Draws what the last frame showed, then compares everything else with that. The \
-               picture stays the same. Virtualized Geometry doesn't use it.",
+               picture stays the same. Virtualized Geometry and Voxel Trees don't use it.",
     },
     Technique {
         name: "contactshadows",

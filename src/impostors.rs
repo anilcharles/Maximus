@@ -490,8 +490,7 @@ impl Impostors {
             .map(|object| look(inputs.scene, object).and_then(|look| ready.get(&look).copied()))
             .map(|number| number.unwrap_or(0))
             .collect();
-        let bytes = bytemuck::cast_slice(&stand_ins);
-        inputs.queue.write_buffer(&inputs.data.stand_ins, 0, bytes);
+        inputs.data.set_impostors(inputs.queue, &stand_ins);
     }
 
     /// Takes the next few pictures, or all that are missing.

@@ -204,6 +204,13 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
             }
         }
         let own = now - began + STEP * 0.5;
+        // Scripts ask where the camera is, to aim for example.
+        if let (Some(game), Some(physics)) = (&mut ahead.game, &ahead.physics)
+            && game.moves_camera()
+        {
+            let camera = game.camera(physics, own);
+            game.see(camera);
+        }
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
         if let Some(game) = &mut ahead.game {
             let here = now - began;
@@ -789,6 +796,31 @@ impl Script for Lift {
         assert!(editor.document.objects.last().unwrap().scripts.is_empty());
         call(&mut editor, "undo", json!({})).unwrap();
         assert!(editor.document == undo);
+    }
+
+    #[test]
+    fn scripts_see_where_the_camera_that_follows_is() {
+        let mut editor = editor();
+        let code = "use maximus::*;\n\nscript! { pub struct Aim {} }\n\nimpl Script for Aim {\n    \
+                    fn start(&mut self, me: Object) { camera::follow(me, 3.0, 1.0); }\n    \
+                    fn update(&mut self, me: Object, dt: f32) {\n        \
+                    me.set_position(me.position() + Vec3::X * 4.0 * dt);\n        \
+                    log((camera::position() - me.position()).length().round());\n    }\n}\n";
+        call(
+            &mut editor,
+            "change_code",
+            json!({ "file": "aim.rs", "code": code }),
+        )
+        .unwrap();
+        let cube =
+            json!({ "objects": [{ "shape": "cube", "name": "Aim", "position": [0, 20, 0] }] });
+        call(&mut editor, "add_objects", cube).unwrap();
+        let give = json!({ "objects": ["Aim"], "file": "aim.rs" });
+        call(&mut editor, "change_scripts", give).unwrap();
+        let end = call(&mut editor, "try_game", json!({ "seconds": 5 })).unwrap();
+        let said = end["console"].as_array().unwrap();
+        // 3 m behind it and 1 m above, also after it moved 20 m.
+        assert_eq!(said.last().unwrap(), "3", "{end}");
     }
 
     #[test]
