@@ -445,13 +445,14 @@ impl WindowTarget {
         Some((rate + 500) / 1000)
     }
 
-    /// Starts or stops timing frames.
-    pub fn time_frames(&mut self, times: bool) {
+    /// Starts or stops timing frames. Returns false if that isn't possible.
+    pub fn time_frames(&mut self, times: bool) -> bool {
         if !times {
             self.timer = None;
         } else if self.timer.is_none() {
             self.timer = FrameTimer::new(&self.gpu);
         }
+        self.timer.is_some() == times
     }
 
     pub fn follow_memory(&self, memory: &mut MemoryUse) {

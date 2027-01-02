@@ -431,6 +431,8 @@ pub struct Renderer {
     pub idle: Vec<Idle>,
     /// The techniques that had something to do since the scene was edited, as in `Settings::bits`.
     needed: u32,
+    /// Techniques are only switched to measure them, which isn't remembered in `needed`.
+    pub is_trying: bool,
     /// Nothing is drawn where the sky would be.
     hides_sky: bool,
     /// How many times the scene was edited.
@@ -449,6 +451,8 @@ pub struct Renderer {
     known_shadows: Option<FarShadows>,
     /// Whether this frame draws clusters instead of whole meshes.
     clustered: bool,
+    /// It was to do so, but clusters are still made.
+    makes_clusters: bool,
     /// Whether this frame draws impostors.
     flat: bool,
     /// Whether this frame draws distant leaves as voxels.
@@ -573,6 +577,7 @@ impl Renderer {
             facts: Facts::of(&scene),
             idle: Vec::new(),
             needed: 0,
+            is_trying: false,
             device: device.clone(),
             queue: gpu.queue.clone(),
             scene,
@@ -611,6 +616,7 @@ impl Renderer {
             planned_shadows: None,
             known_shadows: None,
             clustered: false,
+            makes_clusters: false,
             flat: false,
             voxelized: false,
             detail: 0.0,
@@ -1450,7 +1456,7 @@ impl Renderer {
             let bit = Settings::bit(name).expect("a known technique");
             if !is_idle(name) {
                 // Each camera has its own lens, and previews of others are drawn in between.
-                if *name != "depthoffield" {
+                if *name != "depthoffield" && !self.is_trying {
                     self.needed |= bit;
                 }
             } else if self.needed & bit == 0 {
@@ -1581,7 +1587,10 @@ impl Renderer {
             shadows.draw_pages(&self.shadow_inputs(), now, all, &mut profiler);
             self.shared.virtual_shadows = Some(shadows);
         }
-        self.clustered = frame.settings.has("virtualizedgeometry") && self.prepare_clusters();
+        let clusters = frame.settings.has("virtualizedgeometry");
+        self.clustered = clusters && self.prepare_clusters();
+        let virtualized = self.shared.virtualized.as_ref();
+        self.makes_clusters = clusters && virtualized.is_some_and(|all| all.is_making());
         self.flat = frame.settings.has("impostors");
         if self.flat {
             self.take_pictures();
@@ -2166,6 +2175,16 @@ impl Renderer {
             virtualized.fit(device, &shared.data, self.targets.size);
         }
         is_ready
+    }
+
+    /// False while something that the last frame was to use is still made in the background.
+    pub fn is_ready(&self) -> bool {
+        let shared = &self.shared;
+        let voxels = shared.voxels.as_ref().filter(|_| self.voxelized);
+        let impostors = shared.impostors.as_ref().filter(|_| self.flat);
+        !self.makes_clusters
+            && voxels.is_none_or(VoxelTrees::is_ready)
+            && impostors.is_none_or(|impostors| impostors.is_ready(&shared.data))
     }
 
     /// Chooses the probes to light in this frame. The first time, lights all of them.

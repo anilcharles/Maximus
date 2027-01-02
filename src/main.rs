@@ -149,6 +149,7 @@ mod script_tools;
 mod scripts;
 mod sculpt;
 mod sculpt_ui;
+mod setting_costs;
 mod settings;
 mod shadows;
 mod shared;
@@ -512,6 +513,12 @@ impl App {
         let size = (!self.editor.is_tab_open()).then_some(size);
         let mut settings = self.editor.settings;
         settings.frames = self.editor.shown_frames();
+        if let Some(switched) = self.editor.measured_settings(Instant::now()) {
+            settings = switched;
+            // Made-up pictures would take time of the graphics card too.
+            settings.frames = 1;
+        }
+        target.renderer.is_trying = self.editor.measuring.is_some();
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
@@ -532,13 +539,17 @@ impl App {
         self.editor.can_hdr = target.show_brighter(self.editor.hdr, self.editor.hdr_limit);
         let is_measured = self.editor.measured_since.is_some();
         let times = self.editor.show_frame_rate || self.editor.shows_costs() || is_measured;
-        target.time_frames(times);
+        if !target.time_frames(times) && self.editor.measuring.take().is_some() {
+            let text = "This graphics card can't tell how long it works.";
+            self.editor.say(Level::Warning, text);
+        }
         let shown = target.show(&frame, picture, size, path_trace, is_static);
         // Nothing has to be shown again until the person or an AI tool does something.
         let is_busy = target.is_making_still()
             || target.is_catching_up()
             || self.editor.pictures.is_drawing()
             || self.editor.walk.is_moving()
+            || self.editor.measuring.is_some()
             || self.editor.hearing.is_previewing()
             || self.editor.hearing.rings()
             || self.editor.flying && !self.keys.is_empty()
@@ -553,7 +564,9 @@ impl App {
             self.sleeps_until = Some(self.sleeps_until.map_or(soon, |until| until.max(soon)));
         }
         self.editor.path_samples = target.path_samples();
-        self.editor.idle.clone_from(&target.renderer.idle);
+        if self.editor.measuring.is_none() {
+            self.editor.idle.clone_from(&target.renderer.idle);
+        }
         // It is gone after it failed.
         self.editor.can_dlss = target.renderer.has_dlss();
         let most_frames = target.renderer.most_frames();
@@ -592,8 +605,11 @@ impl App {
             if path_trace.is_some() {
                 self.editor.frame_rate.forget_work();
             } else if let Some(work) = target.work_time() {
-                self.editor.frame_rate.worked(work.whole);
-                self.editor.costs.add(&work);
+                if self.editor.measuring.is_none() {
+                    self.editor.frame_rate.worked(work.whole);
+                }
+                let is_ready = target.renderer.is_ready();
+                self.editor.timed(&work, is_ready, Instant::now());
             }
         } else {
             self.editor.frame_rate = FrameRate::default();
