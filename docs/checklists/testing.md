@@ -26,8 +26,9 @@ work with a software graphics card, though not all of them with the one of Windo
 failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_are_sharp_far_away`,
 `exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
-Two more check upscaling: that it comes closer to a picture with 16 times as many pixels, and that it keeps a
-detailed sky sharp.
+Three more check upscaling: that it comes closer to a picture with 16 times as many pixels, that it keeps a
+detailed sky sharp, and that finer images of materials make it sharper, as DLSS gets them. On a GeForce RTX graphics card, they check NVIDIA DLSS too:
+`./get-dlss.sh`, then `cargo test --features dlss -- --ignored upscaling`.
 One checks that upright lines stay upright in a camera that looks up, and one that a 360° picture shows every side.
 
 Do these by hand:

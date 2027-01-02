@@ -29,6 +29,17 @@ On Linux, lavapipe is often in the package `mesa-vulkan-drivers`. `--reference -
 Binaural sound and sounds that come back from walls need [Steam Audio](https://valvesoftware.github.io/steam-audio).
 `./get-steam-audio.sh` puts it into `target/steam-audio`. Without it, sounds come from their side.
 
+NVIDIA DLSS can do the upscaling on a GeForce RTX graphics card.
+Its files are not open source, so they are neither in this repository nor in a release, and a build has it only when asked.
+It needs Linux or Windows, and libclang (`libclang-dev`, or LLVM on Windows). By using it, you agree to
+[NVIDIA's license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt). Never pass on a build that contains it, before
+what [Upscaling](docs/rendering-experiments.md#nvidia-dlss) lists is done.
+
+```sh
+./get-dlss.sh                                # puts DLSS into target/dlss
+cargo run --release --features dlss
+```
+
 Last Light is a small maze game. Its stones and figures are made by a script, and it downloads the
 surfaces, rocks, fire pits, a barrel and a crate from [Poly Haven](https://polyhaven.com). The script needs Pillow. If Python can't check the
 certificate of the download on a Mac, set `SSL_CERT_FILE=/etc/ssl/cert.pem`.
@@ -221,6 +232,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/reflections.rs` | Mirroring what else is in the picture |
 | `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling, with MetalFX or `shaders/upscale.wgsl` |
+| `src/dlss.rs`, `src/dlss/ngx.rs` | NVIDIA DLSS: its modes, and upscaling with it. Only with `--features dlss` |
 | `src/window_target.rs` | Showing the editor and the scene in the window, and drawing previews and pictures |
 | `src/ui_painter.rs` | Drawing the editor's interface with `wgpu` |
 | `src/last_light.rs` | Playing Last Light: walking, embers, shades and the camera behind the traveller |
@@ -233,7 +245,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
 | `src/picture.rs` | Saving and comparing pictures |
-| `get-denoiser.sh`, `get-cpu-renderer.sh`, `get-steam-audio.sh` | Downloading Open Image Denoise, what the processor needs to follow light, and Steam Audio |
+| `get-denoiser.sh`, `get-cpu-renderer.sh`, `get-steam-audio.sh`, `get-dlss.sh` | Downloading Open Image Denoise, what the processor needs to follow light, Steam Audio, and NVIDIA DLSS |
 | `src/processor.rs` | Opening the processor as if it were a graphics card |
 | `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |

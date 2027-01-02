@@ -13,6 +13,7 @@ use crate::{
     camera::{Camera, NEAR},
     cloth::Breeze,
     decals::{self, Decals},
+    dlss::{self, Dlss},
     environment::Panorama,
     exposure::{self, Exposure, Meter},
     film,
@@ -216,7 +217,9 @@ struct Targets {
 /// What makes a small picture large.
 enum Upscales {
     MetalFx(Upscaler),
-    /// Where there is no MetalFX.
+    /// Only if it is asked for.
+    Dlss(Box<dlss::Scaler>),
+    /// Where there is none of these.
     Own(upscaler::Own),
 }
 
@@ -269,6 +272,7 @@ pub struct Shown {
 
 /// What stays the same when the size of the picture changes.
 struct Shared {
+    dlss: Option<Dlss>,
     data: SceneData,
     panorama: Panorama,
     frame_buffer: wgpu::Buffer,
@@ -281,8 +285,10 @@ struct Shared {
     cluster_bindings: wgpu::BindGroup,
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
-    /// Only made where MetalFX is missing.
+    /// Only made where MetalFX and DLSS are missing or not used.
     upscale_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
+    /// Only for DLSS.
+    sky_motion: std::sync::OnceLock<wgpu::RenderPipeline>,
     lighting_pipeline: wgpu::ComputePipeline,
     film: film::Pipelines,
     exposure: exposure::Pipelines,
@@ -367,6 +373,9 @@ pub struct Renderer {
     shown_at: Option<std::time::Instant>,
     targets: Targets,
     output_size: UVec2,
+    /// In place of `detail_of_images`.
+    #[cfg(test)]
+    image_pixel: Option<f32>,
     previous: Option<Previous>,
     number: u32,
     /// What the scene has for techniques to work on.
@@ -470,11 +479,13 @@ impl Renderer {
         let (clusters, cluster_bindings) =
             create_clusters(device, &cluster_pipeline, &frame_buffer, &data);
         let shared = Shared {
+            dlss: gpu.dlss.clone(),
             clusters,
             cluster_pipeline,
             cluster_bindings,
             gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
             upscale_pipeline: Default::default(),
+            sky_motion: Default::default(),
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
@@ -539,6 +550,8 @@ impl Renderer {
             shown_at: None,
             gbuffer_pipelines,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, extra),
+            #[cfg(test)]
+            image_pixel: None,
             output_size: size,
             shared,
             previous: None,
@@ -874,6 +887,7 @@ impl Renderer {
             || known.scale != settings.scale
             || known.has("subsurface") != settings.has("subsurface")
             || known.has("upscaling") != settings.has("upscaling")
+            || known.dlss != settings.dlss
         {
             let extra = Extra::of(&self.scene.graphs);
             let size = self.output_size;
@@ -1202,7 +1216,7 @@ impl Renderer {
                 sky.weather.cloud_height,
                 0.0,
             ),
-            wind: sky.weather.wind().extend(previous.time).extend(0.0),
+            wind: (sky.weather.wind().extend(previous.time)).extend(self.detail_of_images()),
             look: self.look(&sky, film_tone, frame),
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
@@ -1720,6 +1734,30 @@ impl Renderer {
             };
             commands.push(upscaler.encode(&self.device, &input));
         }
+        if matches!(&self.targets.upscaler, Some((Upscales::Dlss(_), _))) {
+            self.add_sky_motion(encoder, &mut profiler);
+        }
+        if let Some((Upscales::Dlss(scaler), output)) = &mut self.targets.upscaler {
+            let input = upscaler::Input {
+                color: &self.targets.hdr,
+                depth: &self.targets.depth,
+                motion: &self.targets.gbuffer[2],
+                output,
+                size: self.targets.size,
+                jitter,
+                reset,
+            };
+            // As with MetalFX.
+            let upscaling = scaler.encode(encoder, &input);
+            if upscaling.is_none() {
+                // From the next picture on, the upscaler of Maximus does it.
+                self.shared.dlss = None;
+                self.targets.settings.dlss = dlss::Use::Off;
+            }
+            let next = self.device.create_command_encoder(&Default::default());
+            commands.push(std::mem::replace(encoder, next).finish());
+            commands.extend(upscaling);
+        }
         if let Some(lens) = &self.targets.lens {
             lens.draw(encoder, &mut profiler);
         }
@@ -1742,6 +1780,74 @@ impl Renderer {
         {
             virtualized.check_room();
         }
+    }
+
+    /// See sky_motion.wgsl.
+    fn add_sky_motion(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
+        let pipeline = self.shared.sky_motion.get_or_init(|| {
+            let source = include_str!("shaders/sky_motion.wgsl");
+            let module = gfx::shader(&self.device, "sky motion", source);
+            let depth = wgpu::DepthStencilState {
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Equal),
+                ..gfx::closest_wins(DEPTH_FORMAT)
+            };
+            let targets = [Some(MOTION_FORMAT.into())];
+            let (label, primitive) = ("sky motion", Default::default());
+            gfx::render_pipeline(
+                &self.device,
+                label,
+                &module,
+                primitive,
+                Some(depth),
+                &targets,
+            )
+        });
+        let bindings = gfx::bind(
+            &self.device,
+            &pipeline.get_bind_group_layout(0),
+            &[(0, self.shared.frame_buffer.as_entire_binding())],
+        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sky motion"),
+            color_attachments: &[gfx::draw_on(&self.targets.gbuffer[2])],
+            depth_stencil_attachment: gfx::draw_on_depth(&self.targets.depth),
+            timestamp_writes: profiler
+                .as_mut()
+                .map(|profiler| profiler.render("sky motion")),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The size of a pixel for reading the images of materials, in pixels. DLSS makes a picture as sharp
+    /// as a large one only from images that are as fine as there, and half a pixel more, because it sees
+    /// each place many times.
+    fn detail_of_images(&self) -> f32 {
+        #[cfg(test)]
+        if let Some(pixel) = self.image_pixel {
+            return pixel;
+        }
+        match &self.targets.upscaler {
+            Some((Upscales::Dlss(_), _)) => {
+                self.targets.size.x as f32 / self.output_size.x as f32 * 0.5
+            }
+            _ => 1.0,
+        }
+    }
+
+    pub fn output_size(&self) -> UVec2 {
+        self.output_size
+    }
+
+    pub fn has_dlss(&self) -> bool {
+        self.shared.dlss.is_some()
     }
 
     /// See `VirtualTextures::update`.
@@ -2097,7 +2203,20 @@ impl Targets {
         shared: &Shared,
         extra: Extra,
     ) -> Self {
-        let size = (output * settings.scale / 100).max(UVec2::ONE);
+        // It decides itself how large it wants the picture.
+        let scaler = (shared.dlss.as_ref())
+            .filter(|_| settings.has("upscaling"))
+            .and_then(|dlss| {
+                let place = match settings.dlss {
+                    dlss::Use::Off => return None,
+                    dlss::Use::Chosen => dlss::mode(settings.scale),
+                    dlss::Use::Auto => dlss::automatic(output),
+                };
+                dlss.scaler(queue, output, place)
+            });
+        let size = (scaler.as_ref())
+            .map_or(output * settings.scale / 100, dlss::Scaler::size)
+            .max(UVec2::ONE);
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
@@ -2109,6 +2228,10 @@ impl Targets {
         let usage = Usage::STORAGE_BINDING;
         let upscaler = settings.has("upscaling").then(|| {
             let large = |usage| gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+            if let Some(scaler) = scaler {
+                let large = large(Usage::STORAGE_BINDING);
+                return (Upscales::Dlss(Box::new(scaler)), large);
+            }
             if let Some(upscaler) = Upscaler::new(device, size, output) {
                 let large = large(Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT);
                 clear_through_wgpu(device, queue, &large);
@@ -4214,16 +4337,19 @@ mod tests {
             };
             let plain = "none+sun+lights+sky+culling+shadows+clusters";
             let fine = draw(size * FINER, plain, 1, false).smaller(FINER);
-            for moves in [false, true] {
+            for (moves, way) in [(false, ""), (true, ""), (false, "+dlss"), (true, "+dlss")] {
+                if !way.is_empty() && gpu.dlss.is_none() {
+                    continue;
+                }
                 let off = |scale: u32| {
                     let picture = draw(size, &format!("{plain}+scale{scale}"), 1, false);
                     picture.difference(&fine)
                 };
                 let on = |scale: u32| {
-                    let settings = format!("{plain}+upscaling+scale{scale}");
+                    let settings = format!("{plain}+upscaling+scale{scale}{way}");
                     let picture = draw(size, &settings, 40, moves);
                     if let Some(dir) = &dir {
-                        let name = format!("{name}-{scale}-{moves}.png");
+                        let name = format!("{name}-{scale}-{moves}{way}.png");
                         picture.save(&dir.join(name)).unwrap();
                     }
                     picture.difference(&fine)
@@ -4231,7 +4357,7 @@ mod tests {
                 let [off_50, off_67, off_100] = [50, 67, 100].map(off);
                 let [on_50, on_67, on_100] = [50, 67, 100].map(on);
                 println!(
-                    "{name}, moves: {moves}. Off: {off_50} at 50%, {off_67} at 67%, {off_100} at \
+                    "{name}{way}, moves: {moves}. Off: {off_50} at 50%, {off_67} at 67%, {off_100} at \
                      100%. On: {on_50}, {on_67}, {on_100}"
                 );
                 assert!(on_50 < off_50 && on_67 < off_67);
@@ -4290,11 +4416,13 @@ mod tests {
         };
         let size = UVec2::new(480, 270);
         let fine = draw(size * 4, "none+sky", 1).smaller(4);
-        for scale in [50, 67, 100] {
+        let ways = [""].into_iter().chain(gpu.dlss.as_ref().map(|_| "+dlss"));
+        for (scale, way) in ways.flat_map(|way| [50, 67, 100].map(|scale| (scale, way))) {
             let off = draw(size, &format!("none+sky+scale{scale}"), 1).difference(&fine);
-            let on = draw(size, &format!("none+sky+upscaling+scale{scale}"), 64).difference(&fine);
-            println!("{scale}%: {off} without, {on} with");
-            assert!(on < off * 0.75, "{scale}%: {off} without, {on} with");
+            let settings = format!("none+sky+upscaling+scale{scale}{way}");
+            let on = draw(size, &settings, 64).difference(&fine);
+            println!("{scale}%{way}: {off} without, {on} with");
+            assert!(on < off * 0.75, "{scale}%{way}: {off} without, {on} with");
         }
     }
 
@@ -6490,6 +6618,40 @@ mod tests {
             canvas.read(&gpu).unwrap()
         });
         assert!(tiled.difference(&whole) < 0.1);
+    }
+
+    /// What DLSS gets, here with the upscaler of Maximus.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upscaling_keeps_more_of_finer_images() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = UVec2::new(640, 360);
+        let camera = Camera::new(Vec3::new(1.1, 0.5, 1.3), Vec3::new(0.0, 0.3, 0.0));
+        let draw = |size: UVec2, settings: &str, pixel: f32, frames: u32| {
+            let scene = detailed_scene(9, 1024);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            renderer.image_pixel = Some(pixel);
+            let canvas = Canvas::new(&gpu, size);
+            for _ in 0..frames {
+                let frame = Frame {
+                    camera,
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let plain = "none+sun+sky";
+        let fine = draw(size * 4, plain, 1.0, 1).smaller(4);
+        for way in ["", "+virtualtexturing"] {
+            let small = format!("{plain}+upscaling+scale50{way}");
+            let [usual, finer] =
+                [1.0, 0.25].map(|pixel| draw(size, &small, pixel, 40).difference(&fine));
+            println!("{small}: {usual} with the usual images, {finer} with finer ones");
+            assert!(finer < usual);
+        }
     }
 
     #[test]

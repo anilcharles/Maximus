@@ -21,13 +21,14 @@ illumination (GI) and reflections.
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. Upscaling now does the
-antialiasing: MetalFX on a Mac, and a shader of our own everywhere else.
+antialiasing: MetalFX on a Mac, and a shader of our own everywhere else. Who builds it
+themselves can have [NVIDIA DLSS](#nvidia-dlss) too.
 
 What the experiments need:
 
 | Needed | Where |
 |---|---|
-| Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass | `maximus --bench` |
+| Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass, frames a second | `maximus --bench` |
 | Quality: distance from the reference | `maximus --bench`, built with `--features flip` |
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
@@ -70,6 +71,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
+| `dlss_wgpu` 7.0 (NVIDIA DLSS 310.9) | MIT or Apache-2.0, but DLSS itself has [NVIDIA's license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt), which is not open source | Optional, on Linux and Windows. `get-dlss.sh` downloads DLSS. Never in a release, see [NVIDIA DLSS](#nvidia-dlss) |
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
 | `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
 | `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
@@ -217,6 +219,57 @@ So it is closer to the truth, except at 100% in a moving scene with few edges: t
 little softer than without it. It was not compared with MetalFX.
 
 Ghosting, flicker and light leaking have not been measured yet.
+
+### NVIDIA DLSS
+
+`cargo run --release --features dlss` after `./get-dlss.sh`, on a GeForce RTX graphics card with Vulkan. The Render tab then has a menu
+with the modes of DLSS. While one is on, it sets the resolution. `--with high+dlss+scale67` does the same. Auto, or `dlssauto`, takes
+the mode that NVIDIA advises for the size of the picture: Quality up to 2560×1440, Performance up to 4K, and Ultra Performance above.
+
+- **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
+
+Measured on an RTX 5070 Ti with Linux, Vulkan and driver 595.99.02, with the High preset and without a window, on 2027-01-02. Frames a second, with the
+milliseconds of the graphics card in brackets. The runs at 4K were quick ones.
+
+| Mode | Forest, 1440p | Forest, 4K | `outdoor`, 1440p | `outdoor`, 4K |
+|---|---|---|---|---|
+| 100%, no upscaling | 73 (13.38) | 53 (19.04) | 343 (2.90) | 232 (4.27) |
+| 67%, our own shader | 88 (11.39) | 67 (14.88) | 417 (2.39) | 298 (3.33) |
+| DLAA, 100% | 70 (14.32) | 48 (20.67) | 260 (3.83) | 163 (6.09) |
+| Quality, 67% | 83 (12.09) | 62 (16.10) | 323 (3.08) | 218 (4.55) |
+| Balanced, 58% | 86 (11.65) | 65 (15.22) | 340 (2.93) | 234 (4.24) |
+| Performance, 50% | 87 (11.47) | 66 (15.07) | 338 (2.94) | 219 (4.51) |
+| Ultra Performance, 33% | 92 (10.89) | 73 (13.69) | 389 (2.56) | 266 (3.71) |
+
+The same test as for our own shader, drawn at 67%. Lower is closer to the truth:
+
+| | `outdoor`, still | `outdoor`, moving | `night`, still | `night`, moving |
+|---|---|---|---|---|
+| Our own shader | 9.4 | 11.6 | 2.8 | 5.1 |
+| DLSS | **5.1** | **9.8** | **1.7** | **3.5** |
+
+Verdict: DLSS looks better than our own shader and costs more time. In scenes as light as `outdoor`, its Quality mode is slower than no upscaling at all.
+Performance was slower than Balanced there at 4K, probably because NVIDIA uses a larger network for it: its guide gives 2.98 ms instead of 2.11 on an
+RTX 5070. DLSS itself was not timed, but DLAA took about 0.9 ms longer than no upscaling at 1440p and 1.6 to 1.8 at 4K. Windows and the real window
+were not tested.
+
+Since these measurements, the images of materials are read as finely as for the full size, and a little finer, as NVIDIA asks. Otherwise they are
+blurry. That was not measured with DLSS. With our own shader at 50%, it brought a floor and a cube with detailed images from 25.3 to 13.9 away from
+the truth, where nothing moved. Our own shader and MetalFX don't do it yet, because it was not checked for flicker.
+
+Not built:
+
+- **Ray Reconstruction**, which cleans up rays. It wants the noisy light of each ray, which no pass here gives out as it asks.
+- **Frame Generation**, which shows made-up frames between those that are drawn, and **Reflex**, which NVIDIA requires with it.
+  Written for Linux and never run, on the branch `feature/nvidia-frame-generation`.
+
+Before anyone gets a build with DLSS in it, NVIDIA's license and guides ask for this:
+
+- Written approval by NVIDIA of its marks, and of naming it on a website.
+- The logo on the start screen or in the credits, and the notice that is in the About window already.
+- NVIDIA's list for a release names an application id from them. Until then, `src/dlss/ngx.rs` has an id of our own, which they allow.
+- A notice to NVIDIA before something is sold.
+- A license for those who get it that protects NVIDIA's files, which MIT alone does not do.
 
 ### Presets
 
@@ -1128,8 +1181,10 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - When several sets of techniques are measured, their runs take turns.
 - `--scene` also takes files of saved scenes, such as `--scene outdoor,target/forest/forest.json`. The camera wanders
   around the place it was saved at.
-- Each frame waits for the one before it, so GPU times don't overlap. A very light scene may
+- While times are measured, each frame waits for the one before it, so GPU times don't overlap. A very light scene may
   therefore run the graphics card below full speed, which makes its times look longer.
+- Frames a second come from a run of their own, in which the next frame is prepared while the graphics card still
+  draws, as in the window.
 - GPU time is from the start of the first pass to the end of the last. Checked against a clock on
   the processor: the whole frame always took slightly longer than its GPU time, as it should.
 - Passes can overlap on this chip, so the times of single passes don't add up. The cost of a

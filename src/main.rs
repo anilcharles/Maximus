@@ -32,6 +32,7 @@ mod demo_ui;
 mod demos;
 mod denoiser;
 mod displacement;
+mod dlss;
 mod document;
 mod editor;
 mod editor_ui;
@@ -514,6 +515,9 @@ impl App {
         }
         self.editor.path_samples = target.path_samples();
         self.editor.idle.clone_from(&target.renderer.idle);
+        // It is gone after it failed.
+        self.editor.can_dlss = target.renderer.has_dlss();
+        self.editor.automatic_dlss = dlss::automatic(target.renderer.output_size());
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
         if let Some(text) = self.editor.updates.go_on(works) {
@@ -706,6 +710,7 @@ impl ApplicationHandler for App {
         ));
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
+        self.editor.can_dlss = target.renderer.has_dlss();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.devices = target.devices();
         self.editor.can_path_trace = !self.editor.devices.is_empty();
@@ -1065,6 +1070,13 @@ impl Arguments {
                     "  {:<20} draw at 67% of the final size, or any from 33 to 100",
                     "scale67"
                 );
+                if dlss::IS_BUILT_IN {
+                    println!("  {:<20} let NVIDIA DLSS do the upscaling", "dlss");
+                    println!(
+                        "  {:<20} the same, in the mode that fits the picture",
+                        "dlssauto"
+                    );
+                }
             }
             // Also how an update checks that a new version runs: see install.rs.
             Some("--version") => println!("Maximus {}", update::VERSION),

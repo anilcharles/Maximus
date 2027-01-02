@@ -1,8 +1,8 @@
 //! Makes a small picture large, using earlier frames to fill in the details.
 //!
 //! Every frame is drawn a fraction of a pixel to the side of the one before, so together they
-//! show more than one frame could. A Mac does this with MetalFX. Everywhere else,
-//! and where that is missing, `Own` does, which needs nothing but a graphics card.
+//! show more than one frame could. A Mac does this with MetalFX, and dlss.rs with DLSS. Everywhere
+//! else, and where those are missing, `Own` does, which needs nothing but a graphics card.
 
 use glam::{UVec2, Vec2, vec2};
 use wgpu::{BufferUsages, TextureView};
@@ -14,8 +14,8 @@ use crate::{
 
 /// What is needed to upscale one frame.
 #[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "only MetalFX reads it")
+    not(any(target_os = "macos", feature = "dlss")),
+    expect(dead_code, reason = "only MetalFX and DLSS read it")
 )]
 pub struct Input<'a> {
     pub color: &'a wgpu::TextureView,
