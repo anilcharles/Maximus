@@ -1,6 +1,9 @@
 //! What AI tools can do with characters and their animations.
 
-use std::path::{PathBuf, absolute};
+use std::{
+    collections::BTreeMap,
+    path::{PathBuf, absolute},
+};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -50,6 +53,12 @@ pub struct ChangeCharacters {
     /// The name of the sound that plays each time one of its feet lands. Empty for none. If it is a Sound
     /// Cue, its parameter Ground gets the name of the material under the foot.
     footsteps: Option<String>,
+    /// Lets its eyes blink by themselves, if its face can. On unless it is switched off.
+    blinks: Option<bool>,
+    /// How strong shapes of its face are, by their names in get_objects, such as a smile, in addition to what
+    /// its animations do: 0 is not at all and 1 as it was modelled, from -1 to 2. Others stay as they were.
+    #[serde(default)]
+    face: BTreeMap<String, f32>,
     /// Parts that swing, such as a cloak, a skirt or hair. What is left out stays as it was, or gets what is
     /// usual for its kind.
     #[serde(default)]
@@ -214,6 +223,22 @@ fn change(editor: &mut Editor, places: &[usize], given: &ChangeCharacters) -> Re
             }
         }
         if let Some(animator) = &mut object.animator {
+            animator.blinks = given.blinks.unwrap_or(animator.blinks);
+            for (name, &strength) in &given.face {
+                let face = &cast.rig.face;
+                let found = face.find(name).ok_or_else(|| {
+                    let known = face.shapes.join(", ");
+                    format!(
+                        "The face of {:?} has no {name:?}. It has: {known}",
+                        object.name
+                    )
+                })?;
+                let name = &face.shapes[found];
+                match strength == 0.0 {
+                    true => animator.face.remove(name),
+                    false => animator.face.insert(name.clone(), strength),
+                };
+            }
             for change in &given.swing {
                 change.apply(&cast.parts, &mut animator.loose)?;
             }
@@ -276,6 +301,9 @@ pub fn shown_character(editor: &Editor, object: &Object) -> Option<Value> {
         "files": file_names(&animator.files),
         "parts": cast.parts,
         "swinging": animator.loose.iter().map(shown).collect::<Vec<_>>(),
+        "face_shapes": cast.rig.face.shapes,
+        "face": animator.face.iter().map(|(name, strength)| (name, shown(strength))).collect::<BTreeMap<_, _>>(),
+        "blinks": animator.blinks && cast.rig.face.can_blink(),
         "footsteps": animator.steps.and_then(|id| editor.document.sound(id)).map(|known| &known.name),
     }))
 }
@@ -290,6 +318,31 @@ mod tests {
         tools::tests::{call, editor},
     };
     use std::fs::remove_dir_all;
+
+    #[test]
+    fn a_tool_changes_a_face() {
+        let mut editor = editor();
+        editor.run_for_tool(Command::New);
+        let file = crate::model::tests::write_pillar_with_face("face-tool");
+        let added = call(&mut editor, "import_model", json!({ "file": file })).unwrap();
+        let place = json!({ "model": added["added"] });
+        let added = call(&mut editor, "place_model", place).unwrap();
+        remove_dir_all(file.parent().unwrap()).unwrap();
+        let name = added["added"][0].as_str().unwrap().to_owned();
+        let change = json!({ "objects": [name], "face": { "bulge": 0.5 }, "blinks": false });
+        let answer = call(&mut editor, "change_characters", change).unwrap();
+        let character = &answer[0]["character"];
+        assert_eq!(character["face_shapes"], json!(["Bulge", "Blink"]));
+        assert_eq!(character["face"], json!({ "Bulge": 0.5 }));
+        assert_eq!(character["blinks"], false);
+        for wrong in [json!({ "Smile": 1.0 }), json!({ "Bulge": 9.0 })] {
+            let change = json!({ "objects": [name], "face": wrong });
+            assert!(call(&mut editor, "change_characters", change).is_err());
+        }
+        let change = json!({ "objects": [name], "face": { "Bulge": 0.0 } });
+        let answer = call(&mut editor, "change_characters", change).unwrap();
+        assert_eq!(answer[0]["character"]["face"], json!({}));
+    }
 
     #[test]
     fn a_tool_chooses_what_a_character_plays() {

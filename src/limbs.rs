@@ -587,6 +587,7 @@ mod tests {
             joints: Vec::new(),
             base: Mat4::IDENTITY,
             bends: true,
+            face: Default::default(),
         }
     }
 
