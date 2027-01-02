@@ -200,6 +200,18 @@ impl Mesh {
         self
     }
 
+    /// The simpler versions of another mesh that has the same triangles, if they fit. That is quick, and
+    /// good enough while it is being shaped.
+    pub fn with_lods_of(mut self, other: &Self) -> Self {
+        let count = self.vertices.len();
+        if other.vertices.len() != count || other.indices != self.indices {
+            return self.with_lods();
+        }
+        self.own_vertices = Some(count);
+        self.lods.clone_from(&other.lods);
+        self
+    }
+
     /// True if it is made of many loose leaves or blades.
     pub fn is_loose(&self) -> bool {
         self.piece.is_some()

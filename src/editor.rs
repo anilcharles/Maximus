@@ -60,6 +60,7 @@ use crate::{
     screen_play::Overlay,
     screen_ui::{ScreenAct, ScreenTabs},
     scripts::Builds,
+    sculpt_ui::Sculpting,
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     sound_editor::{SoundAct, SoundFacts},
@@ -596,6 +597,8 @@ pub struct Editor {
     pub tool: Tool,
     /// What `Tool::Measure` shows.
     pub measured: Option<Measured>,
+    /// The brush for terrain.
+    pub sculpting: Sculpting,
     pub snapping: bool,
     pub tab: Tab,
     pub drag: Option<Drag>,
@@ -799,6 +802,7 @@ impl Editor {
             },
             tool: Tool::Move,
             measured: None,
+            sculpting: Sculpting::default(),
             snapping: preferences.snapping,
             tab: Tab::Inspector,
             drag: None,
@@ -1121,7 +1125,10 @@ impl Editor {
         if !is_new {
             return;
         }
-        let is_held = self.drag.is_some() || self.is_following() || self.timeline.is_dragging();
+        let is_held = self.drag.is_some()
+            || self.is_following()
+            || self.is_sculpting()
+            || self.timeline.is_dragging();
         if !busy && !is_held {
             self.keep_step();
             if !self.changed {
@@ -2805,6 +2812,9 @@ impl Editor {
             else {
                 continue;
             };
+            if self.sculpt_key(*key) {
+                continue;
+            }
             if self.mesh_key(*key, *modifiers, input.pointer.latest_pos()) {
                 continue;
             }

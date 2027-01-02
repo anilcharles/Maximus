@@ -174,6 +174,13 @@ A terrain is lifted and carved by the water that runs down it: the stream power 
 Willett (2013) and used for mountains as in Cordonnier et al. (2016). Its parts have simpler versions that
 share their edges, so there are no cracks. A drawing test compares it with the path tracer.
 
+It can be shaped by hand with six brushes: raise, lower, smooth, flatten, noise and erode, which lets drops of rain
+run down and carry soil as in Beyer (2015). What was shaped is kept apart from the hills, as a height to add at each
+point, so it stays when a number of the hills changes, and the hills aren't computed again for a stroke. Only the
+parts below the brush are made anew. With points 1 m apart and a radius of 20 m, that took about 4 ms a frame on
+500 × 500 m and 10 ms on 1 × 1 km on a cloud computer, and about 20 to 30 ms once when the mouse is let go. That is
+without the time to send the scene's geometry to the graphics card again.
+
 A mesh had at most 5 simpler versions, each with about half the triangles of the one before. A fir with 446,074
 triangles still had 23,374 on the horizon. Since 31 December 2026
 there can be 9 for a mesh that still has more than 4,000 triangles, and the fir goes down to 4,694. Smaller

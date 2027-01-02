@@ -34,6 +34,11 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Measure: click two points, or drag from one to the other",
             ),
             ("Click", "Select"),
+            (
+                "Drag while sculpting terrain",
+                "Shape it. Shift smooths, and ⌘ raises instead of lowering or the other way around",
+            ),
+            ("[ / ] while sculpting terrain", "Smaller or larger brush"),
             ("Shift or ⌘ + click", "Add to what is selected, or take out"),
             ("Shift + drag", "Select what has its middle in a box"),
             (

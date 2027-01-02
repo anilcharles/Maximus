@@ -146,6 +146,8 @@ Do these by hand:
 13. Add a Terrain. Change each of its numbers, press Next beside the seed, put Water just below 0 and a
    Procedural Generation over it, and let a Moving object fall on it. Add a Post Process Volume, set its fog, exposure
    and look, and fly in and out: the picture changes softly. Look at both Path Traced, undo it all, save and open the scene again.
+   Press Start beside Sculpt and drag with each of the six brushes, with Shift and with Cmd or Ctrl, slowly and fast. End a stroke with Esc, undo one,
+   change a number of the hills, save, and open the scene again: what was shaped is still there. Clear takes it away.
    Set its Soft Ground, drop a ball and a crate on it and walk over it with the ready-made player and with an animated character: they should leave prints, also after
    walking 50 m away and back, and in Path Traced. Stop: it should be smooth again.
 14. Set the body of an object above the floor to Moving. Play, pause, step and stop: it falls, stays on
