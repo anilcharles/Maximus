@@ -38,6 +38,7 @@ use crate::{
     made::{self, AGAIN, MadeHandle},
     mixer::{MASTER, MOST_GROUPS, Mixer, decibels as in_decibels},
     music_player::{MusicEngine, MusicLive, Place},
+    packed,
     physics::Physics,
     sound_files::SoundFile,
     sound_walls::{self, Reflections, Spot},
@@ -192,7 +193,9 @@ fn read(path: &Path) -> Result<StaticSoundData, String> {
         return Ok(sound);
     }
     open(path)?;
-    StaticSoundData::from_file(path)
+    let source = packed::open(path).map_err(FromFileError::from);
+    source
+        .and_then(StaticSoundData::from_media_source)
         .map_err(|error| format!("Could not read {}: {error}", path.display()))
 }
 
@@ -1266,7 +1269,7 @@ where
 
     /// The file as far as it is read by now.
     fn file(&mut self, path: &Path) -> &File {
-        let changed = path.metadata().and_then(|data| data.modified()).ok();
+        let changed = packed::changed(path);
         let known = self.files.remove(path).filter(|(time, _)| *time == changed);
         let file = match known {
             None => {

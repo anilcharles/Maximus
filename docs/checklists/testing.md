@@ -50,7 +50,8 @@ Do these by hand:
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many
    milliseconds they take, and **0 ms, no effect** if the scene has nothing for them, such as Film Look in a new scene. **Measure Every Setting**
-   takes about half a minute, and then every technique that does something in the scene has its milliseconds, red if it adds them and green if it saves them. All settings are as before. Then choose
+   takes about half a minute, and then every technique that does something in the scene has its milliseconds, red if it adds them and green if it saves them. All settings are as before. The button
+   is there in Path Traced and Static too, and changes to Realtime. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.
@@ -222,7 +223,8 @@ Do these by hand:
    Open `docs/outposts.json`, save a copy and choose Game > Export Game: type a name with an umlaut, choose an icon, export and press
    Play there. The game starts in full screen with its name and icon, and with the first level, whichever was open. Press Esc, change
    the quality, the volume, HDR (it says "Not on this screen" on others) and Full Screen with the keys and with the mouse, go on playing, switch to another window and back, quit
-   and start it again: what was chosen is still there. Move the folder somewhere else, where it has to start too. Export again over
+   and start it again: what was chosen is still there. Move the folder somewhere else, where it has to start too. Next to `game.json`, `GameFiles` only has `game.pack`
+   and the icon, and no image opens from the folder `images` where the game keeps compressed ones. Export again over
    it, and once more without an icon. Do this on each system that the change is about.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    Add each other ready-made object and play: a character walks around and looks at the player, a pickup is taken, a door opens, and a

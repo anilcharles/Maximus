@@ -2,7 +2,7 @@
 //! without Rust and without the project.
 //!
 //! It is this same program under another name. Next to it is a folder with the scenes, the files that they
-//! use and the compiled code. When that folder is there, the program plays it and never shows the editor:
+//! use and the compiled code, all in one encrypted file: see packed.rs. When that folder is there, the program plays it and never shows the editor:
 //! see player.rs. Everything is written next to the final place first and moved there at the end, so a
 //! game that was exported before stays until the new one is complete.
 
@@ -25,6 +25,7 @@ use crate::{
     editor::{Editor, Level},
     install,
     model::other_files,
+    packed::Packer,
     pictures::{clean, full_path},
     scripts::ScriptAsset,
     settings::PRESETS,
@@ -34,12 +35,14 @@ use crate::{
 pub const FILES: &str = "GameFiles";
 /// What is in there. `GAME` comes last, so that half a game is none.
 pub const GAME: &str = "game.json";
+pub const PACK: &str = "game.pack";
+/// Both are in the pack, with everything that the scenes use.
 pub const PROJECT: &str = "project.json";
 pub const CODE: &str = "code.wasm";
 pub const ICON: &str = "icon.png";
 /// Changes when an older program can't read what is written here. Both always come from the same Maximus,
 /// so this only finds folders that were mixed up.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// The sides of the icon. The largest that a Mac shows.
 const ICON_SIZE: u32 = 1024;
 pub const FIRST_VERSION: &str = "1.0";
@@ -257,22 +260,12 @@ impl Order {
         };
         fs::create_dir_all(&files)
             .map_err(|error| format!("Could not make {}: {error}", files.display()))?;
-        for copy in copies {
-            progress.go_on()?;
-            copy_file(&copy.from, &files.join(&copy.to), progress)?;
-        }
         let icon = self.icon.as_deref().map(read_icon);
         let icon = icon.transpose()?;
         if let Some(icon) = &icon {
             write(ICON, &png(icon)?)?;
         }
-        if let Some(code) = &self.code {
-            write(CODE, code)?;
-        }
-        let mut document = self.document.clone();
-        document.change_files(&mut |file| *file = files.join(&file));
-        document.save(&files.join(PROJECT))?;
-        progress.go_on()?;
+        self.pack(&files, copies, progress)?;
         let program = program_in(new, &self.game.name);
         if let Some(folder) = program.parent() {
             fs::create_dir_all(folder)
@@ -283,6 +276,39 @@ impl Order {
         let game = serde_json::to_string_pretty(&self.game).map_err(|error| error.to_string())?;
         write(GAME, game.as_bytes())?;
         finish(new, &program, &self.game, icon.as_ref())
+    }
+
+    /// Puts the scenes, the code and all files that they use into one.
+    fn pack(&self, files: &Path, copies: &[Copy], progress: &Progress) -> Result<(), String> {
+        let path = files.join(PACK);
+        let failed = |error: io::Error| format!("Could not write {}: {error}", path.display());
+        let mut packer = Packer::new(&path).map_err(failed)?;
+        for copy in copies {
+            progress.go_on()?;
+            let unread =
+                |error: io::Error| format!("Could not copy {}: {error}", copy.from.display());
+            let from = fs::File::open(&copy.from).map_err(unread)?;
+            let added = packer.add(&copy.to, from, &mut |bytes| {
+                progress.written.fetch_add(bytes, Ordering::Relaxed);
+                progress.go_on().is_ok()
+            });
+            progress.go_on()?;
+            added.map_err(|error| {
+                let (from, to) = (copy.from.display(), path.display());
+                format!("Could not put {from} into {to}: {error}")
+            })?;
+        }
+        let mut document = self.document.clone();
+        document.change_files(&mut |file| *file = files.join(&file));
+        let document = serde_json::to_vec(&document.for_file(&files.join(PROJECT)));
+        let document = document.map_err(|error| error.to_string())?;
+        let code = self.code.as_deref().map(|code| (CODE, code));
+        for (name, bytes) in [(PROJECT, &document[..])].into_iter().chain(code) {
+            let added = packer.add(Path::new(name), bytes, &mut |_| true);
+            added.map_err(failed)?;
+        }
+        packer.finish().map_err(failed)?;
+        progress.go_on()
     }
 
     /// What the program opens while it runs, and the licenses of what is given away with the game.
@@ -867,7 +893,7 @@ impl Editor {
 pub mod tests {
     use super::*;
     use crate::settings::Settings;
-    use crate::{editor::Command, model::tests::write_square, scene_tabs::SceneAct};
+    use crate::{editor::Command, model::tests::write_square, packed, scene_tabs::SceneAct};
 
     /// Says in which scene it is, and how many it was in.
     const WALKS_ON: &str = "use maximus::*;
@@ -955,7 +981,18 @@ impl Game for Rules {
         let files = files_in(&place);
         let game: Game = serde_json::from_slice(&fs::read(files.join(GAME)).unwrap()).unwrap();
         assert_eq!((game.name.as_str(), game.windowed), ("My: Game", false));
-        let text = fs::read_to_string(files.join(PROJECT)).unwrap();
+        // Everything else is in the pack, where nobody can read it.
+        let names = fs::read_dir(&files).unwrap().flatten();
+        let mut names: Vec<_> = names.map(|file| file.file_name()).collect();
+        names.sort();
+        assert_eq!(names, [GAME, PACK]);
+        let stored = fs::read(files.join(PACK)).unwrap();
+        for text in ["objects", "square.gltf", "IHDR", "\0asm\x01\0\0\0"] {
+            let has = |part: &[u8]| part == text.as_bytes();
+            assert!(!stored.windows(text.len()).any(has), "{text}");
+        }
+        packed::mount(&files.join(PACK)).unwrap();
+        let text = packed::read_to_string(&files.join(PROJECT)).unwrap();
         assert!(!text.contains("next_scene"), "{text}");
         // Nothing says where it was made.
         let home = std::env::temp_dir();
@@ -966,10 +1003,11 @@ impl Game for Rules {
             ("First", 1)
         );
         let model = &document.files[0].file;
-        assert!(model.starts_with(&files) && model.is_file());
+        assert!(packed::is_file(model) && !model.exists());
         for other in ["a.png", "square.bin"] {
-            assert!(model.with_file_name(other).is_file(), "{other}");
+            assert!(packed::is_file(&model.with_file_name(other)), "{other}");
         }
+        assert!(crate::model::Model::open(model, None).is_ok());
         // Nothing is left of writing it.
         let names = fs::read_dir(&folder).unwrap();
         let hidden = |name: &fs::DirEntry| name.file_name().to_string_lossy().starts_with('.');

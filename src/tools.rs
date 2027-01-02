@@ -744,7 +744,8 @@ const TOOLS: &[Tool] = &[
         export_game,
         "Makes a game of its own from the project, which people play without Maximus: a folder, or an app on \
          a Mac. It is for the system that Maximus runs on, and goes into the folder Exported Games next to the \
-         project. Only a game that was exported there before is replaced. What is given here is kept in the project. Save the project too."
+         project. Its files and code are encrypted. Only a game that was exported there before is replaced. What \
+         is given here is kept in the project. Save the project too."
     ),
     tool!(
         "delete_saved_games",

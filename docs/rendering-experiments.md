@@ -723,6 +723,8 @@ several cores. **The speed on the M1 Max is not measured yet.**
 The usual fog hides distant things in the color of the sky. With `volumetrics`, light shines through it: the air
 around the camera is cut into 160×90×80 cells up to 400 m away, and each collects light from the sun, the sky
 and the lamps, with their shadow maps. So there are beams of light behind trees and glows around lamps.
+Each cell looks at the sun and the sky from four places and at the lamps from two, which halves the time of many
+lamps and can't be seen in pictures of a night street and a market with 645 lamps.
 Fog can also lie low, with `Fog height` in the World tab.
 
 Clouds are drawn at half the width and height of the picture, with 40 steps through a layer 700 m thick. They
@@ -731,7 +733,7 @@ it is 0 in every scene until someone changes that.
 
 Not in it: probes, mirrors and path tracing don't see the clouds, only two lamps cast shadows in fog, and a camera
 above the clouds sees them behind everything else. With virtual shadow maps on, the usual ones are drawn too, for
-the fog (and for water, smoke and dust, also without fog). It takes about 45 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. It takes 0.4 to 2.3 ms on the M1 Max, see "What every setting costs", so it is off in every
+the fog (and for water, smoke and dust, also without fog). It takes about 45 MB of graphics memory at 1920×1080, estimated from the sizes of its textures. It takes 0.4 to 2.3 ms on the M1 Max, see "What every setting costs" (measured before lamps were looked at from fewer places), so it is off in every
 preset but Cinematic. Switch it on in the Render tab, or with `--with high+volumetrics`.
 
 ### Wind
@@ -980,7 +982,7 @@ Red is the time that a technique takes, and green is the time that it saves.
 **Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
 compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets
 warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory keeps the number from the M1 Max.
-On a slow graphics card, or while something else uses it, differences can be chance.
+On a slow graphics card, or while something else uses it, differences can be chance. It always measures Realtime, and changes to it from Path Traced or Static.
 
 ### Cheaper ambient occlusion and far shadows
 
