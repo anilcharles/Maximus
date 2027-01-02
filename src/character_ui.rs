@@ -460,8 +460,8 @@ impl Editor {
             });
             let button = wide_button(ui, icons::PLUS, "Add File", false, width);
             let button = button.on_hover_text(
-                "Adds the animations of another .glb, .gltf or .fbx file with the same bones, such as \
-                 one from Mixamo",
+                "Adds the animations of other .glb, .gltf or .fbx files with the same bones, such as \
+                 those from Mixamo",
             );
             Popup::menu(&button).show(|ui| {
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
@@ -473,10 +473,11 @@ impl Editor {
                             self.commands.push(add);
                         }
                     }
-                    if menu_item(ui, "Import…", "", false, true) {
-                        self.commands.push(Command::ChooseAnimations);
-                    }
                 });
+                // Below the list, so that it is in sight however many there are.
+                if menu_item(ui, "Import…", "", false, true) {
+                    self.commands.push(Command::ChooseAnimations);
+                }
             });
         });
     }

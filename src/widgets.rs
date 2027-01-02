@@ -58,6 +58,15 @@ pub const WHOLE: Rect = Rect {
 pub const SMALL: f32 = 12.0;
 pub const NORMAL: f32 = 13.0;
 
+fn bold_code_family() -> FontFamily {
+    FontFamily::Name("bold code".into())
+}
+
+/// Like the text of code, but bold.
+pub fn bold_code(size: f32) -> FontId {
+    FontId::new(size, bold_code_family())
+}
+
 fn bold_family() -> FontFamily {
     FontFamily::Name("bold".into())
 }
@@ -114,6 +123,28 @@ pub fn apply_style(ctx: &egui::Context) {
         let list = [name.into()].into_iter().chain(others.clone()).collect();
         fonts.families.insert(family, list);
     }
+    // For terminals: the letters of egui's Hack in bold, and the signs that programs draw there.
+    for (name, data) in [
+        (
+            "Hack Bold",
+            &include_bytes!("../assets/fonts/Hack-Bold.ttf")[..],
+        ),
+        (
+            "DejaVu Sans Mono",
+            &include_bytes!("../assets/fonts/DejaVuSansMono.ttf")[..],
+        ),
+    ] {
+        let data = Arc::new(FontData::from_static(data));
+        fonts.font_data.insert(name.into(), data);
+    }
+    let mut codes = fonts.families[&FontFamily::Monospace].clone();
+    codes.insert(1, "DejaVu Sans Mono".into());
+    if fonts.font_data.contains_key("signs") {
+        codes.push("signs".into());
+    }
+    fonts.families.insert(FontFamily::Monospace, codes.clone());
+    codes[0] = "Hack Bold".into();
+    fonts.families.insert(bold_code_family(), codes);
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
