@@ -8,6 +8,7 @@ use crate::{
     dlss::{self, MODES},
     editor::{Command, Editor, Level, Mode, Page, Tab},
     editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
+    idle::Idle,
     profiler::Work,
     setting_costs::{Measuring, can_measure},
     settings::{PRESETS, Settings, TECHNIQUES},
@@ -119,7 +120,7 @@ fn cost(name: &str) -> (&'static str, Color32, String) {
         "rayreflections" => (
             "Not timed yet",
             DIM,
-            "Up to three rays for each pixel that mirrors what is not in the picture.".into(),
+            "It was not timed in other scenes yet. Up to three rays for each pixel that mirrors what is not in the picture.".into(),
         ),
         "depthoffield" => more("1.8 to 3.6 ms"),
         "motionblur" => more("0.9 to 2.1 ms"),
@@ -169,8 +170,8 @@ fn cost(name: &str) -> (&'static str, Color32, String) {
             "up to 61 ms",
             HALT,
             text(
-                "nothing in small scenes. In a large landscape it took that long while the camera moved, and \
-                 saved 9 ms while it stood still. It needs less graphics memory.",
+                "that was in a large landscape while the camera moved. While it stood still, it saved 9 ms, and in \
+                 small scenes it did nothing. It needs less graphics memory.",
             ),
         ),
         "voxeltrees" => (
@@ -393,12 +394,12 @@ impl Editor {
         let why = if self.mode() != Mode::Realtime || !self.is_scene_seen() {
             "the scene isn't shown in Realtime any more"
         } else if measuring.is_stuck(now) {
-            "the picture never stood still"
+            "the picture kept changing or the graphics card was too slow"
         } else {
             let (seen, camera) = (self.comparable(), self.camera);
             if self.measured_from.is_none_or(|(known, _)| known != seen) {
                 // Nothing that is known fits any more.
-                measuring = self.new_measuring();
+                measuring = self.new_measuring().replaces(&measuring);
             } else if measuring.usual() != self.settings {
                 measuring.change(self.settings, |name| self.is_measurable(name));
             } else if self.measured_from != Some((seen, camera)) {
@@ -415,6 +416,20 @@ impl Editor {
         let text = format!("Measuring stopped, because {why}.");
         self.say(Level::Warning, text);
         None
+    }
+
+    /// Learns which techniques did nothing in the last frame.
+    pub fn follow_idle(&mut self, idle: &[Idle]) {
+        // While one is switched, that isn't what the person chose.
+        let is_switched = (self.measuring.as_ref()).is_some_and(|one| one.switched().is_some());
+        if is_switched || self.idle == idle {
+            return;
+        }
+        self.idle = idle.to_vec();
+        if let Some(mut measuring) = self.measuring.take() {
+            measuring.change(self.settings, |name| self.is_measurable(name));
+            self.measuring = Some(measuring);
+        }
     }
 
     /// A frame was timed.
@@ -459,7 +474,8 @@ impl Editor {
         let Some(measuring) = &self.measuring else {
             let about = "Switches every setting off and on for a moment, and shows how many \
                          milliseconds it adds to a frame of this scene, in red, or saves, in green. That takes about half a \
-                         minute, and the picture flickers meanwhile. It waits while the camera moves.";
+                         minute, and the picture flickers meanwhile. It waits while the camera moves, and goes on \
+                         while another tab is open.";
             if ui
                 .button("Measure Every Setting")
                 .on_hover_text(about)
@@ -518,10 +534,11 @@ impl Editor {
         if self.is_path_tracing() {
             return (String::new(), DIM, String::new());
         }
-        let why = format!(
-            "Measure Every Setting finds out for this scene. {}",
-            elsewhere(name)
-        );
+        let first = match can_measure(name, self.settings, self.triangles) {
+            true => "Measure Every Setting finds out for this scene.",
+            false => "This scene is too large to try it.",
+        };
+        let why = format!("{first} {}", elsewhere(name));
         ("Not measured".into(), DIM, why)
     }
 

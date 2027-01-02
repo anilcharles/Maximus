@@ -568,9 +568,7 @@ impl App {
             self.sleeps_until = Some(self.sleeps_until.map_or(soon, |until| until.max(soon)));
         }
         self.editor.path_samples = target.path_samples();
-        if self.editor.measuring.is_none() {
-            self.editor.idle.clone_from(&target.renderer.idle);
-        }
+        self.editor.follow_idle(&target.renderer.idle);
         // It is gone after it failed.
         self.editor.can_dlss = target.renderer.has_dlss();
         let most_frames = target.renderer.most_frames();

@@ -64,6 +64,8 @@ const LOADS: Duration = Duration::from_secs(40);
 const SMALLER: u32 = 67;
 /// Without any result for so long, there won't be one.
 const GIVES_UP: Duration = Duration::from_secs(90);
+/// How long all of it can take. A game that adds and removes things could start it anew forever.
+const ALL: Duration = Duration::from_secs(600);
 
 /// One technique after the other, and the usual settings before and after each.
 pub struct Measuring {
@@ -74,8 +76,9 @@ pub struct Measuring {
     /// What was measured for the first of `names`: with the usual settings, and with it switched. After
     /// that come the usual ones again.
     known: Vec<f32>,
-    /// What was switched last.
-    last: Option<&'static str>,
+    /// What changed last needs longer until frames take as long as they will.
+    is_slow: bool,
+    began: Option<Instant>,
     since: Option<Instant>,
     /// Since when the technique gets ready.
     loads_since: Option<Instant>,
@@ -102,7 +105,8 @@ impl Measuring {
             names: Vec::new(),
             done: Vec::new(),
             known: Vec::new(),
-            last: None,
+            is_slow: false,
+            began: None,
             since: None,
             loads_since: None,
             result_since: None,
@@ -127,8 +131,15 @@ impl Measuring {
 
     /// The picture changed, so the times of the current technique can't be compared any more.
     pub fn disturb(&mut self) {
+        self.is_slow = true;
         self.known.clear();
         self.settle();
+    }
+
+    /// Counts on with the time of the one before, which was for another scene.
+    pub fn replaces(mut self, old: &Self) -> Self {
+        (self.began, self.result_since) = (old.began, old.result_since);
+        self
     }
 
     /// What the person chose.
@@ -152,7 +163,7 @@ impl Measuring {
     }
 
     /// What is switched now.
-    fn switched(&self) -> Option<&'static str> {
+    pub fn switched(&self) -> Option<&'static str> {
         self.current().filter(|_| self.known.len() == 1)
     }
 
@@ -160,9 +171,10 @@ impl Measuring {
     pub fn settings(&mut self, now: Instant) -> Settings {
         self.since.get_or_insert(now);
         self.result_since.get_or_insert(now);
+        self.began.get_or_insert(now);
         let mut settings = self.usual;
         if let Some(name) = self.switched() {
-            self.last = Some(name);
+            self.is_slow = SLOW.contains(&name);
             let is_on = settings.has(name);
             settings.switch(name, !is_on);
             // It saves time because fewer pixels are drawn.
@@ -177,12 +189,14 @@ impl Measuring {
 
     /// True if there was no result for so long that it makes no sense to wait.
     pub fn is_stuck(&self, now: Instant) -> bool {
-        (self.result_since).is_some_and(|since| now - since > GIVES_UP)
+        let is_over = |since: Option<Instant>, most| since.is_some_and(|since| now - since > most);
+        is_over(self.result_since, GIVES_UP) || is_over(self.began, ALL)
     }
 
     /// Call instead of `add` while a technique isn't ready, and the scene is drawn without it.
     pub fn loads(&mut self, now: Instant) {
         let since = *self.loads_since.get_or_insert(now);
+        self.result_since = Some(now);
         (self.since, self.left_out) = (Some(now), 0);
         self.times.clear();
         if now - since > LOADS && self.switched().is_some() {
@@ -209,8 +223,11 @@ impl Measuring {
     pub fn add(&mut self, time: f32, now: Instant) -> Option<(&'static str, f32)> {
         let since = self.since?;
         // The one before counts too, because its light can still be changing back.
-        let is_slow = self.last.is_some_and(|name| SLOW.contains(&name));
-        let settles = if is_slow { SETTLES_SLOWLY } else { SETTLES };
+        let settles = if self.is_slow {
+            SETTLES_SLOWLY
+        } else {
+            SETTLES
+        };
         if self.left_out < LEFT_OUT || now - since < settles {
             self.left_out += 1;
             return None;
@@ -274,7 +291,7 @@ mod tests {
             assert!((known - time).abs() < 2e-5, "{name}: {known}");
         }
         assert_eq!(gains.of("film"), None);
-        assert!(frame < 400, "{frame}");
+        assert!(frame < 500, "{frame}");
     }
 
     #[test]
@@ -321,6 +338,23 @@ mod tests {
         }
         results.sort();
         assert_eq!(results, ["culling", "gtao"]);
+    }
+
+    #[test]
+    fn it_ends_if_the_scene_always_changes() {
+        let usual = Settings::parse("high").unwrap();
+        let start = Instant::now();
+        let mut now = start;
+        let mut measuring = Measuring::new(usual, |_| true);
+        while !measuring.is_stuck(now) {
+            measuring.settings(now);
+            now += Duration::from_secs(1);
+            measuring.add(0.01, now);
+            if (now - start).as_secs().is_multiple_of(30) {
+                measuring = Measuring::new(usual, |_| true).replaces(&measuring);
+            }
+        }
+        assert!(now - start <= ALL + Duration::from_secs(1));
     }
 
     #[test]
