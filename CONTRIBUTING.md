@@ -166,6 +166,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/terminal.rs`, `src/terminal_ui.rs` | The terminal they run in, and how it looks |
 | `src/tools.rs` | What AI tools can do in the editor |
 | `src/mesh_tools.rs` | How AI tools model |
+| `src/look_tools.rs` | What they find out without a picture: what is at a point, how things move, how sounds are and what drawing costs |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/walk.rs` | W A S D and the mouse wheel: moving the view smoothly |

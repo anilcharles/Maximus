@@ -13,6 +13,7 @@ use crate::{
     editor::{Command, Editor},
     game::{Button, Game, KEYS, Memories},
     hearing::{Order, Unheard},
+    look_tools::where_now,
     material_editor::Asset,
     physics::{self, Physics, STEP},
     scripts::{API, Outcome as Build, Start, Value as Setting, module_name},
@@ -94,6 +95,20 @@ pub struct TryGame {
     /// The names of objects whose places at the end are wanted.
     #[serde(default)]
     objects: Vec<String>,
+    /// Says where these objects are every so many seconds, too, to see how they move: 0.5 for example.
+    every: Option<f32>,
+}
+
+/// The most moments that one call gives.
+const MOMENTS: f32 = 120.0;
+
+/// What is written down while the game goes on.
+#[derive(Default)]
+pub struct Watch {
+    /// The names of objects.
+    objects: Vec<String>,
+    /// In seconds.
+    every: Option<f32>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -121,9 +136,25 @@ pub struct Ahead {
     /// The names of the scenes that it went on to.
     went_to: Vec<String>,
     said: Vec<String>,
+    /// Where the watched objects were.
+    path: Vec<Value>,
 }
 
 impl Ahead {
+    /// Writes down where the watched objects are, `time` seconds after the start of this scene.
+    fn note(&mut self, editor: &Editor, watch: &Watch, since_start: f32, time: f32) {
+        let document = self.document(editor);
+        let objects = document.objects.iter().enumerate();
+        let objects = objects.filter(|(_, object)| watch.objects.contains(&object.name));
+        let objects = objects
+            .map(|(place, _)| where_now(document, self.physics.as_ref(), place, Moves::Game, time));
+        let moment = json!({
+            "time": (f64::from(since_start) * 1000.0).round() / 1000.0,
+            "objects": objects.collect::<Vec<_>>(),
+        });
+        self.path.push(moment);
+    }
+
     /// The objects, which scripts may have changed.
     pub fn document<'a>(&'a self, editor: &'a Editor) -> &'a Document {
         let scene = self.elsewhere.as_ref().map(|(document, _)| document);
@@ -138,7 +169,12 @@ impl Ahead {
 }
 
 /// Plays the scene from its start.
-pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead, String> {
+pub fn play_ahead(
+    editor: &mut Editor,
+    time: f32,
+    keys: &[Held],
+    watch: &Watch,
+) -> Result<Ahead, String> {
     let keys = keys.iter().map(|held| {
         let known = KEYS.iter().find(|(name, _)| *name == held.key);
         let (_, buttons) = known.ok_or_else(|| format!("There is no key {:?}.", held.key))?;
@@ -181,13 +217,26 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
         time,
         went_to: Vec::new(),
         said: Vec::new(),
+        path: Vec::new(),
     };
     if (ahead.physics.is_some() || ahead.game.is_some()) && time > LONGEST_FALL {
         return Err(format!(
             "With scripts or objects that fall, the time should be up to {LONGEST_FALL} seconds."
         ));
     }
+    // How many times something was written down.
+    let mut noted = 0;
+    let next = |noted: i32| {
+        watch
+            .every
+            .map_or(f32::INFINITY, |every| every * noted as f32)
+    };
     if ahead.game.is_none() {
+        while next(noted) <= time {
+            physics::advance(&mut ahead.physics, &mut ahead.game, next(noted));
+            ahead.note(editor, watch, next(noted), next(noted));
+            noted += 1;
+        }
         physics::advance(&mut ahead.physics, &mut ahead.game, time);
         return Ok(ahead);
     }
@@ -195,6 +244,10 @@ pub fn play_ahead(editor: &mut Editor, time: f32, keys: &[Held]) -> Result<Ahead
     // Each scene has a time of its own.
     let (mut began, mut now) = (0.0, 0.0);
     while now < time {
+        if next(noted) <= now + STEP * 0.5 {
+            ahead.note(editor, watch, now, now - began);
+            noted += 1;
+        }
         if let Some(game) = &mut ahead.game {
             for (button, when) in &keys {
                 let is_down = when.contains(&now);
@@ -608,7 +661,21 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     if !(0.0..=LONGEST_FALL).contains(&given.seconds) {
         return Err(format!("The time should be up to {LONGEST_FALL} seconds."));
     }
-    let mut ahead = play_ahead(editor, given.seconds, &given.keys)?;
+    if let Some(every) = given.every {
+        if given.objects.is_empty() {
+            return Err("`every` needs the names of `objects`.".into());
+        }
+        if !(every >= STEP && given.seconds / every <= MOMENTS) {
+            return Err(format!(
+                "`every` should be at least {STEP:.3}, and not give more than {MOMENTS} moments."
+            ));
+        }
+    }
+    let watch = Watch {
+        objects: given.objects.clone(),
+        every: given.every,
+    };
+    let mut ahead = play_ahead(editor, given.seconds, &given.keys, &watch)?;
     let mut answer = json!({});
     let mut things = Vec::new();
     for name in &given.objects {
@@ -621,18 +688,12 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
             }
             None => format!("No object is called {name:?}."),
         })?;
-        let object = &objects[place];
         let physics = ahead.physics.as_ref();
-        let now = physics.and_then(|physics| physics.place_now(place));
-        let posed = ahead
-            .document(editor)
-            .posed(object, Moves::Game, ahead.time);
-        let position = now.map_or(posed.position, |(position, _)| position);
-        things.push(json!({
-            "name": object.name,
-            "position": shown(&position),
-            "hidden": object.hidden,
-        }));
+        let document = ahead.document(editor);
+        things.push(where_now(document, physics, place, Moves::Game, ahead.time));
+    }
+    if given.every.is_some() {
+        answer["path"] = std::mem::take(&mut ahead.path).into();
     }
     answer["objects"] = things.into();
     answer["sounds"] = shown_orders(ahead.document(editor), &ahead.sounds);

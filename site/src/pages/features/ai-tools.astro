@@ -10,7 +10,7 @@ import { TOOLS } from '../../engine';
 const SORTED: [string, RegExp][] = [
   ['Sound', /sound|Mixer/i], ['Animation', /animation|characters/i], ['Code and play', /script|player|game|Play the scene|console/i],
   ['Pictures and cameras', /picture|Render|camera|rendering/i], ['Materials', /material|nodes|image/i], ['Landscapes and places', /procedural|terrain|volume|sun/i],
-  ['Models and shapes', /model|mesh/i], ['Objects', /objects?|folders|Look at the scene/i], ['Projects', /project|scenes/i], ['The editor', /./],
+  ['Models and shapes', /model|mesh/i], ['Objects', /objects?|folders|at a point|Look at the scene/i], ['Projects', /project|scenes/i], ['The editor', /./],
 ];
 const areas = new Map<string, string[]>();
 for (const tool of TOOLS) {
@@ -22,7 +22,7 @@ const AREAS = SORTED.filter(([area]) => areas.has(area)).map(([area]) => [area, 
 <Feature id="ai-tools" docs="#build" how="How to connect an AI tool">
   <div class="wrap big"><Shot first src={agents} alt="The Agents panel at the right of the Maximus editor offers Claude Code, Codex, OpenCode and a terminal" /></div>
   <div class="wrap facts">
-    <div><h2>It sees your scene</h2><p>A tool such as Claude Code can look at the open scene and take pictures of it to check its own work.</p></div>
+    <div><h2>It sees your scene</h2><p>A tool such as Claude Code can look at the open scene, take pictures of it, and measure how fast it is drawn, to check its own work.</p></div>
     <div><h2>It builds with you</h2><p>It can place objects, import models, make materials, and write and try the code of your game.</p></div>
     <div><h2>You stay in charge</h2><p>You see every change, and can undo changes to the scene. Nothing can connect until you run an agent or turn it on.</p></div>
   </div>

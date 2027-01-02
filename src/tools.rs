@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use glam::{UVec2, Vec3};
 use rmcp::model::{JsonObject, Tool as Listed, ToolAnnotations};
@@ -26,6 +27,10 @@ use crate::{
     file_assets::{FileAsset, FileKind},
     folders::{FolderAct, Kind as FolderKind},
     game::Game,
+    look_tools::{
+        CheckSound, FindSurface, GetGame, StandObjects, check_sound, find_surface, get_game,
+        list_techniques, measure_speed, stand_objects, studio,
+    },
     material_editor::Asset,
     material_tools::*,
     mcp::Answer,
@@ -44,8 +49,8 @@ use crate::{
     scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
     scenes::SCENES,
     script_tools::{
-        AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, TryGame, add_player, change_code,
-        change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
+        AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, TryGame, Watch, add_player,
+        change_code, change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
     },
     settings::Settings,
     sky::Lighting,
@@ -63,7 +68,8 @@ use crate::{
 pub const INSTRUCTIONS: &str = "\
 Maximus is a 3D game engine. Use these tools to build, change, play or look at a 3D scene or game in its \
 editor, which a person has open and may be using at the same time. Start with get_scene, and look at your \
-work with take_picture. Every call that changes the scene is one step \
+work with take_picture. To know what is at a point of a picture, or how high the ground is, use find_surface. \
+Every call that changes the scene is one step \
 to undo. Nothing is saved until save_scene. Examples \
 can't be changed, only copies of them.
 
@@ -81,7 +87,7 @@ list_material_nodes, change_material_nodes. change_world sets the sun, the sky, 
 
 Shapes: add_objects for simple ones, add_mesh from points, edit_mesh to model any of them.
 
-Landscapes and places: change_terrain for an object with the shape terrain. For a forest or a meadow use one with the \
+Landscapes and places: change_terrain for an object with the shape terrain, and stand_objects to put things on it. For a forest or a meadow use one with the \
 shape generator and change_generator instead of hundreds of objects. \
 The shape volume with change_volume gives a place its own fog and look.
 
@@ -89,7 +95,7 @@ Code: scripts in Rust make a game. Read get_code with what_scripts_can_use first
 change_code, give it to objects with change_scripts, and see what it does with try_game. add_player adds a \
 player, or an enemy, a character, a pickup, a door, a trigger, a spawner or a projectile that is ready to \
 play. Write only what is different. Rules of the game, such as points and waves, are a file with game! in \
-it, and go on no object.
+it, and go on no object. While the person plays, get_game says what goes on.
 
 Movement: simple motions such as turning are properties of an object. Clips have keys (add_clip, set_keys), \
 which replace those values. With the body moving, an object falls and collides while the scene plays, \
@@ -100,8 +106,10 @@ or a picture with a time to see where things went.
 Large games: remember, recall and count in scripts keep numbers from scene to scene. Make what comes more than once a reusable object with change_reusables, and a scene for each \
 level with change_scenes. A trigger can call next_scene.
 
-Sounds: change_sounds and change_mixer. Nobody can hear them through these tools, so ask the person how \
-they sound.
+Sounds: change_sounds and change_mixer. You can't hear them: check_sound measures how long, loud and bright they \
+are, and the person says how they sound.
+
+Speed: measure_speed, and list_techniques for what each part of the picture costs.
 
 Cameras are objects with the shape camera. Point them with aim_camera, and save their pictures as files with \
 render_cameras. move_camera moves the view of the person instead.";
@@ -137,8 +145,10 @@ pub enum Outcome {
     Tell(Value),
     /// For the tool, and as a sentence for the person.
     Done(String, Value),
-    /// The picture still has to be drawn.
-    Draw(Box<Order>),
+    /// The pictures still have to be drawn.
+    Draw(Vec<Order>),
+    /// It isn't known yet, so the same call is made again after this time.
+    Again(Duration),
 }
 
 /// A picture that was asked for.
@@ -148,6 +158,8 @@ pub struct Order {
     pub size: UVec2,
     /// Follows light like this, instead of using the techniques.
     pub paths: Option<PathSettings>,
+    /// What to say about it, if there are several.
+    pub about: String,
 }
 
 /// Reads what a tool was given, and passes it on.
@@ -203,7 +215,28 @@ const TOOLS: &[Tool] = &[
         TakePicture,
         take_picture,
         "Draws the scene as a picture, from the editor's camera or from anywhere else, without \
-         moving that camera. The editor stands still until it is done."
+         moving that camera. With `times`, several pictures show how things move, and with `asset` it shows a \
+         material, a model or a reusable object of the assets on its own. The editor stands still until it is done."
+    ),
+    tool!(
+        "find_surface",
+        "Find what is at a point",
+        Reads,
+        FindSurface,
+        find_surface,
+        "Says which object is at points of a picture, straight below places, or along lines, with the exact \
+         position and the way that the surface faces. Use it to find out what something in a picture is, how high \
+         the ground is, where a wall begins, or if one thing can be seen from another. An answer is null where \
+         nothing is. Glows, smoke, decals and the sky don't count. Looks at the scene as the editor shows it now."
+    ),
+    tool!(
+        "stand_objects",
+        "Put objects on the ground",
+        Changes,
+        StandObjects,
+        stand_objects,
+        "Moves objects up or down until they stand on what is below them, such as houses and rocks on a terrain or \
+         a cup on a table. Give them their x and z first, and a y above the floor that they belong to."
     ),
     tool!(
         "render_cameras",
@@ -317,6 +350,16 @@ const TOOLS: &[Tool] = &[
          from, such as a stream. With around, a sound plays again and again around the camera, such as birds. \
          Scripts play sounds by their name. What isn't named stays as it is. Answers with all sounds and \
          attenuations of the project. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "check_sound",
+        "Check a sound",
+        Reads,
+        CheckSound,
+        check_sound,
+        "Measures a sound of the assets, as you can't hear it: its length, how loud it is over time, whether it is \
+         silent or distorts, and how low or bright it is. Computes a synth with the values that you give. It \
+         can't say if a sound is good, so still ask the person."
     ),
     tool!(
         "change_mixer",
@@ -617,6 +660,16 @@ const TOOLS: &[Tool] = &[
          played, and where objects are at the end. take_picture takes the same keys."
     ),
     tool!(
+        "get_game",
+        "Look at the game that plays",
+        Reads,
+        GetGame,
+        get_game,
+        "Says where objects are right now while the editor plays the scene, how fast they fall or move, which ones \
+         scripts made, what the game shows on the screen and which sounds play. try_game plays without the person \
+         and can press keys."
+    ),
+    tool!(
         "play",
         "Play the scene",
         Changes,
@@ -634,6 +687,25 @@ const TOOLS: &[Tool] = &[
         change_view_settings,
         "Changes how the editor draws the scene, and its grid, snapping, frame rate and VSync. The person's choices \
          are remembered, so only change them when asked to."
+    ),
+    tool!(
+        "list_techniques",
+        "List the rendering techniques",
+        Reads,
+        Nothing,
+        list_techniques,
+        "Gives every technique that the scene can be drawn with, for the quality of change_view_settings: what it \
+         does, whether it is on, what it costs or saves, what it needs, and why it does nothing in this scene."
+    ),
+    tool!(
+        "measure_speed",
+        "Measure how fast the scene is drawn",
+        Reads,
+        Nothing,
+        measure_speed,
+        "Measures for three seconds how long the processor and the graphics card work on a frame of what the person \
+         sees now, with the time of each technique, and the memory. move_camera and play choose what that is. \
+         To see what a change is worth, measure before and after it."
     ),
     tool!(
         "undo",
@@ -726,7 +798,7 @@ pub fn run(
     editor: &mut Editor,
     name: &str,
     given: JsonObject,
-    draw: impl FnOnce(Order) -> Result<Vec<u8>, String>,
+    mut draw: impl FnMut(Order) -> Result<Vec<u8>, String>,
 ) -> Result<Answer, String> {
     let tool = TOOLS.iter().find(|tool| tool.name == name);
     let tool = tool.ok_or_else(|| format!("unknown tool: {name}"))?;
@@ -744,8 +816,15 @@ pub fn run(
     editor.finish_frame(false);
     let outcome = (tool.run)(editor, given)?;
     editor.finish_frame(false);
-    let (text, picture) = match outcome {
-        Outcome::Tell(value) => (value.to_string(), None),
+    let (text, pictures) = match outcome {
+        Outcome::Tell(value) => (value.to_string(), Vec::new()),
+        Outcome::Again(wait) => {
+            return Ok(Answer {
+                text: String::new(),
+                pictures: Vec::new(),
+                again: Some(wait),
+            });
+        }
         Outcome::Done(what, value) => {
             editor.say(Level::Info, format!("AI tool: {what}"));
             let text = if value.is_null() {
@@ -753,14 +832,23 @@ pub fn run(
             } else {
                 value.to_string()
             };
-            (text, None)
+            (text, Vec::new())
         }
-        Outcome::Draw(order) => {
-            let UVec2 { x, y } = order.size;
-            (format!("{x} x {y} pixels"), Some(draw(*order)?))
+        Outcome::Draw(orders) => {
+            let (mut texts, mut pictures) = (Vec::new(), Vec::new());
+            for order in orders {
+                let UVec2 { x, y } = order.size;
+                texts.push(format!("{}{x} x {y} pixels", order.about));
+                pictures.push(draw(order)?);
+            }
+            (texts.join("\n"), pictures)
         }
     };
-    Ok(Answer { text, picture })
+    Ok(Answer {
+        text,
+        pictures,
+        again: None,
+    })
 }
 
 fn read<T: DeserializeOwned>(given: JsonObject) -> Result<T, String> {
@@ -1572,6 +1660,12 @@ const ANIMATED: [(&str, Property); 9] = [
     ("sound", Property::Sound),
 ];
 
+fn shape_schema(_: &mut SchemaGenerator) -> Schema {
+    let shapes = SHAPES.iter().map(|(_, shape)| *shape);
+    let shapes: Vec<_> = shapes.chain([Shape::Model]).collect();
+    json_schema!({ "type": "string", "enum": shapes })
+}
+
 fn animated_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({ "type": "string", "enum": ANIMATED.map(|(name, _)| name) })
 }
@@ -1637,9 +1731,21 @@ pub struct Nothing {}
 struct GetScene {
     /// Only objects with this in their name.
     search: Option<String>,
+    /// Only objects with this shape.
+    #[schemars(schema_with = "shape_schema")]
+    #[serde(default)]
+    shape: Option<Shape>,
+    /// Only objects whose position is at most `within` meters from here.
+    near: Option<[f32; 3]>,
+    /// In meters. 10 if left out.
+    within: Option<f32>,
     /// How many of them to leave out at the start, to get the next part of a long list.
     #[serde(default)]
     skip: usize,
+    /// Only these parts of the answer, such as objects, world, materials, sounds or selected, which saves a lot
+    /// of reading in a large project. Everything if left out.
+    #[serde(default)]
+    parts: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1673,6 +1779,13 @@ struct TakePicture {
     /// In seconds, to see things move: how long the game has played, or the time in the clip. What
     /// the editor shows now if left out. Up to 60 for the game if something falls or has a script.
     time: Option<f32>,
+    /// Takes a picture at each of these times instead, up to 8, to see how something moves: a jump, an explosion or
+    /// an animation.
+    #[serde(default)]
+    times: Vec<f32>,
+    /// The name of a material, a model or a reusable object of the assets, to see only that: a material on a ball,
+    /// and the others from the front, or from `position`.
+    asset: Option<String>,
     /// Keys that are held while the game plays until that time, for its scripts. Needs a time.
     #[serde(default)]
     keys: Vec<Held>,
@@ -1697,6 +1810,9 @@ struct RenderCameras {
     /// like in the game if left out, which is much faster. Cameras with `panorama` are always path
     /// traced, with 1024 if left out.
     path_traced_samples: Option<u32>,
+    /// What the files are called, without an ending, with {scene}, {camera}, {width} and {height} for these. A name that is
+    /// taken gets a number. {scene}_{camera} if left out.
+    file_names: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1761,8 +1877,11 @@ struct ChangeFolders {
 struct ImportModel {
     /// A .gltf, .glb, .fbx, .hdr or .exr file on this computer: its full path, or only its name if it is
     /// in the folder that list_scenes gives.
-    file: PathBuf,
-    /// What it is called in the assets. Made from the name of the file if left out.
+    file: Option<PathBuf>,
+    /// Several files at once, instead of `file`.
+    #[serde(default)]
+    files: Vec<PathBuf>,
+    /// What it is called in the assets, for a single file. Made from the name of the file if left out.
     name: Option<String>,
 }
 
@@ -2363,9 +2482,13 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         answer["scene"] = json!(editor.document.name);
         answer["scenes"] = json!(scene_names(editor));
         let search = given.search.unwrap_or_default().to_lowercase();
+        let near = given.near.map(point).transpose()?;
+        let within = given.within.unwrap_or(10.0);
         let objects = editor.document.objects.iter();
         let found: Vec<_> = objects
             .filter(|object| object.name.to_lowercase().contains(&search))
+            .filter(|object| given.shape.is_none_or(|shape| object.shape == shape))
+            .filter(|object| near.is_none_or(|near| object.position.distance(near) <= within))
             .collect();
         let listed = found.iter().skip(given.skip).take(PAGE).map(|object| {
             let mut value = json!({
@@ -2409,6 +2532,31 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         if end < found.len() {
             answer["more"] = format!("Use skip {end} for the next ones.").into();
         }
+        if let Some(measured) = editor.measured {
+            // What the person pointed at with the Measure tool.
+            answer["measured_by_person"] = json!({
+                "from": shown(&measured.from),
+                "to": measured.to.map(|to| shown(&to)),
+                "meters": measured.to.map(|to| shown(&measured.from.distance(to))),
+            });
+        }
+    }
+    if !given.parts.is_empty() {
+        let all = answer.as_object_mut().ok_or("There is no answer.")?;
+        if let Some(wrong) = given.parts.iter().find(|part| !all.contains_key(*part)) {
+            // These are only there at times.
+            if !["more", "rendering", "measured_by_person", "note"].contains(&wrong.as_str()) {
+                let names: Vec<_> = all.keys().map(String::as_str).collect();
+                return Err(format!(
+                    "There is no part {wrong:?}, only {}.",
+                    names.join(", ")
+                ));
+            }
+        }
+        all.retain(|name, _| {
+            given.parts.contains(name)
+                || name == "more" && given.parts.iter().any(|part| part == "objects")
+        });
     }
     Ok(Outcome::Tell(answer))
 }
@@ -2629,7 +2777,7 @@ fn keys_of(editor: &Editor, object: &Object) -> Value {
 }
 
 /// The lowest and highest x, y and z that an object reaches, before it moves.
-fn box_around(editor: &Editor, object: &Object) -> [Vec3; 2] {
+pub fn box_around(editor: &Editor, object: &Object) -> [Vec3; 2] {
     let transform = object.transform();
     let points = editor.library.outer_points(object).iter();
     let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
@@ -2653,12 +2801,18 @@ fn get_messages(editor: &mut Editor, given: GetMessages) -> Result<Outcome, Stri
     Ok(Outcome::Tell(messages.collect()))
 }
 
-fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, String> {
-    needs_scene(editor)?;
-    let camera = given.camera.map(|name| find_camera(editor, &name));
-    let camera = camera.transpose()?;
-    let mut size = UVec2::new(given.width.unwrap_or(960), given.height.unwrap_or(540));
-    if let (Some(place), None) = (camera, given.height) {
+/// The size of a picture, and the camera that it is seen from, if that isn't the one of the editor.
+pub fn seen_from(
+    editor: &Editor,
+    [width, height]: [Option<u32>; 2],
+    camera: Option<&str>,
+    (position, target): (Option<[f32; 3]>, Option<[f32; 3]>),
+    moves: Moves,
+    time: f32,
+) -> Result<(UVec2, Option<Camera>), String> {
+    let camera = camera.map(|name| find_camera(editor, name)).transpose()?;
+    let mut size = UVec2::new(width.unwrap_or(960), height.unwrap_or(540));
+    if let (Some(place), None) = (camera, height) {
         let camera = &editor.document.objects[place];
         size.y = camera.picture_height(size.x).max(64);
         if size.y > 1080 && size.x <= 1920 {
@@ -2668,6 +2822,25 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
     if size.cmplt(UVec2::splat(64)).any() || size.x > 1920 || size.y > 1080 {
         return Err("A picture can have from 64 x 64 to 1920 x 1080 pixels.".into());
     }
+    let camera = match (view_from(position, target)?, camera) {
+        (Some(_), Some(_)) => return Err("Give either a camera or a position.".into()),
+        (Some((position, target)), None) => Some(Camera::new(position, target)),
+        (None, Some(place)) => {
+            let document = &editor.document;
+            // It can move like everything else.
+            let camera = document.posed(&document.objects[place], moves, time);
+            Some(camera.as_camera())
+        }
+        (None, None) => None,
+    };
+    Ok((size, camera))
+}
+
+/// The most pictures that one call takes.
+const MOST_TIMES: usize = 8;
+
+fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, String> {
+    needs_scene(editor)?;
     let samples = given.path_traced_samples;
     if samples.is_some_and(|samples| !(1..=256).contains(&samples)) {
         return Err("path_traced_samples should be from 1 to 256.".into());
@@ -2677,82 +2850,137 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
             "This computer can't trace paths of light. Leave path_traced_samples out.".into(),
         );
     }
-    let time = given.time.unwrap_or(match given.clip {
+    if let Some(asset) = &given.asset {
+        return picture_of_asset(editor, asset, &given);
+    }
+    if given.times.is_empty() {
+        let order = one_picture(editor, &given, given.time)?;
+        return Ok(Outcome::Draw(vec![order]));
+    }
+    if given.time.is_some() {
+        return Err("Give either a time or times.".into());
+    }
+    if given.times.len() > MOST_TIMES {
+        return Err(format!("One call takes up to {MOST_TIMES} pictures."));
+    }
+    let orders = given.times.iter().map(|&time| {
+        let mut order = one_picture(editor, &given, Some(time))?;
+        order.about = format!("{time} s: ");
+        Ok::<_, String>(order)
+    });
+    Ok(Outcome::Draw(orders.collect::<Result<_, _>>()?))
+}
+
+/// A picture of something in the assets, without the scene around it.
+fn picture_of_asset(
+    editor: &mut Editor,
+    asset: &str,
+    given: &TakePicture,
+) -> Result<Outcome, String> {
+    needs_list(editor)?;
+    let of_scene = given.camera.is_some() || given.clip.is_some() || given.time.is_some();
+    if of_scene || !given.times.is_empty() || !given.keys.is_empty() {
+        return Err("`asset` goes only with a size, a position with a target, and samples.".into());
+    }
+    let size = [given.width.or(Some(540)), given.height];
+    let view = (given.position, given.target);
+    let (size, seen) = seen_from(editor, size, None, view, Moves::Game, 0.0)?;
+    let (document, camera) = studio(editor, asset)?;
+    let scene = editor.library.scene(&document, Moves::Game);
+    // In the same light whatever the scene is drawn with, like the pictures in the Material Editor.
+    let settings = Settings::parse("none+sun+sky+culling+shadows+upscaling+subsurface+scale100")?;
+    Ok(Outcome::Draw(vec![Order {
+        scene,
+        frame: Frame {
+            camera: seen.unwrap_or(camera),
+            time: 0.0,
+            settings,
+            grid: false,
+        },
+        size,
+        paths: given.path_traced_samples.map(|samples| PathSettings {
+            samples,
+            ..editor.path_settings
+        }),
+        about: String::new(),
+    }]))
+}
+
+fn one_picture(
+    editor: &mut Editor,
+    given: &TakePicture,
+    wanted: Option<f32>,
+) -> Result<Order, String> {
+    let time = wanted.unwrap_or(match given.clip {
         Some(_) => 0.0,
         None => editor.shown_time(),
     });
     if !(0.0..=1e5).contains(&time) {
         return Err("The time should be from 0 to 100000 seconds.".into());
     }
-    if !given.keys.is_empty() && (given.time.is_none() || given.clip.is_some()) {
+    if !given.keys.is_empty() && (wanted.is_none() || given.clip.is_some()) {
         return Err("Keys are for the game: give a time, and no clip.".into());
     }
+    let clip = given.clip.as_ref().map(|clip| find_clip(editor, clip));
+    let moves = match (clip.transpose()?, wanted) {
+        (Some(clip), _) => Some(Moves::Clip(clip)),
+        (None, Some(_)) => Some(Moves::Game),
+        (None, None) => None,
+    };
+    let view = (given.position, given.target);
+    let (size, camera) = seen_from(
+        editor,
+        [given.width, given.height],
+        given.camera.as_deref(),
+        view,
+        moves.unwrap_or(editor.moves()),
+        time,
+    )?;
     let mut ahead = None;
-    if given.time.is_some() && given.clip.is_none() && editor.example.is_none() {
-        ahead = Some(play_ahead(editor, time, &given.keys)?);
+    if wanted.is_some() && given.clip.is_none() && editor.example.is_none() {
+        ahead = Some(play_ahead(editor, time, &given.keys, &Watch::default())?);
     }
     let document = &editor.document;
-    let mut moves = None;
     let mut seen = editor.camera;
-    let scene = match (&given.clip, given.time) {
+    let scene = match (moves, &mut ahead) {
         // Something else than the editor shows, which an example doesn't have.
-        (Some(clip), _) => {
-            let clip = find_clip(editor, clip)?;
-            moves = Some(Moves::Clip(clip));
-            editor.library.scene(document, Moves::Clip(clip))
-        }
-        (None, Some(_)) => {
-            moves = Some(Moves::Game);
-            match &mut ahead {
-                Some(ahead) => {
-                    if let Some(error) = ahead.game.as_mut().and_then(Game::take_error) {
-                        return Err(format!("The game stopped.\n{error}"));
-                    }
-                    let physics = ahead.physics.as_ref();
-                    let library = ahead.library(editor);
-                    let played = ahead.document(editor);
-                    let time = ahead.time;
-                    let characters = ahead.game.as_ref().map(Game::characters);
-                    let mut scene = library.scene_in_play(played, Moves::Game, physics, characters);
-                    if let Some(physics) = physics {
-                        physics.place(&mut scene, time);
-                        let game = ahead.game.as_ref().filter(|game| game.moves_camera());
-                        seen = game.map_or(seen, |game| game.camera(physics, time));
-                    }
-                    scene
-                }
-                None => editor.scene(),
+        (Some(clip @ Moves::Clip(_)), _) => editor.library.scene(document, clip),
+        (Some(_), Some(ahead)) => {
+            if let Some(error) = ahead.game.as_mut().and_then(Game::take_error) {
+                return Err(format!("The game stopped.\n{error}"));
             }
+            let physics = ahead.physics.as_ref();
+            let library = ahead.library(editor);
+            let played = ahead.document(editor);
+            let time = ahead.time;
+            let characters = ahead.game.as_ref().map(Game::characters);
+            let mut scene = library.scene_in_play(played, Moves::Game, physics, characters);
+            if let Some(physics) = physics {
+                physics.place(&mut scene, time);
+                let game = ahead.game.as_ref().filter(|game| game.moves_camera());
+                seen = game.map_or(seen, |game| game.camera(physics, time));
+            }
+            scene
         }
         _ => editor.scene(),
     };
-    let camera = match (view_from(given.position, given.target)?, camera) {
-        (Some(_), Some(_)) => return Err("Give either a camera or a position.".into()),
-        (Some((position, target)), None) => Camera::new(position, target),
-        (None, Some(place)) => {
-            let camera = &document.objects[place];
-            // It can move like everything else.
-            let moves = moves.unwrap_or(editor.moves());
-            document.posed(camera, moves, time).as_camera()
-        }
-        (None, None) => seen,
-    };
     let mut settings = editor.settings;
     settings.scale = 100;
-    Ok(Outcome::Draw(Box::new(Order {
+    Ok(Order {
         scene,
         frame: Frame {
-            camera,
+            camera: camera.unwrap_or(seen),
             time,
             settings,
             grid: false,
         },
         size,
-        paths: samples.map(|samples| PathSettings {
+        paths: given.path_traced_samples.map(|samples| PathSettings {
             samples,
             ..editor.path_settings
         }),
-    })))
+        about: String::new(),
+    })
 }
 
 fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, String> {
@@ -2796,6 +3024,13 @@ fn render_cameras(editor: &mut Editor, given: RenderCameras) -> Result<Outcome, 
         width,
         path_traced: samples.is_some(),
         samples: samples.unwrap_or(Output::default().samples),
+        format: match given.file_names {
+            Some(names) if names.trim().is_empty() => {
+                return Err("`file_names` can't be empty.".into());
+            }
+            Some(names) => names,
+            None => Output::default().format,
+        },
         ..Output::default()
     };
     editor.render_like(&places, &output);
@@ -2978,16 +3213,65 @@ pub fn asset_file(editor: &Editor, kind: FileKind, named: &Path) -> Result<PathB
 
 fn import_model(editor: &mut Editor, given: ImportModel) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    if !ends_with(&given.file, &MODELS) && !ends_with(&given.file, &SKIES) {
+    import_each(
+        editor,
+        given.file,
+        given.files,
+        given.name,
+        import_one_model,
+    )
+}
+
+/// Imports one file, or several: then those that work are there, and the answer says what is wrong with the
+/// others.
+pub fn import_each(
+    editor: &mut Editor,
+    file: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    name: Option<String>,
+    import: fn(&mut Editor, PathBuf, Option<String>) -> Result<Outcome, String>,
+) -> Result<Outcome, String> {
+    let files = match (file, files.is_empty()) {
+        (Some(file), true) => return import(editor, file, name),
+        (None, false) if name.is_none() => files,
+        (None, false) => return Err("`name` is for a single `file`.".into()),
+        _ => return Err("Give either `file` or `files`.".into()),
+    };
+    let (mut added, mut failed) = (Vec::new(), Vec::new());
+    for file in files {
+        let text = file.to_string_lossy().into_owned();
+        match import(editor, file, None) {
+            Ok(Outcome::Done(_, answer)) => added.push(answer),
+            Ok(_) => {}
+            Err(error) => failed.push(json!({ "file": text, "problem": error })),
+        }
+    }
+    if let ([], Some(first)) = (&added[..], failed.first()) {
+        return Err(format!(
+            "None could be imported. The first: {}",
+            first["problem"]
+        ));
+    }
+    Ok(Outcome::Done(
+        format!("Imported {} files", added.len()),
+        json!({ "imported": added, "failed": failed }),
+    ))
+}
+
+fn import_one_model(
+    editor: &mut Editor,
+    file: PathBuf,
+    name: Option<String>,
+) -> Result<Outcome, String> {
+    if !ends_with(&file, &MODELS) && !ends_with(&file, &SKIES) {
         return Err("Only .gltf, .glb, .fbx, .hdr and .exr files can be imported.".into());
     }
-    let path = if given.file.is_absolute() {
-        given.file
-    } else {
-        folder(editor)?.join(given.file)
+    let path = match file.is_absolute() {
+        true => file,
+        false => folder(editor)?.join(file),
     };
     let id = editor.import_file(&path)?;
-    if let Some(name) = given.name {
+    if let Some(name) = name {
         editor.document.rename_file(id, &name)?;
     }
     let file = editor.document.file(id).ok_or("It is gone.")?;

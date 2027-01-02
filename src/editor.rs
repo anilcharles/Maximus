@@ -405,6 +405,13 @@ impl FrameRate {
         (self.timed, self.work) = ((0.0, 0), 0.0);
     }
 
+    /// How long a frame took, and how long the processor and the graphics card worked on it, in
+    /// seconds.
+    pub fn times(&self) -> [Option<f32>; 3] {
+        let known = |time: f32| (time > 0.0).then_some(time);
+        [known(self.each), self.processor, known(self.work)]
+    }
+
     /// The frame rate alone says little about a setting: it stops at what the screen can show. The
     /// longer of the two times mostly tells what slows the scene down.
     pub fn text(&self) -> Option<String> {
@@ -577,6 +584,8 @@ pub struct Editor {
     /// Every frame waits for the screen.
     pub vsync: bool,
     pub frame_rate: FrameRate,
+    /// Since when an AI tool measures how fast the scene is drawn.
+    pub measured_since: Option<Instant>,
     /// Only known while the frame rate is shown.
     pub memory: MemoryUse,
     /// The screen to choose a scene, instead of the editor.
@@ -736,6 +745,7 @@ impl Editor {
             show_frame_rate: preferences.frame_rate,
             vsync: !preferences.no_vsync,
             frame_rate: FrameRate::default(),
+            measured_since: None,
             memory: MemoryUse::default(),
             show_start: false,
             below: Below::Assets,
@@ -2320,18 +2330,29 @@ impl Editor {
         direction: Vec3,
         counts: impl Fn(&Object) -> bool,
     ) -> Option<(usize, f32)> {
+        self.hit_from(self.camera.position, direction, |_, object| counts(object))
+    }
+
+    /// The same from any point. `counts` also gets the place of each object in the list.
+    pub fn hit_from(
+        &self,
+        start: Vec3,
+        direction: Vec3,
+        counts: impl Fn(usize, &Object) -> bool,
+    ) -> Option<(usize, f32)> {
         if self.example.is_some() {
             return None;
         }
         let objects = self.document.objects.iter().enumerate();
-        let hits = objects.filter(|(index, object)| self.is_shown(*index) && counts(object));
+        let hits =
+            objects.filter(|(index, object)| self.is_shown(*index) && counts(*index, object));
         let hits = hits.filter_map(|(index, object)| {
             if object.shape == Shape::Generator {
                 // Trees can reach out of its box.
-                return Some((index, self.hit_made(object, direction)?));
+                return Some((index, self.hit_made(object, start, direction)?));
             }
             let inverse = self.shown_transform(object).inverse();
-            let from = inverse.transform_point3(self.camera.position);
+            let from = inverse.transform_point3(start);
             let along = inverse.transform_vector3(direction);
             if let Some(bent) = self.library.bent(object, self.shown_time()) {
                 return Some((index, bent.hit(from, along)?));
@@ -2343,11 +2364,11 @@ impl Editor {
     }
 
     /// How far away the first thing is that a generator placed, in lengths of `direction`.
-    fn hit_made(&self, generator: &Object, direction: Vec3) -> Option<f32> {
+    fn hit_made(&self, generator: &Object, start: Vec3, direction: Vec3) -> Option<f32> {
         let made = self.library.made_by(&self.document, generator);
         let hits = made.objects.iter().filter_map(|object| {
             let inverse = object.transform_at(self.time).inverse();
-            let from = inverse.transform_point3(self.camera.position);
+            let from = inverse.transform_point3(start);
             let along = inverse.transform_vector3(direction);
             hit_box(from, along, self.library.corners(object))?;
             self.library.hit(object, from, along)

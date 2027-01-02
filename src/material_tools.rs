@@ -15,8 +15,8 @@ use crate::{
     },
     materials::Source,
     tools::{
-        Nothing, Outcome, all_or_nothing, find_all, find_file, folder, named, needs_editing,
-        needs_list, shown,
+        Nothing, Outcome, all_or_nothing, find_all, find_file, folder, import_each, named,
+        needs_editing, needs_list, shown,
     },
 };
 
@@ -241,8 +241,11 @@ pub struct DeleteMaterials {
 pub struct ImportImage {
     /// A .png or .jpg file on this computer: its full path, or only its name if it is in the
     /// folder that list_scenes gives.
-    file: PathBuf,
-    /// What it is called. Made from the name of the file if left out.
+    file: Option<PathBuf>,
+    /// Several files at once, instead of `file`.
+    #[serde(default)]
+    files: Vec<PathBuf>,
+    /// What it is called, for a single file. Made from the name of the file if left out.
     name: Option<String>,
 }
 
@@ -861,16 +864,30 @@ pub fn delete_materials(editor: &mut Editor, given: DeleteMaterials) -> Result<O
 
 pub fn import_image(editor: &mut Editor, given: ImportImage) -> Result<Outcome, String> {
     needs_editing(editor)?;
-    if !is_image(&given.file) {
+    import_each(
+        editor,
+        given.file,
+        given.files,
+        given.name,
+        import_one_image,
+    )
+}
+
+fn import_one_image(
+    editor: &mut Editor,
+    file: PathBuf,
+    name: Option<String>,
+) -> Result<Outcome, String> {
+    if !is_image(&file) {
         return Err("Only .png and .jpg files can be imported.".into());
     }
-    let path = match given.file.is_absolute() {
-        true => given.file,
-        false => folder(editor)?.join(given.file),
+    let path = match file.is_absolute() {
+        true => file,
+        false => folder(editor)?.join(file),
     };
     let id = all_or_nothing(editor, |editor| {
         let id = editor.act_quietly(Act::ImportFile(path))?.unwrap_or(0);
-        if let Some(name) = given.name {
+        if let Some(name) = name {
             editor.act_quietly(Act::RenameImage(id, name))?;
         }
         Ok(id)

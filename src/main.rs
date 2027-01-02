@@ -63,6 +63,7 @@ mod lamp_shadows;
 mod last_light;
 mod lens;
 mod limbs;
+mod look_tools;
 mod made;
 mod made_tools;
 mod many_lights;
@@ -493,7 +494,9 @@ impl App {
         });
         let is_static = self.editor.mode() == Mode::Static;
         target.wait_for_screen(self.editor.vsync);
-        target.time_frames(self.editor.show_frame_rate || self.editor.shows_costs());
+        let is_measured = self.editor.measured_since.is_some();
+        let times = self.editor.show_frame_rate || self.editor.shows_costs() || is_measured;
+        target.time_frames(times);
         let shown = target.show(&frame, picture, size, path_trace, is_static);
         // Nothing has to be shown again until the person or an AI tool does something.
         let is_busy = target.is_making_still()
@@ -523,7 +526,7 @@ impl App {
         if let Some(problem) = target.take_problem() {
             self.editor.say(Level::Warning, problem);
         }
-        if self.editor.show_frame_rate {
+        if self.editor.show_frame_rate || is_measured {
             target.follow_memory(&mut self.editor.memory);
         }
         if shown && target.is_resting {
