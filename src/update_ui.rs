@@ -851,7 +851,7 @@ fn news(ui: &mut Ui, release: &Release) {
     }
 }
 
-fn progress_line(ui: &Ui, rect: Rect, part: f32) {
+pub fn progress_line(ui: &Ui, rect: Rect, part: f32) {
     ui.painter().rect_filled(rect, 3.0, FIELD);
     let part = rect.with_max_x(rect.left() + rect.width() * part.clamp(0.0, 1.0));
     ui.painter().rect_filled(part, 3.0, FOCUS);
@@ -888,26 +888,32 @@ pub fn open_outside(what: &std::ffi::OsStr) {
     } else {
         Program::new("xdg-open")
     };
-    run(program.arg(what));
+    run_or_log(program.arg(what));
 }
 
 /// Shows a file in its folder.
-fn show_file(path: &Path) {
+pub fn show_file(path: &Path) {
     if cfg!(target_os = "macos") {
-        run(Program::new("open").arg("-R").arg(path));
+        run_or_log(Program::new("open").arg("-R").arg(path));
     } else if cfg!(windows) {
         let mut select = std::ffi::OsString::from("/select,");
         select.push(path);
-        run(Program::new("explorer").arg(select));
+        run_or_log(Program::new("explorer").arg(select));
     } else if let Some(folder) = path.parent() {
         open_outside(folder.as_os_str());
     }
 }
 
-fn run(program: &mut Program) {
-    match program.spawn() {
-        // On Linux, one that nobody waits for would stay in the list of programs.
-        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(error) => log::warn!("could not open it: {error}"),
+fn run_or_log(program: &mut Program) {
+    if let Err(error) = run(program) {
+        log::warn!("could not open it: {error}");
     }
+}
+
+/// Starts a program that goes on by itself.
+pub fn run(program: &mut Program) -> std::io::Result<()> {
+    let mut child = program.spawn()?;
+    // On Linux, one that nobody waits for would stay in the list of programs.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }

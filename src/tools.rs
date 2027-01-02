@@ -47,7 +47,7 @@ use crate::{
         AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, TryGame, add_player, change_code,
         change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
     },
-    settings::Settings,
+    settings::{PRESETS, Settings},
     sky::Lighting,
     sound_tools::find_sound,
     sound_tools::{ChangeSounds, change_sounds, shown_object_sound, shown_sounds, sound_asset},
@@ -625,6 +625,16 @@ const TOOLS: &[Tool] = &[
         "Plays, pauses, steps or stops the scene in the editor, or plays the whole game from its first \
          scene. While it plays, objects move and \
          fall, and can't be changed. Stopping puts everything back, except what the person changed in the Mixer."
+    ),
+    tool!(
+        "export_game",
+        "Export the game",
+        Changes,
+        ExportGame,
+        export_game,
+        "Makes a game of its own from the project, which people play without Maximus: a folder, or an app on \
+         a Mac. It is for the system that Maximus runs on, and goes into the folder Exported Games next to the \
+         project. Only a game that was exported there before is replaced. What is given here is kept in the project. Save the project too."
     ),
     tool!(
         "change_view_settings",
@@ -2064,7 +2074,9 @@ impl Drawing {
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
-    /// A wrong name is answered with all of them, and get_scene has the current choice.
+    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss and dlssauto only
+    /// do something in programs built with NVIDIA DLSS, on graphics cards that have it. A
+    /// preset alone leaves it as it is.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
@@ -2162,6 +2174,25 @@ struct SaveScene {
     /// Replaces another scene that has this name already. Ask the person first.
     #[serde(default)]
     replace: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExportGame {
+    /// What the game is called. An empty text calls it like the project.
+    name: Option<String>,
+    /// A PNG or JPEG picture in the folder of the project, for the program. An empty text takes the logo of
+    /// Maximus again.
+    icon: Option<String>,
+    /// Who makes the game. Together with the name, it says where players' settings are kept.
+    developer: Option<String>,
+    /// Up to three numbers, such as 1.0 or 1.2.5.
+    version: Option<String>,
+    /// The quality that it starts with: low, medium, high, ultra or cinematic, or an empty text for what the
+    /// editor shows now, which is usual. Players can change it.
+    quality: Option<String>,
+    /// It starts in full screen, which is usual, or in a window.
+    full_screen: Option<bool>,
 }
 
 /// Why nothing can be changed now.
@@ -2322,7 +2353,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "target": shown(&editor.looks_at()),
         },
         "drawn": {
-            "quality": editor.settings.preset().map_or_else(|| editor.settings.to_string(), String::from),
+            "quality": editor.settings.to_string(),
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),
@@ -3567,6 +3598,55 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     Ok(Outcome::Done(what.into(), Value::Null))
 }
 
+fn export_game(editor: &mut Editor, given: ExportGame) -> Result<Outcome, String> {
+    needs_editing(editor)?;
+    let folder = folder(editor)?;
+    let mut export = (*editor.document.export).clone();
+    if let Some(name) = given.name {
+        export.name = name;
+    }
+    if let Some(developer) = given.developer {
+        export.developer = developer;
+    }
+    if let Some(version) = given.version {
+        export.version = version;
+    }
+    match given.icon.as_deref() {
+        Some("") => export.icon = None,
+        Some(name) => export.icon = Some(file_in(&folder, name)?),
+        None => {}
+    }
+    if given.quality.as_deref() == Some("") {
+        export.quality = None;
+    } else if let Some(quality) = given.quality {
+        if !crate::settings::PRESETS
+            .iter()
+            .any(|(name, _)| *name == quality)
+        {
+            let known: Vec<_> = crate::settings::PRESETS
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
+            return Err(format!("`quality` has to be one of {}.", known.join(", ")));
+        }
+        export.quality = Some(quality);
+    }
+    if let Some(full_screen) = given.full_screen {
+        export.windowed = !full_screen;
+    }
+    let before = std::mem::replace(&mut editor.document.export, Arc::new(export));
+    match editor.export_now(&folder.join("Exported Games")) {
+        Ok(place) => {
+            let what = format!("Exported {}", editor.game_name());
+            Ok(Outcome::Done(what, json!({ "exported": place })))
+        }
+        Err(error) => {
+            editor.document.export = before;
+            Err(error)
+        }
+    }
+}
+
 fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outcome, String> {
     let settings = given.quality.as_deref().map(Settings::parse).transpose()?;
     let mode = given.mode.map(Drawing::mode);
@@ -3580,7 +3660,12 @@ fn change_view_settings(editor: &mut Editor, given: ViewSettings) -> Result<Outc
     if (given.scroll_speed).is_some_and(|speed| !(speed.is_finite() && speed > 0.0)) {
         return Err("`scroll_speed` has to be more than 0.".into());
     }
-    editor.settings = settings.unwrap_or(editor.settings);
+    match given.quality.as_deref() {
+        Some(name) if PRESETS.iter().any(|(known, _)| *known == name) => {
+            editor.settings.choose(name)
+        }
+        _ => editor.settings = settings.unwrap_or(editor.settings),
+    }
     editor.path_settings = paths;
     if let Some(mode) = mode {
         let was_static = editor.mode() == Mode::Static;
@@ -3999,6 +4084,7 @@ pub mod tests {
         Command::Mixer(MixerAct::Show(_)) => "",
         Command::Mixer(_) => "change_mixer",
         Command::PlayFromFirst | Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
+        Command::ExportGame => "export_game",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",
@@ -4037,6 +4123,21 @@ pub mod tests {
         // Going from key to key, and recording what a person drags.
         Command::Animate(Action::NextKey | Action::PreviousKey) => "",
         Command::Animate(Action::Forward | Action::Back | Action::Record) => "",
+    }
+
+    #[test]
+    fn a_preset_leaves_dlss_as_it_is() {
+        let mut editor = Editor::new(None, None);
+        for (wanted, expected) in [
+            ("high+dlss", "high+dlss"),
+            ("low", "low+dlss"),
+            ("high+dlssauto", "high+dlssauto"),
+            ("low-dlss", "low"),
+        ] {
+            let given = json!({ "quality": wanted });
+            call(&mut editor, "change_view_settings", given).unwrap();
+            assert_eq!(editor.settings.to_string(), expected);
+        }
     }
 
     #[test]

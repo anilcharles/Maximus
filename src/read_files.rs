@@ -81,6 +81,10 @@ impl Stamp {
     pub fn is_current(&self) -> bool {
         changed(&self.0) == self.1
     }
+
+    pub fn path(self) -> PathBuf {
+        self.0
+    }
 }
 
 /// How a shape or a piece of a model looks.

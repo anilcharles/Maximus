@@ -9,7 +9,7 @@ const SIZE: u32 = if cfg!(target_os = "macos") { 512 } else { 256 };
 /// Icons on a Mac have empty space around them, or they look larger than the others in the Dock.
 const LOGO: u32 = if cfg!(target_os = "macos") { 412 } else { SIZE };
 
-fn picture() -> RgbaImage {
+pub fn picture() -> RgbaImage {
     let logo = image::load_from_memory(include_bytes!("../assets/logo.png"))
         .expect("the logo is a picture")
         .into_rgba8();
@@ -49,7 +49,22 @@ pub fn show(_: &Window) {
 /// On Wayland, the icon comes from the desktop instead, and this does nothing.
 #[cfg(not(target_os = "macos"))]
 pub fn show(window: &Window) {
-    let icon = icon();
+    show_icon(window, icon());
+}
+
+/// Another picture, for a game. On a Mac, the app around it has it already.
+pub fn show_picture(window: &Window, picture: RgbaImage) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let small = imageops::resize(&picture, 256, 256, imageops::FilterType::CatmullRom);
+    match winit::window::Icon::from_rgba(small.into_raw(), 256, 256) {
+        Ok(icon) => show_icon(window, Some(icon)),
+        Err(error) => log::warn!("could not show the icon: {error}"),
+    }
+}
+
+fn show_icon(window: &Window, icon: Option<winit::window::Icon>) {
     // Windows has a small one for the title bar and a large one for the taskbar.
     #[cfg(windows)]
     winit::platform::windows::WindowExtWindows::set_taskbar_icon(window, icon.clone());

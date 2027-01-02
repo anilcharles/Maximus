@@ -1,6 +1,11 @@
 //! Reading 3D models from glTF and FBX files, with their images.
 
-use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use glam::{Affine2, Mat3, Mat4, Quat, Vec3};
 use gltf::{image::Format, material::AlphaMode, mesh::Mode};
@@ -876,6 +881,19 @@ fn read_channel(
         }
         ReadOutputs::MorphTargetWeights(_) => {}
     }
+}
+
+/// The other files that a model can't be without, in the order in which they are read.
+pub fn other_files(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let failed = |error: String| format!("Could not read {}: {error}", path.display());
+    let ending = path.extension().unwrap_or_default();
+    let files = if ending.eq_ignore_ascii_case("fbx") {
+        Model::open(path, TextureCache::of_this_computer().as_ref())?.files
+    } else {
+        let model = gltf::Gltf::open(path).map_err(|error| failed(error.to_string()))?;
+        files_beside(path, &model.document)
+    };
+    Ok(files.into_iter().map(Stamp::path).collect())
 }
 
 /// The files with points and images that a glTF file names.

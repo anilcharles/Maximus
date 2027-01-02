@@ -32,11 +32,14 @@ mod demo_ui;
 mod demos;
 mod denoiser;
 mod displacement;
+mod dlss;
 mod document;
 mod editor;
 mod editor_ui;
 mod editor_windows;
 mod environment;
+mod export;
+mod export_ui;
 mod exposure;
 mod figures;
 mod file_assets;
@@ -59,6 +62,7 @@ mod icons;
 mod idle;
 mod impostors;
 mod install;
+mod instancing;
 mod lamp_shadows;
 mod last_light;
 mod lens;
@@ -99,6 +103,7 @@ mod physics;
 mod picture;
 mod picture_ui;
 mod pictures;
+mod player;
 mod preferences;
 mod probes;
 mod procedural;
@@ -196,6 +201,7 @@ use game::Button;
 use gpu::Gpu;
 use material_editor::{Act, is_image};
 use path_settings::{Device, NEEDED, PathSettings};
+use player::Player;
 use preferences::Preferences;
 use renderer::Frame;
 use settings::Settings;
@@ -400,7 +406,11 @@ impl App {
         if self.editor.flying && !self.editor.full_window {
             self.editor.walk.held = WALK_KEYS.map(|key| self.keys.contains(&key));
         }
-        self.editor.stop_flying();
+        if self.editor.player.is_some() {
+            self.editor.open_player_menu();
+        } else {
+            self.editor.stop_flying();
+        }
         self.keys.clear();
         self.set_mouse_captured(false);
     }
@@ -513,6 +523,9 @@ impl App {
         }
         self.editor.path_samples = target.path_samples();
         self.editor.idle.clone_from(&target.renderer.idle);
+        // It is gone after it failed.
+        self.editor.can_dlss = target.renderer.has_dlss();
+        self.editor.automatic_dlss = dlss::automatic(target.renderer.output_size());
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
         if let Some(text) = self.editor.updates.go_on(works) {
@@ -570,10 +583,11 @@ impl App {
             let can_walk = !busy && (editor.shows_speeds || !egui::Popup::is_any_open(ui.ctx()));
             // Esc closes a menu, and does nothing else then either.
             let busy = busy || egui::Popup::is_any_open(ui.ctx());
-            if !busy && !editor.is_asking() && !editor.flying {
+            let is_editor = editor.player.is_none();
+            if is_editor && !busy && !editor.is_asking() && !editor.flying {
                 ui.input(|input| editor.shortcuts(input));
             }
-            if !editor.flying {
+            if is_editor && !editor.flying {
                 ui.input(|input| editor.walk_keys(can_walk.then_some(input)));
             }
             request = editor.show(ui);
@@ -625,6 +639,25 @@ impl App {
         }
     }
 
+    /// A key that means the same in every exported game. Returns if it was one.
+    fn player_key(&mut self, key: KeyCode) -> bool {
+        let (alt, command) = self
+            .interface
+            .input(|input| (input.modifiers.alt, input.modifiers.command));
+        let is_taken = self.editor.flying || self.editor.grabbed;
+        match key {
+            KeyCode::F11 => self.editor.toggle_player_screen(),
+            KeyCode::Enter if alt => self.editor.toggle_player_screen(),
+            KeyCode::KeyQ if command && cfg!(target_os = "macos") => {
+                self.editor.commands.push(Command::Quit);
+            }
+            KeyCode::Escape if is_taken => self.stop_flying(),
+            KeyCode::Escape => self.editor.player_esc(),
+            _ => return false,
+        }
+        true
+    }
+
     /// A key while flying. All other keys belong to the editor.
     fn flying_key(&mut self, key: KeyCode, pressed: bool) {
         let settings = &mut self.editor.settings;
@@ -632,6 +665,8 @@ impl App {
             self.keys.remove(&key);
         } else if key == KeyCode::Escape {
             self.stop_flying();
+        } else if self.editor.player.is_some() {
+            self.keys.insert(key);
         } else if key == KeyCode::F9 {
             self.editor.commands.push(Command::Screenshot(1));
         } else if !self.editor.full_window {
@@ -686,12 +721,25 @@ impl ApplicationHandler for App {
             .with_min_inner_size(LogicalSize::new(1040, 560));
         #[cfg(windows)]
         let attributes = windows_start::fit(attributes, event_loop.primary_monitor());
+        let attributes = match &self.editor.player {
+            Some(player) => {
+                let full = Some(Fullscreen::Borderless(None));
+                attributes
+                    .with_title(&player.game.name)
+                    .with_min_inner_size(LogicalSize::new(640, 360))
+                    .with_fullscreen(full.filter(|_| !player.is_windowed()))
+            }
+            None => attributes,
+        };
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
                 .expect("could not open a window"),
         );
-        app_icon::show(&window);
+        match self.editor.player.as_ref().and_then(|player| player.icon()) {
+            Some(icon) => app_icon::show_picture(&window, icon),
+            None => app_icon::show(&window),
+        }
         let scene = self.editor.scene();
         self.editor.triangles = scene.triangles();
         let target = pollster::block_on(WindowTarget::new(window.clone(), scene));
@@ -705,6 +753,7 @@ impl ApplicationHandler for App {
         ));
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
+        self.editor.can_dlss = target.renderer.has_dlss();
         self.editor.set_largest_buffer(target.largest_buffer());
         self.editor.devices = target.devices();
         self.editor.can_path_trace = !self.editor.devices.is_empty();
@@ -750,7 +799,7 @@ impl ApplicationHandler for App {
                     target.resize(size);
                 }
             }
-            WindowEvent::DroppedFile(path) => {
+            WindowEvent::DroppedFile(path) if self.editor.player.is_none() => {
                 self.editor
                     .commands
                     .push(if project_file::is_project(&path) {
@@ -798,6 +847,12 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(moved) => moved.y as f32 / 40.0,
                 });
             }
+            WindowEvent::KeyboardInput { event, .. }
+                if self.editor.player.is_some()
+                    && event.state.is_pressed()
+                    && !event.repeat
+                    && matches!(event.physical_key, PhysicalKey::Code(key) if self.player_key(key)) =>
+                {}
             WindowEvent::KeyboardInput { event, .. } if self.editor.flying => {
                 if let PhysicalKey::Code(key) = event.physical_key
                     && !event.repeat
@@ -814,7 +869,9 @@ impl ApplicationHandler for App {
                         KeyCode::Escape if self.editor.grabbed && pressed => {
                             self.editor.let_go_of_mouse();
                         }
-                        KeyCode::F9 if self.editor.grabbed && pressed => {
+                        KeyCode::F9
+                            if self.editor.grabbed && pressed && self.editor.player.is_none() =>
+                        {
                             self.editor.commands.push(Command::Screenshot(1));
                         }
                         _ => self.game_button(Button::Key(key), pressed),
@@ -907,6 +964,9 @@ Commands:
   --register           let a double click on a project open this Maximus. A
                        release does that by itself. A Mac needs Maximus.app
   --version            show which version this is
+  --export DIR         make a game of the project from --open that runs without
+                       Maximus, in a folder in DIR, or an app there on a Mac. It has the
+                       quality of --with, of the project, or of the Render tab
   --last-light         play Last Light: see docs/last_light_game.py. With
                        --pictures-only, save pictures of it to --out instead
   --help               show this text
@@ -948,6 +1008,8 @@ struct Arguments {
     size: glam::UVec2,
     device: Device,
     camera: Option<String>,
+    /// The folder for --export.
+    export: Option<String>,
 }
 
 impl Arguments {
@@ -964,6 +1026,7 @@ impl Arguments {
             size: bench::SIZE,
             device: Device::Gpu,
             camera: None,
+            export: None,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -971,6 +1034,10 @@ impl Arguments {
             match arg.as_str() {
                 "--gpu-info" | "--bench" | "--reference" | "--register" | "--version"
                 | "--help" | "--last-light" => {
+                    parsed.command = Some(arg);
+                }
+                "--export" => {
+                    parsed.export = Some(value()?);
                     parsed.command = Some(arg);
                 }
                 "--open" => parsed.file = Some(value()?),
@@ -1023,6 +1090,9 @@ impl Arguments {
         {
             return Err("--camera needs --reference and --open".into());
         }
+        if parsed.export.is_some() && parsed.file.is_none() {
+            return Err("--export needs --open".into());
+        }
         Ok(parsed)
     }
 
@@ -1064,6 +1134,13 @@ impl Arguments {
                     "  {:<20} draw at 67% of the final size, or any from 33 to 100",
                     "scale67"
                 );
+                if dlss::IS_BUILT_IN {
+                    println!("  {:<20} let NVIDIA DLSS do the upscaling", "dlss");
+                    println!(
+                        "  {:<20} the same, in the mode that fits the picture",
+                        "dlssauto"
+                    );
+                }
             }
             // Also how an update checks that a new version runs: see install.rs.
             Some("--version") => println!("Maximus {}", update::VERSION),
@@ -1077,6 +1154,27 @@ impl Arguments {
                     Device::Cpu => Gpu::of_processor()?,
                 };
                 print!("{}", gpu.report());
+            }
+            Some("--export") => {
+                let (folder, file) = (self.export.as_deref(), self.file.as_deref());
+                let (folder, file) = folder.zip(file).ok_or("--export needs --open")?;
+                let mut editor = Editor::new(None, None);
+                // As the Render tab was left in the editor, if nothing else is said.
+                let known = Preferences::file().and_then(|file| Preferences::open(&file).rendering);
+                let known = known.as_deref().and_then(Settings::remembered);
+                editor.settings = match (self.settings.first(), known) {
+                    (None, Some(known)) => known,
+                    _ => self.settings()?,
+                };
+                let missing = editor.open_file(file.as_ref())?;
+                if !missing.is_empty() {
+                    return Err(missing.join("\n").into());
+                }
+                // What is said here counts more than what the project has.
+                if !self.settings.is_empty() {
+                    std::sync::Arc::make_mut(&mut editor.document.export).quality = None;
+                }
+                println!("{}", editor.export_now(folder.as_ref())?.display());
             }
             Some("--last-light") if self.pictures_only => last_light::pictures(self.out.as_ref())?,
             Some("--last-light") => last_light::play()?,
@@ -1150,9 +1248,61 @@ impl Arguments {
     }
 }
 
+/// Plays the exported game that belongs to this program, and nothing else.
+fn play(files: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    let mut player = Player::open(files)?;
+    let folder = player::own_folder(&player.game);
+    if let Some(folder) = &folder
+        && let Err(error) = player::start_log(folder)
+    {
+        eprintln!(
+            "There is no log, because {} can't be used: {error}",
+            folder.display()
+        );
+    }
+    let game = &player.game;
+    log::info!(
+        "{} {}, made with Maximus {}",
+        game.name,
+        game.version,
+        game.engine
+    );
+    let cache = texture_cache::TextureCache::of_program(&player::place_of(game));
+    player.keep_in(folder);
+    let mut editor = Editor::new(Some(Settings::default()), None);
+    editor.set_cache(cache);
+    editor.become_player(player);
+    let event_loop = event_loop()?;
+    let waker = event_loop.create_proxy();
+    event_loop.run_app(&mut App::new(editor, waker))?;
+    Ok(())
+}
+
+/// Shows why it ends to those who can't read the command line.
+fn say_why(error: &str) {
+    eprintln!("{error}");
+    #[cfg(windows)]
+    windows_start::say(error);
+    #[cfg(target_os = "macos")]
+    if player::files().is_some() {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(error)
+            .show();
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     windows_start::prepare();
+    if let Some(files) = player::files() {
+        if let Err(error) = play(&files) {
+            log::error!("{error}");
+            say_why(&error.to_string());
+            std::process::exit(1);
+        }
+        return;
+    }
     env_logger::init();
     let arguments = match Arguments::parse(std::env::args().skip(1)) {
         Ok(arguments) => arguments,
@@ -1164,9 +1314,7 @@ fn main() {
         }
     };
     if let Err(error) = arguments.run() {
-        eprintln!("{error}");
-        #[cfg(windows)]
-        windows_start::say(&error.to_string());
+        say_why(&error.to_string());
         std::process::exit(1);
     }
 }

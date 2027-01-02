@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -17,17 +17,18 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, streaming of detailed meshes and occlusion culling can be switched on |
+| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. Upscaling now does the
-antialiasing: MetalFX on a Mac, and a shader of our own everywhere else.
+antialiasing: MetalFX on a Mac, and a shader of our own everywhere else. Who builds it
+themselves can have [NVIDIA DLSS](#nvidia-dlss) too.
 
 What the experiments need:
 
 | Needed | Where |
 |---|---|
-| Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass | `maximus --bench` |
+| Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass, frames a second | `maximus --bench` |
 | Quality: distance from the reference | `maximus --bench`, built with `--features flip` |
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
@@ -70,6 +71,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
+| `dlss_wgpu` 7.0 (NVIDIA DLSS 310.9) | MIT or Apache-2.0, but DLSS itself has [NVIDIA's license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt), which is not open source | Optional, on Linux and Windows. `get-dlss.sh` downloads DLSS. Never in a release, see [NVIDIA DLSS](#nvidia-dlss) |
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
 | `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
 | `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
@@ -97,7 +99,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
-   preset, because only large scenes need them, and so are voxel trees. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
+   preset, because only large scenes need them, and so are voxel trees and hierarchical instancing. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset, because it takes about 5 ms longer on the M1 Max.
 6. **GTAO.** Done.
@@ -218,6 +220,57 @@ little softer than without it. It was not compared with MetalFX.
 
 Ghosting, flicker and light leaking have not been measured yet.
 
+### NVIDIA DLSS
+
+`cargo run --release --features dlss` after `./get-dlss.sh`, on a GeForce RTX graphics card with Vulkan. The Render tab then has a menu
+with the modes of DLSS. While one is on, it sets the resolution. `--with high+dlss+scale67` does the same. Auto, or `dlssauto`, takes
+the mode that NVIDIA advises for the size of the picture: Quality up to 2560×1440, Performance up to 4K, and Ultra Performance above.
+
+- **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
+
+Measured on an RTX 5070 Ti with Linux, Vulkan and driver 595.99.02, with the High preset and without a window, on 2027-01-02. Frames a second, with the
+milliseconds of the graphics card in brackets. The runs at 4K were quick ones.
+
+| Mode | Forest, 1440p | Forest, 4K | `outdoor`, 1440p | `outdoor`, 4K |
+|---|---|---|---|---|
+| 100%, no upscaling | 73 (13.38) | 53 (19.04) | 343 (2.90) | 232 (4.27) |
+| 67%, our own shader | 88 (11.39) | 67 (14.88) | 417 (2.39) | 298 (3.33) |
+| DLAA, 100% | 70 (14.32) | 48 (20.67) | 260 (3.83) | 163 (6.09) |
+| Quality, 67% | 83 (12.09) | 62 (16.10) | 323 (3.08) | 218 (4.55) |
+| Balanced, 58% | 86 (11.65) | 65 (15.22) | 340 (2.93) | 234 (4.24) |
+| Performance, 50% | 87 (11.47) | 66 (15.07) | 338 (2.94) | 219 (4.51) |
+| Ultra Performance, 33% | 92 (10.89) | 73 (13.69) | 389 (2.56) | 266 (3.71) |
+
+The same test as for our own shader, drawn at 67%. Lower is closer to the truth:
+
+| | `outdoor`, still | `outdoor`, moving | `night`, still | `night`, moving |
+|---|---|---|---|---|
+| Our own shader | 9.4 | 11.6 | 2.8 | 5.1 |
+| DLSS | **5.1** | **9.8** | **1.7** | **3.5** |
+
+Verdict: DLSS looks better than our own shader and costs more time. In scenes as light as `outdoor`, its Quality mode is slower than no upscaling at all.
+Performance was slower than Balanced there at 4K, probably because NVIDIA uses a larger network for it: its guide gives 2.98 ms instead of 2.11 on an
+RTX 5070. DLSS itself was not timed, but DLAA took about 0.9 ms longer than no upscaling at 1440p and 1.6 to 1.8 at 4K. Windows and the real window
+were not tested.
+
+Since these measurements, the images of materials are read as finely as for the full size, and a little finer, as NVIDIA asks. Otherwise they are
+blurry. That was not measured with DLSS. With our own shader at 50%, it brought a floor and a cube with detailed images from 25.3 to 13.9 away from
+the truth, where nothing moved. Our own shader and MetalFX don't do it yet, because it was not checked for flicker.
+
+Not built:
+
+- **Ray Reconstruction**, which cleans up rays. It wants the noisy light of each ray, which no pass here gives out as it asks.
+- **Frame Generation**, which shows made-up frames between those that are drawn, and **Reflex**, which NVIDIA requires with it.
+  Written for Linux and never run, on the branch `feature/nvidia-frame-generation`.
+
+Before anyone gets a build with DLSS in it, NVIDIA's license and guides ask for this:
+
+- Written approval by NVIDIA of its marks, and of naming it on a website.
+- The logo on the start screen or in the credits, and the notice that is in the About window already.
+- NVIDIA's list for a release names an application id from them. Until then, `src/dlss/ngx.rs` has an id of our own, which they allow.
+- A notice to NVIDIA before something is sold.
+- A license for those who get it that protects NVIDIA's files, which MIT alone does not do.
+
 ### Presets
 
 Everything that was kept, together. Full runs on 30 December 2026, except "before", which is from 29
@@ -306,7 +359,7 @@ gains 5% in the forest. Occlusion culling, impostors and streaming change it by 
 Measured on 1 January 2027 on the M1 Max at 2560×1440, in quick runs, so differences of about 0.1 ms mean little. Each number
 is how many more milliseconds the graphics card needs for a frame with the setting than without it,
 in High without demand-driven probes. Below zero, it is faster with it. The last scene is
-[every-setting.json](every-setting.json), which has something to do for every setting.
+[every-setting.json](every-setting.json), which has something to do for every setting but hierarchical instancing.
 
 | Setting | outdoor | night | stress | indoor | every-setting |
 |---|---|---|---|---|---|
@@ -488,14 +541,44 @@ Time on the graphics card for a frame of the fir forest from `docs/forest.py` at
 | | `high` | with `voxeltrees` |
 |---|---|---|
 | M1 Max | 40.2 ms | 26.3 ms |
-| RTX 5070 Ti, drawn at full size | 13.2 ms | 7.3 ms |
+| RTX 5070 Ti, drawn at full size | 11.5 ms | 7.5 ms |
 
-On the 5070 Ti this is an earlier version, which changed thin grass to voxels sooner; on the M1 Max that one took 23.0 ms. Most
-of the gain is in the G-buffer: 18.9 to 7.8 ms on the M1 Max. Shadows gain a lot on the 5070 Ti (5.8 to 3.2 ms) and a little on
-the M1 Max (20.3 to 18.3 ms). Simple leaves, as in `outdoor` and `stress`, take as long as before. Voxels flicker no more than
+Most of the gain is in the G-buffer: 18.9 to 7.8 ms on the M1 Max. Shadows gain a little there (20.3 to 18.3 ms). Simple leaves, as in `outdoor` and `stress`, take as long as before. Voxels flicker no more than
 meshes in neighbouring frames. Low plants in the middle distance look a little grainy from close up.
 
 It is off in every preset. Switch it on in the Render tab, or with `--with high+voxeltrees`.
+
+### Hierarchical instancing
+
+A detailed tree is usually made of a few twigs that were placed hundreds of times, turned and resized, and then written to its
+file as one large mesh. With `hierarchicalinstancing`, those twigs are found again and stay in graphics memory once, an idea
+from [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage).
+
+- The search goes through the triangles in the order of the file. A copy uses the same places on the images in the same order,
+  and its corners are a turned, moved and resized version of the first one, to a thousandth of its size. It takes about 0.1
+  to 0.5 seconds for each detailed tree, when the technique is switched on or a scene is opened with it.
+- Each twig gets simpler versions of its own, made like those of a whole plant. Close trees are drawn as copies of them, by
+  the graphics card without more work for the processor. This counts for the picture, the usual sun shadows and lamp shadows.
+- From a version with at most a sixteenth of the triangles on, a tree is one mesh as before, because
+  thousands of tiny copies would only be slower. Light rays and virtual shadow maps use that version close up too. What is see-through
+  always stays one mesh.
+
+What it does to the needles of the trees from Poly Haven that `docs/forest.py` uses:
+
+| | Triangles | Twigs | Copies | Memory without | with |
+|---|---|---|---|---|---|
+| fir_tree_01 | 446,074 | 5 | 418 | 48 MB | 2.9 MB |
+| fir_sapling_medium, three trees | 1,512,103 | 7 each | 592 | 116 MB | 10.9 MB |
+| fir_sapling | 431,581 | none found | | | |
+
+With bounced light, what is prepared for its rays gets smaller too: a scene with only the first tree takes 263 instead of 359 MB
+in all. From inside its crown, 0.03% of the pixels differ visibly. Both were measured on a software graphics card. How long a
+frame takes with it was not measured yet.
+
+It does nothing for meshes with fewer than 20,000 triangles, without images, with bones, or that repeat less than four times. The needles
+of `fir_sapling` are bent along their branches, so no two are the same. It doesn't work together with `streaming`, and virtualized
+geometry keeps its own copy of all meshes. Path tracing always has whole trees. It is off in every preset. Switch it on in the Render tab, or with
+`--with high+hierarchicalinstancing`.
 
 ### Virtual shadow maps
 
@@ -1098,8 +1181,10 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - When several sets of techniques are measured, their runs take turns.
 - `--scene` also takes files of saved scenes, such as `--scene outdoor,target/forest/forest.json`. The camera wanders
   around the place it was saved at.
-- Each frame waits for the one before it, so GPU times don't overlap. A very light scene may
+- While times are measured, each frame waits for the one before it, so GPU times don't overlap. A very light scene may
   therefore run the graphics card below full speed, which makes its times look longer.
+- Frames a second come from a run of their own, in which the next frame is prepared while the graphics card still
+  draws, as in the window.
 - GPU time is from the start of the first pass to the end of the last. Checked against a clock on
   the processor: the whole frame always took slightly longer than its GPU time, as it should.
 - Passes can overlap on this chip, so the times of single passes don't add up. The cost of a
