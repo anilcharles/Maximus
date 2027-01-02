@@ -16,6 +16,7 @@ use crate::{
     document::{Document, Library},
     limbs::{Legs, Limbs},
     mesh::Mesh,
+    particle_settings::{Said, SharedSaid},
     skeleton::{self, Animation, Clip, Manner, Playing, Rig, SharedPlaying},
 };
 
@@ -270,6 +271,8 @@ pub struct Characters {
     still: HashSet<usize>,
     /// What they hold or wear, by its place in the document.
     held: HashMap<usize, Hold>,
+    /// What scripts said about particles.
+    particles: HashMap<usize, SharedSaid>,
 }
 
 /// What a script wants to see.
@@ -300,6 +303,9 @@ impl Characters {
         // A script can also move other objects than its own.
         let has_scripts = (document.objects.iter()).any(|object| !object.scripts.is_empty());
         for (index, object) in document.objects.iter().enumerate() {
+            if has_scripts && object.shape.is_particles() {
+                characters.begin_particles(index, Some(0.0));
+            }
             if let Some((hold, cast)) = library.hold(document, object) {
                 characters.held.insert(index, hold);
                 // One that never moves can hold something too.
@@ -324,6 +330,32 @@ impl Characters {
             characters.actors.insert(index, actor);
         }
         characters
+    }
+
+    /// What scripts said about the particles of an object.
+    pub fn said(&self, object: usize) -> Option<SharedSaid> {
+        self.particles.get(&object).cloned()
+    }
+
+    /// Says something about them. False if the object has none.
+    pub fn say_of_particles(&mut self, object: usize, say: impl FnOnce(&mut Said)) -> bool {
+        let Some(said) = self.particles.get(&object) else {
+            return false;
+        };
+        say(&mut said.write().unwrap_or_else(|broken| broken.into_inner()));
+        true
+    }
+
+    /// The same for a new object, or one that is another now.
+    pub fn begin_particles(&mut self, object: usize, began: Option<f64>) {
+        self.particles.remove(&object);
+        if let Some(began) = began {
+            let said = Said {
+                began,
+                ..Default::default()
+            };
+            self.particles.insert(object, Arc::new(RwLock::new(said)));
+        }
     }
 
     pub fn get(&self, object: usize) -> Option<&Actor> {

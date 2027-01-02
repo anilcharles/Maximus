@@ -671,6 +671,8 @@ fn list_items(lines: &[&str], indent: &str, guide: &mut String) {
         let (is_hidden, is_macro) = (has("doc(hidden)"), has("macro_export"));
         above.retain(|line| !line.contains("#[allow") && !line.contains("#[macro_export"));
         above.retain(|line| !line.contains("#[rustfmt"));
+        // The guide has to stay short, and examples are easy to tell without what is around them.
+        above.retain(|line| !matches!(line.trim_start(), "///" | "/// ```"));
         let is_open = text.starts_with("pub ");
         let is_impl = text.starts_with("impl") && !text.contains(" for ");
         let is_list = text.starts_with("builders!");

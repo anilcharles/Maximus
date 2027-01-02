@@ -3,7 +3,7 @@
 // it is path tracing. Takes no shortcuts, unless `Paths` or the method asks for them. Far too slow for a game.
 // It uses the same materials, lights, sky and fog as the engine, so any difference between the
 // pictures comes from the engine's techniques. Only `volumetrics`, `wind`, `depthoffield`,
-// `motionblur`, decals, water and particles show something else than it does.
+// `motionblur`, decals and water show something else than it does.
 
 // The light of every pixel. If Open Image Denoise wants them, then come the colors of all surfaces,
 // and then their normals, one picture after the other.
@@ -293,6 +293,13 @@ fn share_ahead(direction: vec3f) -> f32 {
 // denoiser it is a mirror that shows all the light of the path, so that the picture behind it, which
 // the denoiser doesn't know, stays as it is.
 var<private> seen_pane: f32 = 0.0;
+// The light of fire and sparks right before the camera, and if a particle is the first thing that it sees. The
+// denoiser doesn't get those: particle_veil.wgsl draws them on what it made.
+var<private> veiled: vec3f = vec3f(0.0);
+var<private> is_veiled: bool = false;
+// The path still shows what the camera sees, straight or in mirrors, so that it finds the light of fire.
+// Anything rougher gets that from the fire's lamp.
+var<private> sees_fire: bool = true;
 
 // What is between a surface and where it is seen from.
 struct Seen {
@@ -310,7 +317,23 @@ fn look(origin: vec3f, direction: ptr<function, vec3f>, mask: u32, no_mirrors: b
     var seen = Seen(false, vec3f(1.0), vec3f(0.0), 0.0);
     var start = origin;
     for (var i = 0u; i < MOST_PANES * 2u; i++) {
-        if !trace(start, *direction, mask, hit) {
+        let is_there = trace(start, *direction, mask, hit);
+        if HAS_PARTICLES {
+            let far = select(1.0e5, (*hit).distance, is_there);
+            let from_camera = i == 0u && mask == EVERYTHING;
+            let met = meet(start, *direction, far, sees_fire, from_camera);
+            seen.added += seen.kept * met.glow;
+            if from_camera {
+                veiled = met.glow;
+                is_veiled = met.found;
+            }
+            if met.found {
+                *hit = particle_hit(met, start, *direction);
+                seen.distance += met.distance;
+                break;
+            }
+        }
+        if !is_there {
             return seen;
         }
         seen.distance += (*hit).distance;
@@ -631,7 +654,8 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
             if is_dark(found) {
                 continue;
             }
-            found *= glass_between(found_origin, found_way, found_distance);
+            found *= glass_between(found_origin, found_way, found_distance)
+                * particles_between(found_origin, found_way, found_distance);
             found = limited(carried * found, i);
             light += found;
             if i == 0u && any(found > vec3f(0.0)) {
@@ -668,6 +692,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
         }
         lowest_density = min(lowest_density, next.density);
         is_last = i >= part.paths.bounces;
+        sees_fire = sees_fire && next.glossy && sharpest_roughness(hit.surface) < 0.2;
         if next.glossy {
             is_last = is_last || glossy >= part.paths.glossy;
             glossy++;
@@ -693,7 +718,7 @@ fn follow(start: vec3f, start_direction: vec3f) -> vec3f {
     }
     parts.matte = matte / matte_color(first.surface);
     // Glow has no noise, and may have a sharp pattern, so the denoiser adds it by itself.
-    parts.glossy = max(light - matte - first.glow, vec3f(0.0)) / glossy_color(first.surface);
+    parts.glossy = max(light - matte - first.glow - veiled, vec3f(0.0)) / glossy_color(first.surface);
     parts.distance = first.distance * share_ahead(start_direction);
     return fog(light, start_direction, first.distance);
 }
@@ -741,8 +766,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let all = fog(vec3f(1.0), direction, seen_pane);
         let nothing = fog(vec3f(0.0), direction, seen_pane);
         parts.matte = vec3f(0.0);
-        parts.glossy = max(sum.rgb - nothing, vec3f(0.0)) / max(all - nothing, vec3f(1e-3));
+        parts.glossy = max(sum.rgb - veiled - nothing, vec3f(0.0)) / max(all - nothing, vec3f(1e-3));
         parts.distance = seen_pane;
+    }
+    if is_veiled {
+        parts.distance = 0.0;
     }
     // More doesn't fit into 16 bits.
     let place = pixel / part.block;

@@ -231,7 +231,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/exposure.rs` | Automatic exposure |
 | `src/lens.rs` | Depth of field and motion blur |
 | `src/subsurface.rs` | Light that gets into skin and wax |
-| `src/particles.rs` | Smoke, dust and sparks |
+| `src/particles.rs` | Smoke, fire, sparks, dust, rain and snow, in Realtime and in Path Traced |
+| `src/particle_settings.rs`, `src/particle_ui.rs`, `src/particle_tools.rs` | What can be set for them, in the inspector and by AI tools |
 | `src/water.rs` | Water with waves |
 | `src/glass.rs` | See-through objects, which bend what is behind them |
 | `src/instancing.rs` | Finding the twigs that a tree repeats, to keep them once |

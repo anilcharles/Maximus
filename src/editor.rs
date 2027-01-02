@@ -1917,7 +1917,7 @@ impl Editor {
                         return None;
                     }
                     // Things can stand in grass, which can be everywhere, and on decals.
-                    Shape::Grass | Shape::Decal | Shape::Dust => 0.1,
+                    Shape::Grass | Shape::Decal | Shape::Dust | Shape::Rain | Shape::Snow => 0.1,
                     _ => 0.9,
                 };
                 let place = self.shown(other).transform_at(self.time).w_axis.truncate();
@@ -2448,8 +2448,9 @@ impl Editor {
     /// Also how far away it is, in lengths of the viewport's ray.
     fn hit(&self, point: Pos2) -> Option<(usize, f32)> {
         let along = self.viewport.ray(point);
-        // The box of dust can have everything else in it.
-        self.hit_along(along, |object| object.shape != Shape::Dust)
+        // What fills its box can have everything else in it.
+        let fills = |object: &Object| object.shape.particles().is_some_and(|kind| kind.fills());
+        self.hit_along(along, |object| !fills(object))
             .or_else(|| self.hit_along(along, |_| true))
     }
 

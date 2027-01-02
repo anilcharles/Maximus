@@ -24,6 +24,7 @@ use crate::{
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
     music_player::{Place, is_in},
+    particle_settings::{Kind, Said},
     physics::{Physics, STEP},
     routes::Route,
     saves,
@@ -1796,6 +1797,16 @@ impl Host {
             if let Some(physics) = &mut self.physics {
                 physics.set_hidden(index, hidden);
             }
+            if !hidden {
+                // What is shown again starts again.
+                let began = self.time.into();
+                (self.characters).say_of_particles(index, |said| {
+                    *said = Said {
+                        began,
+                        ..Default::default()
+                    }
+                });
+            }
         }
     }
 
@@ -1815,6 +1826,8 @@ impl Host {
         object.hidden = false;
         let animator = object.animator.clone().unwrap_or_default();
         self.characters.copy(index, new, &animator, self.time);
+        let began = object.shape.is_particles().then(|| self.time.into());
+        self.characters.begin_particles(new, began);
         // A copy of an arrow in a hand is free.
         object.attached = None;
         if self.characters.hold(index).is_some()
@@ -2028,6 +2041,54 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             host.hide(index, hidden != 0);
         }
     })?;
+    linker.func_wrap(
+        M,
+        "particles",
+        |mut caller: Of, object: u32, what: u32, amount: f32| {
+            let host = caller.data_mut();
+            let Some(index) = host.changeable(object) else {
+                return 0;
+            };
+            let now = f64::from(host.time);
+            let place = host.transform_of(index, host.physics.as_ref());
+            let usual = host.document.objects[index].power;
+            // What fills its box has no bursts.
+            let kind = host.document.objects[index].shape.particles();
+            if what == 0 && kind.is_some_and(Kind::fills) {
+                return 0;
+            }
+            u32::from(host.characters.say_of_particles(index, |said| match what {
+                0 => said.burst(now, place),
+                1 => said.stop(now, usual),
+                2 => said.start(now, usual),
+                _ if amount.is_finite() => said.set_amount(now, amount.clamp(0.0, 1000.0), usual),
+                _ => {}
+            }))
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "burst_at",
+        |mut caller: Of, object: u32, x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32| {
+            let host = caller.data_mut();
+            let (position, way) = (vec3(x, y, z), vec3(to_x, to_y, to_z));
+            let Some(index) = host.changeable(object) else {
+                return 0;
+            };
+            let kind = host.document.objects[index].shape.particles();
+            if !position.is_finite() || !way.is_finite() || kind.is_some_and(Kind::fills) {
+                return 0;
+            }
+            let now = f64::from(host.time);
+            let own = host.transform_of(index, host.physics.as_ref());
+            let (scale, turn, _) = own.to_scale_rotation_translation();
+            let turn = way
+                .try_normalize()
+                .map_or(turn, |way| Quat::from_rotation_arc(Vec3::Y, way));
+            let place = Mat4::from_scale_rotation_translation(scale, turn, position);
+            u32::from((host.characters).say_of_particles(index, |said| said.burst(now, place)))
+        },
+    )?;
     linker.func_wrap(M, "remove", |mut caller: Of, object: u32| {
         let host = caller.data_mut();
         if let Some(index) = host.changeable(object) {
@@ -2663,6 +2724,35 @@ impl Script for Test {{
         );
         assert!(!test.game().document().objects[2].hidden);
         assert!(test.said()[0].contains("Turn it into objects"));
+    }
+
+    #[test]
+    fn scripts_start_and_stop_particles() {
+        let mut sparks = object("A", Body::None, Vec3::Y);
+        (sparks.shape, sparks.particles) = (Shape::Sparks, Some(Default::default()));
+        let start = "me.burst(); me.burst_at(vec3(0.0, 5.0, 0.0), Vec3::X);";
+        let update = "if time() > 0.5 { me.stop_particles(); }\n            if time() > 1.5 { me.start_particles(); me.set_amount(3.0); }";
+        let mut test = Test::new(vec![sparks], &script(start, update, ""));
+        let mut said = |seconds| {
+            test.play(seconds);
+            let mut known = None;
+            let host = test.game().host_mut();
+            assert!(
+                host.characters
+                    .say_of_particles(1, |said| known = Some(said.clone()))
+            );
+            known.unwrap()
+        };
+        let first = said(0.2);
+        assert!(first.calls.len() == 2 && first.stops.is_empty());
+        assert!(first.calls[0].place.w_axis.y > 0.9 && first.calls[1].place.w_axis.y == 5.0);
+        let stop = said(1.0).stops[0];
+        assert!(
+            (0.45..0.6).contains(&stop.0) && stop.1.is_none(),
+            "{stop:?}"
+        );
+        let again = said(2.0);
+        assert!(again.stops[0].1.unwrap() > 1.4 && again.amount == Some(3.0));
     }
 
     #[test]

@@ -183,6 +183,9 @@ impl Physics {
                         | Shape::Smoke
                         | Shape::Dust
                         | Shape::Sparks
+                        | Shape::Fire
+                        | Shape::Rain
+                        | Shape::Snow
                         | Shape::Camera
                         | Shape::Sun
                         | Shape::Sky
@@ -1046,7 +1049,8 @@ impl Physics {
     pub fn place(&self, scene: &mut Scene, time: f32) {
         let objects = scene.objects.iter_mut().map(|object| &mut object.motion);
         let lights = scene.lights.iter_mut().map(|light| &mut light.motion);
-        for motion in objects.chain(lights) {
+        let emitters = (scene.emitters.iter_mut()).map(|emitter| &mut emitter.source.motion);
+        for motion in objects.chain(lights).chain(emitters) {
             let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };
@@ -1184,6 +1188,9 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         | Shape::Smoke
         | Shape::Dust
         | Shape::Sparks
+        | Shape::Fire
+        | Shape::Rain
+        | Shape::Snow
         | Shape::Camera
         | Shape::Sun
         | Shape::Sky

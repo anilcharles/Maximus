@@ -27,6 +27,7 @@ use crate::{
     material_editor::{Act, Asset},
     mcp::State,
     mesh_edit::MeshCommand,
+    particle_ui::particle_sections,
     path_settings::{
         CLEAN_UP, Choice, DEVICE, Device, Devices, GROUPS, METHOD, Method, OPTIONS, PathOption,
         PathSettings, Value,
@@ -101,6 +102,9 @@ pub fn shape_icon(shape: Shape) -> Icon {
         Shape::Smoke => icons::SMOKE,
         Shape::Dust => icons::DUST,
         Shape::Sparks => icons::SPARKS,
+        Shape::Fire => icons::FIRE,
+        Shape::Rain => icons::RAIN,
+        Shape::Snow => icons::SNOW,
         Shape::Camera => icons::CAMERA,
         Shape::Sun => icons::SUN,
         Shape::Sky => icons::SKY,
@@ -1487,7 +1491,7 @@ impl Editor {
                     0.0..=1000.0,
                     true,
                 );
-                if object.shape != Shape::Dust {
+                if !object.shape.particles().is_some_and(|kind| kind.fills()) {
                     number(
                         ui,
                         "Range",
@@ -1505,15 +1509,33 @@ impl Editor {
                     0.0..=5.0,
                     false,
                 );
+                let is_on = self.is_previewing_characters();
+                let follows = self.previewed_clip().is_some();
+                let can = self.play == Play::Stopped && !follows;
+                ui.add_enabled_ui(can, |ui| {
+                    let (icon, text) = match is_on && !follows {
+                        true => (icons::STOP, "Stop"),
+                        false => (icons::PLAY, "Preview"),
+                    };
+                    let width = ui.available_width();
+                    let button = wide_button(ui, icon, text, false, width).on_hover_text(
+                        "Lets all particles and characters move in the viewport, without the game",
+                    );
+                    if button.clicked() {
+                        self.commands.push(Command::PreviewCharacters);
+                    }
+                });
                 ui.label(soft(match object.shape {
                     Shape::Dust => {
-                        "Fills its box. In the Hierarchy it can be chosen without the things in it. \
-                         Path tracing leaves it out."
+                        "Fills its box. In the Hierarchy it can be chosen without the things in it."
                     }
-                    _ => "Come out of its box, and move while the scene plays. Path tracing leaves \
-                          them out.",
+                    Shape::Rain | Shape::Snow => {
+                        "Falls while the scene plays or with Preview, with the wind of the World tab."
+                    }
+                    _ => "Come out of its box, and move while the scene plays or with Preview.",
                 }));
             });
+            particle_sections(ui, object, self.can_bounce_light);
         } else if object.shape == Shape::Water {
             section(ui, "Water", |ui| {
                 self.mark(ui, Property::Color, key);
@@ -1722,7 +1744,9 @@ impl Editor {
                 return;
             }
             if object.shape.is_particles() {
-                ui.label(soft("Everything goes through these."));
+                ui.label(soft(
+                    "Things go through these. What they do on a hit is under Collision.",
+                ));
                 return;
             }
             if object.shape == Shape::Water {
@@ -2955,7 +2979,7 @@ pub const EXPLAINED: [Technique; 32] = [
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
                something moves. Replaces the usual shadow map of Sun Shadows, which has to be on, except \
-               on water, smoke and dust, and in fog that light shines through. \
+               on water and particles, and in fog that light shines through. \
                Needs a graphics card with clip distances.",
     },
     Technique {
