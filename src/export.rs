@@ -89,10 +89,10 @@ impl ExportSettings {
 
     /// What is wrong with what was typed.
     pub fn problem(&self, name: &str) -> Option<&'static str> {
-        let name = clean(name);
-        if name.trim_matches('.').is_empty() {
+        if name.trim().trim_matches('.').is_empty() {
             return Some("Give the game a name.");
         }
+        let name = clean(name);
         // On Linux, its program is called the same and lies next to these folders.
         if [FILES, "steam-audio"].contains(&name.as_str()) {
             return Some("The game can't have this name. Its own files are called like that.");
@@ -550,7 +550,7 @@ fn info(game: &Game) -> String {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
-    // Only these letters are allowed. Others get their numbers, so that no two names become the same.
+    // Only these letters are allowed. Others get their numbers, so that names in other alphabets differ.
     let part = |text: &str| -> String {
         let letters = text.chars().map(|letter| match letter {
             _ if letter.is_ascii_alphanumeric() => letter.to_ascii_lowercase().to_string(),
@@ -563,7 +563,10 @@ fn info(game: &Game) -> String {
     let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
     let id = parts.join(".");
     let name = escaped(&clean(&game.name));
+    // The name comes last, because it can have any words in it.
     include_str!("../assets/macos/Info.plist")
+        .replace("developer-tools", "games")
+        .replace("VERSION", &game.version)
         .replace(
             "io.github.anilcharles.maximus",
             &format!("made.with.maximus.{id}"),
@@ -580,8 +583,6 @@ fn info(game: &Game) -> String {
             "<string>maximus</string>",
             &format!("<string>{name}</string>"),
         )
-        .replace("developer-tools", "games")
-        .replace("VERSION", &game.version)
 }
 
 /// What only one system needs: the icon, and the signature that a Mac asks for.
@@ -658,6 +659,15 @@ fn with_resources(
         .get_version_info()
         .map_err(|error| failed(&error))?
     {
+        let mut numbers = game
+            .version
+            .split('.')
+            .map(|part| part.parse().unwrap_or(0));
+        let mut next = || numbers.next().unwrap_or(0_u32);
+        let (first, second, third) = (next(), next(), next());
+        about.info.file_version.major = first << 16 | second;
+        about.info.file_version.minor = third << 16;
+        about.info.product_version = about.info.file_version;
         for table in &mut about.strings {
             for (key, text) in [
                 ("ProductName", &game.name),
@@ -1070,7 +1080,7 @@ impl Game for Rules {
         assert_eq!(file[4..8], (file.len() as u32).to_be_bytes());
         let game = Game {
             format: FORMAT,
-            name: "Cat & Dog".into(),
+            name: "Cat & VERSION".into(),
             engine: String::new(),
             windowed: false,
             quality: String::new(),
@@ -1078,15 +1088,18 @@ impl Game for Rules {
             version: "1.2".into(),
         };
         let info = info(&game);
-        assert!(info.contains("<string>Cat &amp; Dog</string>"), "{info}");
         assert!(
-            info.contains("made.with.maximus.dcbung.cat---dog<"),
+            info.contains("<string>Cat &amp; VERSION</string>"),
+            "{info}"
+        );
+        assert!(
+            info.contains("made.with.maximus.dcbung.cat---version<"),
             "{info}"
         );
         assert!(info.contains("IconFile</key><string>Icon.icns<"), "{info}");
         assert!(
             info.contains("<string>1.2<")
-                && !info.contains("VERSION")
+                && !info.contains("<string>VERSION")
                 && !info.contains(">maximus<"),
             "{info}"
         );

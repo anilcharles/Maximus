@@ -932,7 +932,8 @@ Commands:
   --reference          make the reference pictures, in target/reference
   --version            show which version this is
   --export DIR         make a game of the project from --open that runs without
-                       Maximus, in a folder in DIR, or an app there on a Mac
+                       Maximus, in a folder in DIR, or an app there on a Mac. It looks as the
+                       Render tab was left, or as --with says
   --last-light         play Last Light: see docs/last_light_game.py. With
                        --pictures-only, save pictures of it to --out instead
   --help               show this text
@@ -1112,6 +1113,13 @@ impl Arguments {
                 let (folder, file) = (self.export.as_deref(), self.file.as_deref());
                 let (folder, file) = folder.zip(file).ok_or("--export needs --open")?;
                 let mut editor = Editor::new(None, None);
+                // As the Render tab was left in the editor, if nothing else is said.
+                let known = Preferences::file().and_then(|file| Preferences::open(&file).rendering);
+                let known = known.as_deref().and_then(Settings::remembered);
+                editor.settings = match (self.settings.first(), known) {
+                    (None, Some(known)) => known,
+                    _ => self.settings()?,
+                };
                 let missing = editor.open_file(file.as_ref())?;
                 if !missing.is_empty() {
                     return Err(missing.join("\n").into());

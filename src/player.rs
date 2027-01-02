@@ -3,7 +3,10 @@
 //! The game plays as in the full window of the editor. What is different is here: loading it at the start,
 //! the menu that Esc opens, and what players choose there, which is remembered for each game.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use egui::{
     Align, Align2, CentralPanel, Color32, CornerRadius, Id, Key, Rect, Sense, Stroke, Ui, Vec2,
@@ -31,6 +34,7 @@ const QUIETEST: f32 = -40.0;
 const SILENT: f32 = -80.0;
 /// In the folder of the player.
 const LOG: &str = "log.txt";
+const LONGEST_LOG: usize = 4 << 20;
 /// One press of a key changes the volume by this much, in percent.
 const VOLUME_STEP: u32 = 5;
 
@@ -158,10 +162,35 @@ pub fn own_folder(game: &Game) -> Option<PathBuf> {
 
 /// What the folders of a game are called, so that two with the same name don't get in each other's way.
 pub fn place_of(game: &Game) -> PathBuf {
-    let developer = clean(&game.developer);
-    match developer.trim_matches('.').is_empty() {
+    // `clean` gives a name to what has none.
+    match game.developer.trim().trim_matches('.').is_empty() {
         true => clean(&game.name).into(),
-        false => Path::new(&developer).join(clean(&game.name)),
+        false => Path::new(&clean(&game.developer)).join(clean(&game.name)),
+    }
+}
+
+/// Ends after some megabytes, because a script can write something in every step.
+struct ShortLog {
+    file: std::fs::File,
+    left: usize,
+}
+
+impl Write for ShortLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            return Ok(bytes.len());
+        }
+        self.left = self.left.saturating_sub(bytes.len());
+        self.file.write_all(bytes)?;
+        if self.left == 0 {
+            self.file
+                .write_all(b"The log is full, so nothing more is written.\n")?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
     }
 }
 
@@ -170,7 +199,10 @@ pub fn start_log(folder: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     let path = folder.join(LOG);
     let _ = std::fs::rename(&path, folder.join("log-before.txt"));
-    let file = std::fs::File::create(&path)?;
+    let file = ShortLog {
+        file: std::fs::File::create(&path)?,
+        left: LONGEST_LOG,
+    };
     let mut log = env_logger::Builder::new();
     log.filter_level(log::LevelFilter::Warn)
         .filter_module("maximus", log::LevelFilter::Info)
@@ -717,6 +749,9 @@ mod tests {
         let (folder, place) = exported("played");
         let own = folder.join("player");
         let mut player = Player::open(&files_in(&place)).unwrap();
+        assert_eq!(place_of(&player.game), Path::new("My- Game"));
+        player.game.developer = "Studio".into();
+        assert_eq!(place_of(&player.game), Path::new("Studio/My- Game"));
         player.keep_in(Some(own.clone()));
         assert!(!player.is_windowed());
         let mut editor = Editor::new(Some(Settings::default()), None);
@@ -784,6 +819,19 @@ mod tests {
         assert_eq!(editor.alert, None);
         assert!(editor.is_player_busy() && !shown(&editor).is_empty());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_log_has_an_end() {
+        let path = std::env::temp_dir().join(format!("maximus-log-{}", std::process::id()));
+        let file = std::fs::File::create(&path).unwrap();
+        let mut log = ShortLog { file, left: 10 };
+        for _ in 0..100 {
+            log.write_all(b"1234567\n").unwrap();
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with("nothing more is written.\n") && text.len() < 100);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

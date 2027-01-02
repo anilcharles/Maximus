@@ -2147,14 +2147,14 @@ impl Editor {
 
     /// When the system ends Maximus, nobody was asked about unsaved changes.
     pub fn keep_before_exit(&mut self) {
-        if let Some(exporting) = &self.exporting {
-            exporting.cancel_and_wait();
-        }
         if !self.recovery.is_over() {
             self.keep_copy();
             if let Err(error) = self.recovery.finish() {
                 log::warn!("could not keep unsaved work: {error}");
             }
+        }
+        if let Some(exporting) = &self.exporting {
+            exporting.cancel_and_wait();
         }
     }
 
