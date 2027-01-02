@@ -170,6 +170,8 @@ pub struct Graphs {
     /// The same code means that the same shaders fit.
     code: String,
     count: u32,
+    /// Of each graph, if it only needs to know where in the scene it is, and not where on an image.
+    placed: Vec<bool>,
     /// The settings of all materials, one after the other.
     pub parameters: Vec<[f32; 4]>,
     /// Some look different as time passes.
@@ -197,6 +199,7 @@ impl Graphs {
             return None;
         }
         self.count += 1;
+        self.placed.push(!compiled.code.contains("p.uv"));
         self.code += &compiled.code.replace('#', &self.count.to_string());
         self.change |= compiled.changes;
         self.glow |= compiled.glows;
@@ -206,11 +209,21 @@ impl Graphs {
         Some(self.count)
     }
 
+    /// See apart.rs.
+    pub fn is_placed(&self, graph: u32) -> bool {
+        graph > 0 && self.placed.get(graph as usize - 1) == Some(&true)
+    }
+
     /// What comes between common.wgsl and a shader that uses materials.
     pub fn shader_code(&self) -> String {
+        self.code_of(|_| true)
+    }
+
+    /// The same for a shader that only draws with some of the graphs.
+    pub fn code_of(&self, is_used: impl Fn(u32) -> bool) -> String {
         let mut colors = String::new();
         let mut masks = String::new();
-        for number in 1..=self.count {
+        for number in (1..=self.count).filter(|number| is_used(*number)) {
             let call =
                 |name: &str| format!("case {number}u: {{ return graph_{number}{name}(p, v); }}\n");
             colors += &call("");

@@ -58,6 +58,12 @@ pub struct World {
     changed: Vec<bool>,
     /// Where the camera was when all objects were placed.
     around: Vec3,
+    /// Finds the objects around the camera, in a rough world. `None` if the scene was edited.
+    nearby: Option<Nearby>,
+    /// The objects that were placed, in the order of `tlas`.
+    listed: Vec<u32>,
+    /// For how many objects there is room in `tlas`.
+    room: usize,
     detail: Detail,
     /// Characters that take turns are prepared beside what rays hit meanwhile, so that nothing has to
     /// wait. See `turn_aside`.
@@ -119,6 +125,8 @@ const SMALL: f32 = 0.35;
 const FAR: f32 = 300.0;
 /// The radius of what is never left out, such as the parts of a terrain, in meters.
 const LARGE: f32 = 20.0;
+/// More room for objects than a scene needs, because edits can move them closer together.
+const SPARE_ROOM: usize = 1000;
 /// How far the camera goes before a rough world is made around it again.
 const MOVES_ON: f32 = 60.0;
 
@@ -141,14 +149,88 @@ impl Detail {
         if self == Self::Everything {
             return true;
         }
-        let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
-        let radius = mesh.radius
-            * axes
-                .map(|axis| axis.length())
-                .into_iter()
-                .fold(0.0, f32::max);
+        let radius = radius_of(mesh, transform);
         let near = || transform.transform_point3(mesh.center).distance(around) < FAR + radius;
         radius >= LARGE || radius >= SMALL && near()
+    }
+}
+
+fn radius_of(mesh: &MeshRange, transform: Mat4) -> f32 {
+    let axes = [transform.x_axis, transform.y_axis, transform.z_axis];
+    mesh.radius
+        * axes
+            .map(|axis| axis.length())
+            .into_iter()
+            .fold(0.0, f32::max)
+}
+
+/// The objects of a large scene by where they are, so that the camera can move on without going through
+/// all of them again. With a million plants, that took longer than everything else in such a frame.
+struct Nearby {
+    /// Seen from above, squares as wide as `SQUARE`, with what never moves.
+    squares: HashMap<[i32; 2], Vec<u32>>,
+    /// What is large or moves.
+    always: Vec<u32>,
+}
+
+/// In meters.
+const SQUARE: f32 = 160.0;
+/// As many squares in each direction have what `Detail::shows` can show.
+const SQUARES: i32 = ((FAR + LARGE) / SQUARE) as i32 + 1;
+
+fn square(place: Vec3) -> [i32; 2] {
+    [place.x, place.z].map(|side| (side / SQUARE).floor() as i32)
+}
+
+fn squares_around([x, z]: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
+    let sides = -SQUARES..=SQUARES;
+    sides
+        .clone()
+        .flat_map(move |i| sides.clone().map(move |j| [x + i, z + j]))
+}
+
+impl Nearby {
+    fn of(scene: &Scene, data: &SceneData) -> Self {
+        Self::new(scene.objects.iter().map(|object| {
+            let mesh = &data.meshes[object.mesh];
+            let middle = object.transform.transform_point3(mesh.center);
+            // What bends can be larger than its mesh.
+            let moves = object.motion.is_some() || mesh.is_posed;
+            (middle, radius_of(mesh, object.transform), moves)
+        }))
+    }
+
+    /// Of every object its middle, its radius, and whether it moves.
+    fn new(objects: impl Iterator<Item = (Vec3, f32, bool)>) -> Self {
+        let mut squares: HashMap<_, Vec<u32>> = HashMap::new();
+        let mut always = Vec::new();
+        for (index, (middle, radius, moves)) in objects.enumerate() {
+            if moves || radius >= LARGE {
+                always.push(index as u32);
+            } else if radius >= SMALL {
+                squares
+                    .entry(square(middle))
+                    .or_default()
+                    .push(index as u32);
+            }
+        }
+        Self { squares, always }
+    }
+
+    /// The most objects that `around` can find from anywhere.
+    fn most(&self) -> usize {
+        let mut counts: HashMap<[i32; 2], usize> = HashMap::new();
+        for (place, objects) in &self.squares {
+            for seen_from in squares_around(*place) {
+                *counts.entry(seen_from).or_default() += objects.len();
+            }
+        }
+        self.always.len() + counts.into_values().max().unwrap_or(0)
+    }
+
+    fn around(&self, place: Vec3) -> impl Iterator<Item = u32> {
+        let squares = squares_around(square(place)).filter_map(|place| self.squares.get(&place));
+        self.always.iter().chain(squares.flatten()).copied()
     }
 }
 
@@ -167,7 +249,9 @@ impl World {
         detail: Detail,
         simple_leaves: bool,
     ) -> Self {
-        let tlas = create_tlas(device, scene);
+        let nearby = (detail == Detail::Rough).then(|| Nearby::of(scene, data));
+        let room = room(scene, nearby.as_ref());
+        let tlas = create_tlas(device, room);
         let stand_ins = simple_leaves.then(|| {
             let mut all = StandIns::default();
             all.edit(device, queue, scene);
@@ -192,6 +276,9 @@ impl World {
             placed: None,
             changed: Vec::new(),
             around: Vec3::ZERO,
+            nearby,
+            listed: Vec::new(),
+            room,
             detail,
             turns_aside: cfg!(target_vendor = "apple"),
             turns: Vec::new(),
@@ -232,6 +319,7 @@ impl World {
         edit: Edit,
     ) -> Edit {
         self.placed = None;
+        self.nearby = None;
         // Nobody needs a mesh again that isn't in memory any more.
         self.resting
             .retain(|resting| resting.source.strong_count() > 0);
@@ -251,10 +339,19 @@ impl World {
             self.meshes = create_meshes(device, scene, data, self.stand_ins.as_ref(), self.detail);
         }
         if edit != Edit::Kept {
-            self.tlas = create_tlas(device, scene);
+            self.find_nearby(scene, data);
+            self.room = room(scene, self.nearby.as_ref());
+            self.listed.clear();
+            self.tlas = create_tlas(device, self.room);
             self.keeper = Keeper::new(device, &self.tlas);
         }
         edit
+    }
+
+    fn find_nearby(&mut self, scene: &Scene, data: &SceneData) {
+        if self.detail == Detail::Rough && self.nearby.is_none() {
+            self.nearby = Some(Nearby::of(scene, data));
+        }
     }
 
     /// Whether patches stand in for leaves.
@@ -483,7 +580,32 @@ impl World {
         only_moving: bool,
     ) {
         let materials = scene.materials_at(time);
-        for (index, object) in scene.objects.iter().enumerate() {
+        if !only_moving {
+            self.find_nearby(scene, data);
+            let before = self.listed.len();
+            self.listed = match &self.nearby {
+                Some(nearby) => {
+                    let shows = |index: &u32| {
+                        let object = &scene.objects[*index as usize];
+                        let mesh = &data.meshes[object.mesh];
+                        object.motion.is_some()
+                            || mesh.is_posed
+                            || self.detail.shows(mesh, object.transform, self.around)
+                    };
+                    nearby
+                        .around(self.around)
+                        .filter(shows)
+                        .take(self.room)
+                        .collect()
+                }
+                None => (0..scene.objects.len() as u32).collect(),
+            };
+            for left in self.listed.len()..before {
+                self.tlas[left] = None;
+            }
+        }
+        for (slot, &index) in self.listed.iter().enumerate() {
+            let object = &scene.objects[index as usize];
             // A material that starts to glow changes the object, too.
             // Another mesh can have taken the place of one that bends.
             let may_change = object.motion.is_some()
@@ -510,7 +632,7 @@ impl World {
             let transform = object.transform_at(time);
             let range = &data.meshes[object.mesh];
             if !self.detail.shows(range, transform, self.around) {
-                self.tlas[index] = None;
+                self.tlas[slot] = None;
                 continue;
             }
             let transform = scene_data::rows(transform);
@@ -519,10 +641,10 @@ impl World {
                 true => ROOF,
                 false => 0,
             };
-            self.tlas[index] = Some(wgpu::TlasInstance::new(
+            self.tlas[slot] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh].blas,
                 bytemuck::cast(transform),
-                index as u32,
+                index,
                 roof | match (material.see_through, glows) {
                     (true, _) => GLASS,
                     (_, true) => GLOWING,
@@ -628,11 +750,19 @@ impl Resting {
     }
 }
 
-/// Room for all objects of a scene.
-fn create_tlas(device: &wgpu::Device, scene: &Scene) -> wgpu::Tlas {
+/// For how many objects a world needs room.
+fn room(scene: &Scene, nearby: Option<&Nearby>) -> usize {
+    let all = scene.objects.len();
+    nearby
+        .map_or(all, |nearby| (nearby.most() + SPARE_ROOM).min(all))
+        .max(1)
+}
+
+/// Only with the room that a scene needs, because wgpu goes through all of it every time.
+fn create_tlas(device: &wgpu::Device, room: usize) -> wgpu::Tlas {
     device.create_tlas(&wgpu::CreateTlasDescriptor {
         label: Some("world"),
-        max_instances: scene.objects.len().max(1) as u32,
+        max_instances: room as u32,
         flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
         update_mode: wgpu::AccelerationStructureUpdateMode::Build,
     })
@@ -954,6 +1084,34 @@ mod tests {
         let near = [(f32::INFINITY, 5, &[5][..]), (f32::INFINITY, 5, &[6])];
         assert_eq!(first_turns([&near[..], &waiting].concat(), 1), [5, 6, 2]);
         assert!(first_turns(Vec::new(), 10).is_empty());
+    }
+
+    #[test]
+    fn nothing_near_the_camera_is_left_out() {
+        let mut random = 7_u32;
+        let mut next = || {
+            random = random.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+            (random >> 8) as f32 / (1 << 24) as f32
+        };
+        let objects: Vec<_> = (0..20_000)
+            .map(|number| {
+                let middle = Vec3::new(next() - 0.5, next() * 0.1, next() - 0.5) * 4000.0;
+                (middle, next().powi(4) * 30.0, number % 500 == 0)
+            })
+            .collect();
+        let nearby = Nearby::new(objects.iter().copied());
+        let most = nearby.most();
+        for _ in 0..50 {
+            let camera = Vec3::new(next() - 0.5, 0.05, next() - 0.5) * 5000.0;
+            let found: HashSet<u32> = nearby.around(camera).collect();
+            assert!(found.len() <= most && most < objects.len());
+            for (index, (middle, radius, moves)) in objects.iter().enumerate() {
+                let is_near = middle.distance(camera) < FAR + radius && *radius >= SMALL;
+                if is_near || *moves || *radius >= LARGE {
+                    assert!(found.contains(&(index as u32)), "{middle} from {camera}");
+                }
+            }
+        }
     }
 
     use crate::{

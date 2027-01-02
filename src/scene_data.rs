@@ -197,6 +197,8 @@ pub struct Batch {
     pub cutout: bool,
     /// See `MeshRange`.
     pub is_posed: bool,
+    /// The graph that the materials of all its objects share, or 0.
+    pub graph: u32,
 }
 
 /// What `SceneData::edit` had to do.
@@ -489,6 +491,7 @@ fn material_data(scene: &Scene, time: f32) -> Vec<MaterialData> {
 fn batches(scene: &Scene, meshes: &[MeshRange]) -> Vec<Batch> {
     let mut batches = Vec::new();
     let cutout = |object: &Object| scene.materials[object.material].is_cut_out();
+    let graph = |object: &Object| scene.materials[object.material].graph;
     let two_sided = |object: &Object| {
         scene.meshes[object.mesh].two_sided || scene.materials[object.material].two_sided
     };
@@ -503,6 +506,11 @@ fn batches(scene: &Scene, meshes: &[MeshRange]) -> Vec<Batch> {
             two_sided: two_sided(&group[0]),
             cutout: cutout(&group[0]),
             is_posed: meshes[group[0].mesh].is_posed,
+            graph: if group.iter().all(|object| graph(object) == graph(&group[0])) {
+                graph(&group[0])
+            } else {
+                0
+            },
         });
     }
     batches

@@ -7,6 +7,7 @@ mod agents;
 mod agents_ui;
 mod air;
 mod animation;
+mod apart;
 mod app_icon;
 mod attached;
 mod bench;

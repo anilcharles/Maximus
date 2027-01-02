@@ -45,6 +45,10 @@ const CHOSEN: [u32; 2] = [PER_FRAME / 4, PER_FRAME];
 /// A scene with more objects than this gets a quarter of `CHOSEN` in each frame, because rays take
 /// much longer to find their way through it. Light then follows changes later.
 const MANY_OBJECTS: u32 = 200_000;
+/// Such a scene only lights probes in every so many frames, and as many more at once. Few rays keep only a
+/// little of the graphics card busy, and everything then waits for the one that takes longest, so more
+/// of them at once take about as long as a few.
+pub const GAP: u32 = 4;
 /// With demand, how many earlier frames still count: while something moves, and otherwise.
 const REMEMBERED_FRAMES: [u32; 2] = [12, 720];
 /// With demand, for how many frames an edit is new. The picture needs few of the widest grids, so this is
@@ -126,6 +130,9 @@ pub struct Probes {
     demand: Option<Demand>,
     /// The next turn follows the demand.
     by_demand: bool,
+    /// Lights none in this frame, and for how many it was so. See `GAP`.
+    rests: bool,
+    waited: u32,
     /// The next probes to light.
     turn: u32,
     /// The moment that the probes were last lit for. `None` if the scene was edited.
@@ -173,6 +180,8 @@ impl Probes {
             steps,
             demand: None,
             by_demand: false,
+            rests: false,
+            waited: 0,
             turn: 0,
             lit: None,
             lights: None,
@@ -264,22 +273,35 @@ impl Probes {
 
     /// What the shaders need to know about the next probes to light, if the picture decides which.
     /// Call this only after the first turns, and after `prepare_demand`.
-    pub fn next_choice(&mut self, still: bool, objects: u32) -> [u32; 4] {
+    /// With many `objects`, only every `gap`th call lights some.
+    pub fn next_choice(&mut self, still: bool, objects: u32, gap: u32) -> [u32; 4] {
         self.by_demand = true;
+        let has_many = objects > MANY_OBJECTS;
+        let gap = match has_many && self.edited_choices == 0 {
+            true => gap.clamp(1, GAP),
+            false => 1,
+        };
+        self.waited += 1;
+        self.rests = self.waited < gap;
+        if self.rests {
+            return [0; 4];
+        }
+        self.waited = 0;
         let edited = usize::from(self.edited_choices > 0);
         self.edited_choices = self.edited_choices.saturating_sub(1);
         self.edited = self.edited.saturating_sub(1);
         let remembered = REMEMBERED_FRAMES[usize::from(still && edited == 0)];
-        let chosen = match objects > MANY_OBJECTS {
-            true => CHOSEN[edited] / 4,
+        let chosen = match has_many {
+            true => CHOSEN[edited] / 4 * gap,
             false => CHOSEN[edited],
         };
-        [0, chosen, remembered, LEAST_REMEMBERED[1 - edited]]
+        let least = LEAST_REMEMBERED[1 - edited];
+        [gap, chosen, remembered / gap, least]
     }
 
     /// What the shaders need to know about the next probes to light.
     pub fn next_turn(&mut self, still: bool) -> [u32; 4] {
-        self.by_demand = false;
+        (self.by_demand, self.rests) = (false, false);
         let remembered = match (self.edited, still) {
             (0, true) => REMEMBERED[2],
             (0, false) => REMEMBERED[1],
@@ -294,6 +316,9 @@ impl Probes {
 
     /// Lights the probes whose turn it is, and with `by_demand` chooses them first.
     pub fn update(&self, encoder: &mut wgpu::CommandEncoder, profiler: &mut Option<&mut Profiler>) {
+        if self.rests {
+            return;
+        }
         let demand = self.demand.as_ref().filter(|_| self.by_demand);
         let (choosing, steps) = match demand {
             Some(demand) => (&demand.choosing[..], &demand.steps),

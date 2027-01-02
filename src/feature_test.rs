@@ -2,6 +2,7 @@
 //! the same places. A run only counts if what it measured was really drawn.
 
 use std::{
+    collections::VecDeque,
     error::Error,
     fs::OpenOptions,
     io::Write,
@@ -30,6 +31,8 @@ use crate::{
 
 /// Frames before measuring starts, and frames measured, in each run.
 const LENGTH: (u32, u32) = (30, 50);
+/// How many frames the processor is ahead of the graphics card in a window, at most.
+const AHEAD: usize = 2;
 /// Runs that count, of each kind.
 const RUNS: usize = 3;
 /// How often a picture is saved along the path of a camera, in frames.
@@ -52,6 +55,10 @@ const NO_SHADOWS_KEPT: &str = "~redrawn";
 /// The same, with another number in `Savings`, such as `high~shadows4`.
 const SHADOW_ERROR: &str = "~shadows";
 const GROUND_ERROR: &str = "~ground";
+/// The same, with materials that are worked out while triangles are drawn.
+/// The same, with light probes in every so many frames.
+const LIGHT_GAP: &str = "~gap";
+const TOGETHER: &str = "~together";
 /// A run ends at a frame that takes longer, in seconds. The system stops a graphics card that is busy
 /// for much longer, and nothing else on the screen moves until then.
 const TOO_LONG: f64 = 1.0;
@@ -216,6 +223,8 @@ fn savings(name: &str) -> Result<Savings, String> {
         shadows: !name.contains(NO_SHADOWS_KEPT),
         shadow_error: number(name, SHADOW_ERROR, usual.shadow_error)?,
         ground_error: number(name, GROUND_ERROR, usual.ground_error)?,
+        light_gap: number(name, LIGHT_GAP, usual.light_gap as f32)? as u32,
+        apart: !name.contains(TOGETHER),
     })
 }
 
@@ -285,6 +294,45 @@ impl Test<'_> {
         Ok(())
     }
 
+    /// How long a frame takes when the processor already works on the next ones, as in a window, in
+    /// milliseconds. Otherwise the graphics card has nothing to do for a part of each frame, and macOS
+    /// lets it run slower.
+    fn as_in_a_window(
+        &mut self,
+        start: &Camera,
+        moves: Option<&[Option<f32>]>,
+        settings: Settings,
+    ) -> Result<f64, Box<dyn Error>> {
+        let first = LENGTH.0 + LENGTH.1;
+        let mut waiting = VecDeque::new();
+        let mut before = Instant::now();
+        for number in 0..AHEAD as u32 + LENGTH.1 {
+            if number == AHEAD as u32 {
+                before = Instant::now();
+            }
+            let time = (first + number) as f32 / 60.0;
+            let camera = moves.map_or(*start, |ground| moved(start, time, ground));
+            let frame = Frame {
+                camera,
+                time,
+                settings,
+                grid: false,
+            };
+            self.renderer.draw(&self.canvas.view, &frame, None);
+            waiting.push_back(self.gpu.queue.submit([]));
+            if waiting.len() > AHEAD {
+                self.gpu.device.poll(wgpu::PollType::Wait {
+                    submission_index: waiting.pop_front().flatten(),
+                    timeout: None,
+                })?;
+            }
+        }
+        // As many frames were finished as were started, except for the first ones.
+        let took = before.elapsed().as_secs_f64();
+        self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(took * 1000.0 / f64::from(LENGTH.1))
+    }
+
     /// Draws the frames of one run, and returns what it found with the picture of the last one.
     fn run(
         &mut self,
@@ -333,6 +381,7 @@ impl Test<'_> {
                 wall.push(took * 1000.0);
             }
         }
+        let window = self.as_in_a_window(start, moves, settings)?;
         let frames = self.profiler.read(self.gpu)?;
         let gpu = frames.iter().map(|passes| bench::frame_time(passes));
         let gpu = gpu.sum::<f64>() / f64::from(count);
@@ -357,6 +406,7 @@ impl Test<'_> {
         let result = json!({
             "wall": round(average(&wall)),
             "worst": round(worst),
+            "window": round(window),
             "gpu": round(gpu),
             "cpu": round(average(&cpu)),
             "memory": self.gpu.allocated_memory().map(|bytes| bytes >> 20),

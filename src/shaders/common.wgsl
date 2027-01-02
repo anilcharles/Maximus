@@ -1437,6 +1437,12 @@ fn pcg(value: u32) -> u32 {
     return (word >> 22u) ^ word;
 }
 
+fn pcg_all(values: vec4u) -> vec4u {
+    let state = values * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> vec4u(28u)) + 4u)) ^ state) * 277803737u;
+    return (word >> vec4u(22u)) ^ word;
+}
+
 fn random() -> f32 {
     random_state = pcg(random_state);
     return f32(random_state >> 8u) / 16777216.0;

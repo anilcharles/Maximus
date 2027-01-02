@@ -485,15 +485,15 @@ fn graph_seen_noise(place: vec3f, levels: u32, step: f32) -> f32 {
         let corner = vec3i(floor(p));
         let f = fract(p);
         let s = f * f * (3.0 - 2.0 * f);
-        var ends: array<f32, 2>;
-        for (var z = 0; z < 2; z++) {
-            let near = mix(
-                graph_corner(corner + vec3i(0, 0, z)), graph_corner(corner + vec3i(1, 0, z)), s.x);
-            let far = mix(
-                graph_corner(corner + vec3i(0, 1, z)), graph_corner(corner + vec3i(1, 1, z)), s.x);
-            ends[z] = mix(near, far, s.y);
-        }
-        sum += size * mix(0.5, mix(ends[0], ends[1], s.z), seen);
+        // `graph_corner` of all eight corners. They share what they have in common, which is almost half.
+        let c = bitcast<vec3u>(corner);
+        let layers = vec2u(pcg(c.z), pcg(c.z + 1u));
+        let rows = pcg_all(c.y + vec4u(0u, 1u, 0u, 1u) + layers.xxyy);
+        let left = vec4f(pcg_all(c.x + rows) >> vec4u(8u));
+        let right = vec4f(pcg_all(c.x + 1u + rows) >> vec4u(8u));
+        let along = mix(left, right, s.x) / 16777216.0;
+        let ends = mix(along.xz, along.yw, s.y);
+        sum += size * mix(0.5, mix(ends.x, ends.y, s.z), seen);
         wide *= 2.0;
         total += size;
         size *= 0.5;

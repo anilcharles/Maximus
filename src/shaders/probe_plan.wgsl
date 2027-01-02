@@ -35,11 +35,14 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
         let most = i32(max(f32(frame.probe_turn.z) * plan[RATE + probe], 1.0));
         states[probe].w = clamp(state.w, -most, most);
     }
+    // It can have collected demand for some frames.
+    let frames = f32(max(frame.probe_turn.x, 1u));
+    let newer = 1.0 - pow(0.9, frames);
     var sum = 0.0;
     for (var i = 0u; i < TEXELS; i++) {
         let at = probe * TEXELS + i;
-        let new_demand = f32(atomicExchange(&demand[at], 0u)) / 4096.0;
-        plan[at] = mix(plan[at], new_demand, 0.1);
+        let new_demand = f32(atomicExchange(&demand[at], 0u)) / (4096.0 * frames);
+        plan[at] = mix(plan[at], new_demand, newer);
         var variance = 1.0;
         if lit {
             let texel = vec2u(i % INNER, i / INNER) + 1u;

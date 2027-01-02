@@ -10,6 +10,7 @@ use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
 use crate::{
     air::{self, Air, CloudNoise},
+    apart::{self, Apart},
     camera::{Camera, NEAR},
     cloth::Breeze,
     decals::{self, Decals},
@@ -34,7 +35,7 @@ use crate::{
     rays::{Detail, World},
     reflections::{self, Reflections},
     scene::{Scene, Sky},
-    scene_data::{Edit, Keeping, SceneData},
+    scene_data::{Batch, Edit, Keeping, SceneData},
     settings::{Settings, TECHNIQUES},
     shadows::{self, Cascade, Shadows},
     sky::Look,
@@ -137,6 +138,10 @@ pub struct Savings {
     /// The same for the ground, as the camera sees it, in halves of a pixel that is drawn. Its material
     /// takes longest, and runs for whole groups of four pixels at the edges of each triangle.
     pub ground_error: f32,
+    /// The materials of a landscape are worked out after everything is drawn. See apart.rs.
+    pub apart: bool,
+    /// See `probes::GAP`.
+    pub light_gap: u32,
 }
 
 impl Default for Savings {
@@ -145,6 +150,8 @@ impl Default for Savings {
             shadows: true,
             shadow_error: 4.0,
             ground_error: 1.0,
+            apart: true,
+            light_gap: probes::GAP,
         }
     }
 }
@@ -233,6 +240,8 @@ struct Targets {
     lighting: wgpu::BindGroup,
     /// What asks the probes for light. Only once it is needed.
     demand: Option<wgpu::BindGroup>,
+    /// Made when it is first needed. See apart.rs.
+    notes: Option<wgpu::TextureView>,
     /// Only while they are on.
     reflections: Option<Reflections>,
     /// Only while they are on, and possible.
@@ -423,6 +432,10 @@ pub struct Renderer {
     /// holes, which are also seen from both sides.
     gbuffer_pipelines: [wgpu::RenderPipeline; 3],
     gbuffer_bindings: [wgpu::BindGroup; 3],
+    /// Made when a material fits, with what its triangles are drawn with.
+    apart: Option<Apart>,
+    /// For this frame. See apart.rs.
+    apart_bindings: Option<[wgpu::BindGroup; 2]>,
     /// Made when there is something that makes some.
     particles: Option<Particles>,
     /// Made when it is first wanted.
@@ -630,6 +643,8 @@ impl Renderer {
             scene,
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
+            apart: None,
+            apart_bindings: None,
             decal_pipeline: None,
             weather_pipeline: None,
             roofs: None,
@@ -705,6 +720,7 @@ impl Renderer {
         let extra_changed = Extra::of(old) != extra;
         if extra_changed || new_graphs {
             self.gbuffer_pipelines = replace_pipelines(device, graphs, shared);
+            self.apart = None;
             self.decal_pipeline = None;
             self.glass_pipelines = None;
             if edit == Edit::Kept {
@@ -796,6 +812,7 @@ impl Renderer {
             self.glass_pipelines = None;
             self.targets.glass = None;
             self.gbuffer_pipelines = replace_pipelines(device, &self.scene.graphs, shared);
+            self.apart = None;
             self.update_impostors(true);
             if let Some(mut voxels) = self.shared.voxels.take() {
                 voxels.replace_pipelines(&self.voxel_inputs());
@@ -1078,6 +1095,7 @@ impl Renderer {
             Some(tiles) => tiles.fit(&self.device, &mut targets.wanted, targets.size.into()),
             None => targets.wanted = None,
         }
+        self.prepare_apart();
         if self.targets.decals.is_none() && !self.scene.decals.is_empty() {
             let pipeline = self.decal_pipeline.get_or_insert_with(|| {
                 let [color, normal, _] = GBUFFER_FORMATS;
@@ -1947,6 +1965,7 @@ impl Renderer {
             }
             self.draw_gbuffer(encoder, &mut profiler, Part::Late);
         }
+        self.finish_gbuffer(encoder, &mut profiler);
         if uses_tiles {
             gather_tiles(&mut self.shared.data, &self.targets, encoder, &mut profiler);
         }
@@ -2072,7 +2091,17 @@ impl Renderer {
             glass.draw(encoder, &inputs, &from, place, &mut profiler);
         }
         if let Some(water) = &self.targets.water {
-            water.draw(encoder, &self.water_inputs(), &mut profiler);
+            let size = uniform.size;
+            let view = water::View {
+                planes: visibility::planes(uniform.view_projection),
+                position: frame.camera.position,
+                pixel: 2.0 * frame.camera.reach(size.x / size.y)[1] / size.y,
+            };
+            // As `wave_strength` in water.wgsl.
+            let wind = uniform.wind.truncate().truncate().length() / 3.0;
+            let waters = (self.scene.waters.iter())
+                .map(|water| (water.transform_at(frame.time), water.sway * wind.powf(0.8)));
+            water.draw(encoder, &self.water_inputs(), &view, waters, &mut profiler);
         }
         if let Some((air, pipelines)) = self.targets.air.as_ref().zip(shared.air.as_ref()) {
             let inputs = air::Inputs {
@@ -2545,7 +2574,7 @@ impl Renderer {
         }
         uniform.number = number;
         uniform.probe_turn = if frame.settings.has("demandprobes") {
-            probes.next_choice(still, shared.data.object_count)
+            probes.next_choice(still, shared.data.object_count, self.savings.light_gap)
         } else {
             probes.next_turn(still)
         };
@@ -2624,6 +2653,16 @@ impl Renderer {
         } else {
             visibility::CAMERA
         };
+        let apart = self.apart.as_ref().zip(self.apart_bindings.as_ref());
+        let apart = apart.filter(|_| !from_behind);
+        let graphs = &self.scene.graphs;
+        if let Some((apart, [bindings, _])) = apart {
+            pass.set_pipeline(&apart.later);
+            pass.set_bind_group(0, bindings, &[]);
+            let shared = &self.shared;
+            let fits = |batch: &Batch| apart::fits(batch, graphs);
+            (shared.visibility).draw(&mut pass, &shared.data, view, fits);
+        }
         for kind in 0..self.gbuffer_pipelines.len() {
             // The second doesn't leave out either side.
             let pipeline = if from_behind { kind.max(1) } else { kind };
@@ -2637,9 +2676,65 @@ impl Renderer {
                         (true, _) => 2,
                         (false, two_sided) => usize::from(two_sided),
                     };
-                    batch_kind == kind
+                    batch_kind == kind && (apart.is_none() || !apart::fits(batch, graphs))
                 });
         }
+    }
+
+    /// Gets everything ready for materials that are worked out later, if there are any.
+    fn prepare_apart(&mut self) {
+        self.apart_bindings = None;
+        let (shared, graphs) = (&self.shared, &self.scene.graphs);
+        if !self.savings.apart || shared.data.has_tiles() || !apart::is_needed(&shared.data, graphs)
+        {
+            return;
+        }
+        let device = &self.device;
+        let apart = self
+            .apart
+            .get_or_insert_with(|| Apart::new(device, graphs, later_pipeline(device, graphs)));
+        let targets = &mut self.targets;
+        let directions = &targets.gbuffer[1];
+        let notes =
+            (targets.notes).get_or_insert_with(|| gfx::copy_of(device, "notes", directions));
+        self.apart_bindings = Some([
+            bind_with_vertices(device, &apart.later, shared),
+            apart.bind(
+                device,
+                &shared.frame_buffer,
+                &shared.data,
+                notes,
+                &targets.depth,
+            ),
+        ]);
+    }
+
+    /// Works out the materials that `draw_gbuffer` left for later.
+    fn finish_gbuffer(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
+        let (Some(apart), Some([_, bindings]), Some(notes)) =
+            (&self.apart, &self.apart_bindings, &self.targets.notes)
+        else {
+            return;
+        };
+        let targets = &self.targets;
+        gfx::copy(encoder, &targets.gbuffer[1], notes);
+        let graphs = &self.scene.graphs;
+        let [color, directions, _] = targets.gbuffer.each_ref().map(gfx::draw_on);
+        let mut attachments = vec![color, directions, None];
+        attachments.extend(graphs.glow.then(|| gfx::draw_on(&targets.glow)));
+        attachments.extend(graphs.traits.then(|| gfx::draw_on(&targets.traits)));
+        let name = "ground materials";
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(name),
+            color_attachments: &attachments,
+            timestamp_writes: profiler.as_mut().map(|profiler| profiler.render(name)),
+            ..Default::default()
+        });
+        apart.finish(&mut pass, bindings);
     }
 
     /// Makes the lit picture ready for the screen.
@@ -2940,6 +3035,7 @@ impl Targets {
             blur,
             lighting,
             demand: None,
+            notes: None,
             reflections,
             many_lights,
             pyramid,
@@ -3092,6 +3188,22 @@ fn bind_lighting(
     )
 }
 
+fn bind_with_vertices(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    shared: &Shared,
+) -> wgpu::BindGroup {
+    let resources = [
+        (0, shared.frame_buffer.as_entire_binding()),
+        (1, shared.data.objects.as_entire_binding()),
+        (3, shared.visibility.visible()),
+        (13, shared.visibility.copies()),
+        (4, shared.data.uvs.as_entire_binding()),
+        (9, shared.data.vertices.as_entire_binding()),
+    ];
+    gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
+}
+
 fn bind_gbuffer(
     device: &wgpu::Device,
     pipelines: &[wgpu::RenderPipeline; 3],
@@ -3176,6 +3288,12 @@ fn replace_pipelines(
     create_gbuffer_pipelines(device, graphs, tiles)
 }
 
+const VERTICES: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: size_of::<Vertex>() as u64,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+};
+
 /// See `Renderer::gbuffer_pipelines`. With `tiles`, images are read as virtual_textures.rs keeps them.
 pub fn create_gbuffer_pipelines(
     device: &wgpu::Device,
@@ -3184,12 +3302,24 @@ pub fn create_gbuffer_pipelines(
 ) -> [wgpu::RenderPipeline; 3] {
     let source = gbuffer_source(graphs);
     let module = gfx::material_shader(device, "gbuffer", graphs, &source, tiles);
-    let buffers = [Some(wgpu::VertexBufferLayout {
-        array_stride: size_of::<Vertex>() as u64,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-    })];
-    gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_main", &buffers)
+    gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_main", &[Some(VERTICES)])
+}
+
+/// Draws what has its material worked out later. See apart.rs.
+fn later_pipeline(device: &wgpu::Device, graphs: &Graphs) -> wgpu::RenderPipeline {
+    let code = graphs.code_of(|_| false);
+    let module = gfx::shader_with(device, "gbuffer for later", &code, &gbuffer_source(graphs));
+    let formats = gbuffer_formats(graphs, false);
+    let entries = ("vs_main", "fs_later");
+    let cull_mode = Some(wgpu::Face::Back);
+    create_gbuffer_pipeline(
+        device,
+        &module,
+        cull_mode,
+        entries,
+        &[Some(VERTICES)],
+        &formats,
+    )
 }
 
 /// The same for the clusters of virtualized geometry, which read their own vertices. And the one for
@@ -3216,7 +3346,7 @@ fn create_cluster_pipelines(
     (draw, resolve)
 }
 
-fn gbuffer_source(graphs: &Graphs) -> String {
+pub fn gbuffer_source(graphs: &Graphs) -> String {
     let source = with_extra(graphs, include_str!("shaders/gbuffer.wgsl"));
     match graphs.soft {
         true => format!("//#use tracks\n{source}"),
@@ -3240,7 +3370,7 @@ pub fn with_extra(graphs: &Graphs, source: &str) -> String {
     source.replace("@location(5) wanted", &format!("@location({last}) wanted"))
 }
 
-fn gbuffer_formats(graphs: &Graphs, tiles: bool) -> Vec<Format> {
+pub fn gbuffer_formats(graphs: &Graphs, tiles: bool) -> Vec<Format> {
     let extra = [
         graphs.glow.then_some(HDR_FORMAT),
         graphs.traits.then_some(TRAITS_FORMAT),
@@ -5015,6 +5145,73 @@ mod tests {
             for renderer in [&mut nodes, &mut masked] {
                 assert!(traced(renderer).largest_difference(&expected) <= 2);
             }
+        }
+    }
+
+    /// See apart.rs.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn materials_worked_out_later_look_the_same() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut library = Library::new();
+        let file = std::env::temp_dir().join(format!("maximus-later-{}.png", std::process::id()));
+        let bumps = image::RgbImage::from_fn(64, 64, |x, y| {
+            let steep =
+                |at: u32| (128.0 + 90.0 * (at as f32 * std::f32::consts::TAU / 32.0).sin()) as u8;
+            image::Rgb([steep(x), steep(y), 220])
+        });
+        bumps.save(&file).unwrap();
+        library.load_image(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let mut graph = Graph::default();
+        let noise = graph.add(Kind::Noise, [0.0; 2]).unwrap();
+        graph.set(noise, "scale", Value::Number(1.5)).unwrap();
+        graph.connect(noise, "out", 1, "base_color").unwrap();
+        let bump = graph.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
+        graph.set(bump, "image", Value::Number(1.0)).unwrap();
+        graph.set(bump, "size", Value::Number(0.7)).unwrap();
+        graph
+            .set(bump, "read_as", Value::Text("Normal".into()))
+            .unwrap();
+        graph.connect(bump, "rgb", 1, "normal").unwrap();
+        let mut document = with_graph(graph);
+        document.images.push(Arc::new(ImageAsset {
+            id: 1,
+            name: "bumps".into(),
+            file,
+            folder: None,
+        }));
+        // Something else is in front of it.
+        let mut other = Object::new(Shape::Sphere);
+        other.position = Vec3::new(0.4, 0.5, 1.0);
+        other.scale = Vec3::splat(0.5);
+        document.objects.push(other);
+        // Seen from the side, far away.
+        document.objects[1].scale = Vec3::new(40.0, 0.5, 40.0);
+        let scene = library.scene(&document, Moves::Game);
+        let canvas = Canvas::new(&gpu, SIZE * 2);
+        for settings in [
+            "none+sun+sky+shadows",
+            "none+sun+sky+lod+culling+occlusion+impostors+gtao",
+            "none+sun+sky+upscaling+scale67",
+        ] {
+            let [later, usual] = [true, false].map(|apart| {
+                // Both start with the same one of the places that upscaling takes turns with.
+                let mut renderer = Renderer::new(&gpu, scene.clone(), picture::FORMAT, SIZE * 2);
+                renderer.savings.apart = apart;
+                let frame = Frame {
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw_settled(&canvas.view, &frame);
+                assert_eq!(renderer.apart_bindings.is_some(), apart);
+                canvas.read(&gpu).unwrap()
+            });
+            save_for_a_look(&later, "materials-later");
+            save_for_a_look(&usual, "materials-as-usual");
+            let difference = later.difference(&usual);
+            println!("{settings}: {difference}");
+            assert!(difference < 0.3, "{difference}");
         }
     }
 

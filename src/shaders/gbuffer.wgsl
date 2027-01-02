@@ -169,6 +169,20 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
     return draw(in, front, place_of(in));
 }
 
+// What is left where a material is worked out later: see apart.wgsl. Nothing else gives numbers this low.
+const FIRST_NOTE = 128.0;
+const OBJECTS_PER_NOTE = 2048u;
+
+@fragment
+fn fs_later(in: VertexOutput) -> FragmentOutput {
+    var out: FragmentOutput;
+    out.normal = vec4f(encode_direction(normalize(in.normal)), f32(in.object % OBJECTS_PER_NOTE),
+        -FIRST_NOTE - f32(in.object / OBJECTS_PER_NOTE));
+    let now = in.now.xy / in.now.z - frame.jitter.xy;
+    out.motion = (now - in.before.xy / in.before.z) * vec2f(0.5, -0.5);
+    return out;
+}
+
 // Apart from the others, because leaving out pixels makes everything slower to draw.
 @fragment
 fn fs_cutout(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {

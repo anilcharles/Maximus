@@ -15,8 +15,12 @@
 
 // Must match `SIDE` in water.rs.
 const SIDE = 160u;
+// Set in the number of a water that is drawn as a single square.
+const LIES_FLAT = 0x80000000u;
 const WAVES = 9u;
 const MIRROR_STEPS = 24u;
+// In meters
+const MIRROR_REACH = 150.0;
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4f,
@@ -27,22 +31,29 @@ struct VertexOutput {
 }
 
 struct Wave {
-    // Which way it goes, times 2 pi / its length
+    // Which way it goes where the wind goes along x, times 2 pi / its length
     along: vec2f,
+    // In a wind of 3 meters per second
     height: f32,
     length: f32,
     speed: f32,
+    // 2 pi / its length
+    per_meter: f32,
 }
 
-// Longer ones first. They go with the wind, more or less.
-// `ahead` is where the wind goes, in radians.
-fn wave(number: u32, length: f32, ahead: f32, strength: f32) -> Wave {
-    let turn = ahead + sin(f32(number) * 2.4 + 0.7) * 0.9;
-    let per_meter = 2.0 * PI / length;
-    // As in deep water.
-    return Wave(vec2f(cos(turn), sin(turn)) * per_meter, length * 0.0065 * strength, length,
-        sqrt(9.81 * per_meter));
-}
+// Each has 0.62 times the length of the one before. They turn from the wind by sin(number * 2.4 + 0.7) * 0.9,
+// are 0.0065 times as high as they are long, and as fast as in deep water: sqrt(9.81 * per_meter).
+const ALL_WAVES = array<Wave, WAVES>(
+    Wave(vec2f(0.584039, 0.382474), 0.058500, 9.000000, 2.616997, 0.698132),
+    Wave(vec2f(1.125230, 0.042129), 0.036270, 5.580000, 3.323589, 1.126019),
+    Wave(vec2f(1.462153, -1.077285), 0.022487, 3.459600, 4.220962, 1.816159),
+    Wave(vec2f(1.823061, 2.292855), 0.013942, 2.144952, 5.360628, 2.929289),
+    Wave(vec2f(3.641116, -3.010763), 0.008644, 1.329870, 6.808004, 4.724660),
+    Wave(vec2f(7.565702, 0.911568), 0.005359, 0.824520, 8.646174, 7.620420),
+    Wave(vec2f(10.702350, 6.043872), 0.003323, 0.511202, 10.980652, 12.291000),
+    Wave(vec2f(12.660574, -15.254787), 0.002060, 0.316945, 13.945442, 19.824194),
+    Wave(vec2f(22.711319, 22.507000), 0.001277, 0.196506, 17.710728, 31.974506),
+);
 
 // How high the waves are for the wind that blows.
 fn wave_strength(water: Object) -> f32 {
@@ -56,15 +67,16 @@ fn waves(place: vec2f, time: f32, strength: f32, smallest: f32) -> vec4f {
     if strength <= 0.0 {
         return found;
     }
-    let ahead = atan2(frame.wind.y, frame.wind.x);
-    var length_now = 9.0 / 0.62;
+    let ahead = normalize(frame.wind.xy);
     for (var i = 0u; i < WAVES; i++) {
-        length_now *= 0.62;
-        let one = wave(i, length_now, ahead, strength);
+        var one = ALL_WAVES[i];
+        one.along = vec2f(
+            ahead.x * one.along.x - ahead.y * one.along.y, ahead.y * one.along.x + ahead.x * one.along.y);
+        one.height *= strength;
+        let steep = one.per_meter * one.height;
         let seen = saturate(one.length / (2.0 * smallest) - 1.0);
         if seen == 0.0 {
             // Too short to be seen, which leaves only how rough it makes the water.
-            let steep = length(one.along) * one.height;
             found.w += steep * steep * 0.5;
             continue;
         }
@@ -72,7 +84,6 @@ fn waves(place: vec2f, time: f32, strength: f32, smallest: f32) -> vec4f {
         // Bent a little, or they would look like corrugated iron.
         let bent = phase + 0.6 * sin(dot(one.along.yx * vec2f(-0.37, 0.41), place) + f32(i));
         found += vec4f(one.along * cos(bent) * one.height, sin(bent) * one.height, 0.0) * seen;
-        let steep = length(one.along) * one.height;
         found.w += steep * steep * 0.5 * (1.0 - seen * seen);
     }
     return found;
@@ -83,13 +94,13 @@ fn vs_main(
     @builtin(vertex_index) vertex: u32,
     @builtin(instance_index) instance: u32,
 ) -> VertexOutput {
-    let water = waters[instance];
-    let cell = vertex / 6u;
-    let corner = array(vec2u(0u, 0u), vec2u(0u, 1u), vec2u(1u, 0u), vec2u(1u, 0u), vec2u(0u, 1u),
-        vec2u(1u, 1u))[vertex % 6u];
-    let at = vec2f(vec2u(cell % SIDE, cell / SIDE) + corner) / f32(SIDE) - 0.5;
+    let number = instance & ~LIES_FLAT;
+    let is_flat = number != instance;
+    let water = waters[number];
+    let side = select(SIDE, 1u, is_flat);
+    let at = vec2f(vec2u(vertex % (side + 1u), vertex / (side + 1u))) / f32(side) - 0.5;
     let flat = vec3f(at.x, 0.0, at.y);
-    let strength = wave_strength(water);
+    let strength = select(wave_strength(water), 0.0, is_flat);
     // The grid can't show shorter waves than this.
     let smallest = 2.0 * largest_scale(water.model) / f32(SIDE);
     var position = transform_point(water.model, flat);
@@ -99,7 +110,7 @@ fn vs_main(
     let clip = frame.view_projection * vec4f(position, 1.0);
     var out: VertexOutput;
     out.clip_position = clip;
-    out.water = instance;
+    out.water = number;
     out.position = position;
     out.now = clip.xyw;
     out.before = (frame.previous_view_projection * vec4f(previous, 1.0)).xyw;
@@ -111,12 +122,21 @@ struct FragmentOutput {
     @location(1) motion: vec2f,
 }
 
-// What is mirrored of the picture. a: how much of that is known
-fn mirrored(position: vec3f, direction: vec3f, shift: f32) -> vec4f {
+// The same as `on_picture` for a point on a ray.
+fn along_picture(start: vec4f, along: vec4f, distance: f32) -> vec3f {
+    let clip = start + along * distance;
+    return vec3f(clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5, clip.w);
+}
+
+// What is mirrored of the picture. a: how much of that is known. `pixel` is how wide one is there.
+fn mirrored(position: vec3f, direction: vec3f, shift: f32, pixel: f32) -> vec4f {
+    let start = frame.view_projection * vec4f(position, 1.0);
+    let along = frame.view_projection * vec4f(direction, 0.0);
     var before = 0.0;
-    var next = 0.15 * (0.5 + shift);
-    for (var i = 0u; i < MIRROR_STEPS; i++) {
-        let place = on_picture(position + direction * next);
+    // Shorter steps would stay within a few pixels.
+    var next = max(0.15, 3.0 * pixel) * (0.5 + shift);
+    for (var i = 0u; i < MIRROR_STEPS && next < MIRROR_REACH; i++) {
+        let place = along_picture(start, along, next);
         if place.z <= frame.slopes.z || any(place.xy <= vec2f(0.0)) || any(place.xy >= vec2f(1.0)) {
             return vec4f(0.0);
         }
@@ -127,14 +147,14 @@ fn mirrored(position: vec3f, direction: vec3f, shift: f32) -> vec4f {
             var far = next;
             for (var turn = 0u; turn < 5u; turn++) {
                 let middle = (near + far) * 0.5;
-                let there = on_picture(position + direction * middle);
+                let there = along_picture(start, along, middle);
                 if there.z > distance_below(there.xy) {
                     far = middle;
                 } else {
                     near = middle;
                 }
             }
-            let hit = on_picture(position + direction * far);
+            let hit = along_picture(start, along, far);
             let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
             return vec4f(textureSampleLevel(below, linear_sampler, hit.xy, 0.0).rgb,
                 saturate(edge * 12.0));
@@ -212,7 +232,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutp
         }
         let shift = fract(52.9829189
             * fract(dot(floor(in.clip_position.xy), vec2f(0.06711056, 0.00583715))));
-        let known = mirrored(in.position, away, shift);
+        let known = mirrored(
+            in.position, away, shift, 2.0 * frame.slopes.y * frame.size.w * distance);
         own += mix(seen, known.rgb, known.a) * mirrors;
 
         var surface: Surface;
