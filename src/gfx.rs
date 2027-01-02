@@ -581,7 +581,12 @@ mod tests {
             {
                 continue;
             }
-            let source = std::fs::read_to_string(&path).unwrap();
+            let source = if path.ends_with("apart.wgsl") {
+                // It takes parts of gbuffer.wgsl.
+                crate::apart::source(&Graphs::default())
+            } else {
+                std::fs::read_to_string(&path).unwrap()
+            };
             let graphs = Graphs::default().path_code();
             let extra = if path.ends_with("path_trace.wgsl") {
                 &(graphs
