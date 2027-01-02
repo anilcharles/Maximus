@@ -24,7 +24,7 @@ const NOT_GLOWING: u8 = 1;
 const GLASS: u8 = 4;
 /// The most triangles that stay prepared for scenes that aren't shown.
 const MOST_RESTING: usize = 8_000_000;
-/// How many triangles of characters are prepared again in one frame while they take turns. Each of
+/// How many triangles of characters are prepared again in one frame for those that take turns. Each of
 /// their meshes counts as some more, because even a tiny one takes a while.
 const TURN_TRIANGLES: usize = 200_000;
 const MESH_COST: usize = 2_000;
@@ -465,17 +465,19 @@ fn build_blases(
     encoder.build_acceleration_structures(&entries.collect::<Vec<_>>(), []);
 }
 
-/// The meshes of those that need it most, until they cost more than `most`. At least one always has
-/// its turn, and so have all that need it without end. Each is how much it needs it, what it costs, and
-/// its meshes.
+/// The meshes of those that need it most, until they cost more than `most`. At least one always has its
+/// turn. Those that need it without end all have theirs, and take nothing from the others, who would
+/// wait forever behind them. Each is how much it needs it, what it costs, and its meshes.
 fn first_turns(mut waiting: Vec<(f32, usize, &[usize])>, most: usize) -> Vec<usize> {
     waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let always = waiting.partition_point(|(need, ..)| need.is_infinite());
     let mut total = 0;
-    let chosen = waiting.iter().take_while(|(need, cost, _)| {
+    let others = waiting[always..].iter().take_while(|(_, cost, _)| {
         let is_first = total == 0;
         total += cost;
-        is_first || total <= most || need.is_infinite()
+        is_first || total <= most
     });
+    let chosen = waiting[..always].iter().chain(others);
     chosen.flat_map(|(_, _, meshes)| *meshes).copied().collect()
 }
 
@@ -490,7 +492,7 @@ mod tests {
         assert_eq!(first_turns(waiting.clone(), 100), [2, 3, 4, 0, 1]);
         assert_eq!(first_turns(waiting.clone(), 1), [2]);
         let near = [(f32::INFINITY, 5, &[5][..]), (f32::INFINITY, 5, &[6])];
-        assert_eq!(first_turns([&near[..], &waiting].concat(), 1), [5, 6]);
+        assert_eq!(first_turns([&near[..], &waiting].concat(), 1), [5, 6, 2]);
         assert!(first_turns(Vec::new(), 10).is_empty());
     }
 

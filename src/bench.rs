@@ -225,6 +225,8 @@ impl Bench<'_> {
             false => LEAD_IN,
         };
         let mut scores = Vec::new();
+        // They should be as right as the techniques allow.
+        let turns = std::mem::replace(&mut self.renderer.bends_in_turns, false);
         for &number in frames {
             for number in number - lead_in..=number {
                 self.draw(&self.frame(number, settings), false)?;
@@ -238,6 +240,7 @@ impl Bench<'_> {
                 scores.push(score);
             }
         }
+        self.renderer.bends_in_turns = turns;
         Ok(scores)
     }
 }
