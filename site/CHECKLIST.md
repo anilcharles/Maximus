@@ -31,9 +31,9 @@ Go through this for every change to the website before calling it done.
      and `editor-physics.jpg` while it plays, and `editor-physics-after.jpg` once all has landed, switched to Path Traced
    - `city.jpg` is the camera Pavilion of `docs/city/compose.py`, path traced with 16 samples and cleaned with
      `docs/denoise.py`
-   - `fire.jpg` is Yard by Night, `harbor.jpg` and the `look-*.jpg` the scene of `docs/harbor.py`, drawn with
+   - `fire.jpg` is Yard by Night, `rain.jpg` Yard in the Rain, `harbor.jpg` and the `look-*.jpg` the scene of `docs/harbor.py`, drawn with
      `--bench --pictures-only --quick --with none+sun+lights+sky+shadows+culling+lod+gtao+film+volumetrics+lampshadows+contactshadows`.
-     Water, smoke and sparks only show in realtime. The looks are those of `src/sky.rs`
+     Water only shows in realtime. The looks are those of `src/sky.rs`
    - `peaks.jpg` is a part of the summit at the top, 2720x1700 pixels from 900, 230
    - `editor-agents.jpg`: a copy of Indoor at a scale of 2.2 on Static, with a sphere selected, and the Agents panel open
      with all three agents installed

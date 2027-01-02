@@ -10,7 +10,7 @@ use wgpu::{BufferUsages, TextureUsages as Usage};
 use crate::{materials::Graphs, profiler::Profiler, settings::Settings, virtual_textures};
 
 /// What shaders can ask for with `//#use` and its name.
-const PARTS: [(&str, &str); 7] = [
+const PARTS: [(&str, &str); 10] = [
     ("rays", include_str!("shaders/rays.wgsl")),
     ("copies", include_str!("shaders/copies.wgsl")),
     ("clouds", include_str!("shaders/clouds.wgsl")),
@@ -18,6 +18,12 @@ const PARTS: [(&str, &str); 7] = [
     ("sun_reaches", include_str!("shaders/sun_reaches.wgsl")),
     ("fog_before", include_str!("shaders/fog_before.wgsl")),
     ("picture_below", include_str!("shaders/picture_below.wgsl")),
+    (
+        "particle_paths",
+        include_str!("shaders/particle_paths.wgsl"),
+    ),
+    ("particle_look", include_str!("shaders/particle_look.wgsl")),
+    ("particle_rays", include_str!("shaders/particle_rays.wgsl")),
 ];
 
 /// Compiles a shader. The switches of `Settings` and common.wgsl come before `source`.
@@ -62,7 +68,7 @@ pub fn full_source(extra: &str, source: &str) -> String {
     if source.contains("@builtin(clip_distances)") {
         full += "enable clip_distances;\n";
     }
-    if uses("rays") {
+    if uses("rays") || source.contains("ray_query") {
         full += "enable wgpu_ray_query;\n";
     }
     full += &Settings::shader_constants();
@@ -461,6 +467,11 @@ mod tests {
                 "copies.wgsl",
                 "fog_before.wgsl",
                 "graph.wgsl",
+                "particle_look.wgsl",
+                "particle_paths.wgsl",
+                "particle_rays.wgsl",
+                "path_particles.wgsl",
+                "no_particles.wgsl",
                 "picture_below.wgsl",
                 "rays.wgsl",
                 "probes.wgsl",
@@ -482,7 +493,9 @@ mod tests {
             let source = std::fs::read_to_string(&path).unwrap();
             let graphs = Graphs::default().path_code();
             let extra = if path.ends_with("path_trace.wgsl") {
-                &(graphs + crate::path_methods::code(crate::path_settings::Method::BruteForce))
+                &(graphs
+                    + crate::path_methods::code(crate::path_settings::Method::BruteForce)
+                    + crate::particles::Traced::code(true))
             } else if ["run_graph(", "graph_is_solid(", "//#use rays\n"]
                 .iter()
                 .any(|used| source.contains(used))

@@ -521,7 +521,8 @@ impl Scene {
     fn placed(&mut self) -> impl Iterator<Item = &mut Motion> {
         let objects = self.objects.iter_mut().map(|object| &mut object.motion);
         let lights = self.lights.iter_mut().map(|light| &mut light.motion);
-        (objects.chain(lights))
+        let emitters = (self.emitters.iter_mut()).map(|emitter| &mut emitter.source.motion);
+        (objects.chain(lights).chain(emitters))
             .filter_map(Option::as_mut)
             .filter(|motion| matches!(motion, Motion::Placed(_) | Motion::Held(_)))
     }
@@ -649,6 +650,11 @@ impl Scene {
         });
         self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
+    }
+
+    /// If there are particles that something can be in the way of.
+    pub fn particles_hit(&self) -> bool {
+        self.emitters.iter().any(|emitter| emitter.hits())
     }
 
     /// How many objects are not see-through. They come first.

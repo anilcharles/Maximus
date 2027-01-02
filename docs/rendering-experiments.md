@@ -870,21 +870,41 @@ and fall through it. **The speed on the M1 Max is not known.** On a software gra
 is seen, moves only with the wind, and looks alike with `occlusion`, `virtualizedgeometry`, `virtualshadows`
 and `reflections`.
 
-### Smoke, dust and sparks
+### Particles: smoke, fire, sparks, dust, rain and snow
 
-Add them from the Add menu. Smoke and sparks come out of the object's box, and dust fills it. **Amount** is how much
-there is, where 1 is usual, **Range** how high smoke and sparks get, and **In Wind** how much the wind of the World tab takes it
-along. What an object that moves gives off stays behind it as a trail.
+Add them from the Add menu. Smoke, fire and sparks come out of the object's box, and dust, rain and snow fill it. **Amount** is
+how much there is, where 1 is usual, **Range** how high smoke, fire and sparks get, and **In Wind** how much the wind of the World tab
+takes them along. What an object that moves gives off stays behind it as a trail. The Inspector's sections Particles, Timing,
+Movement and Collision have the rest: bursts, a line behind each, size, color and opacity in the end, whirls, and what happens
+where they meet something. **Preview** lets them move in the viewport without the game. Scripts call `burst()`,
+`burst_at(place, way)` for sparks where something hits, `set_amount(amount)`, `stop_particles()` and `start_particles()`.
 
-Where a particle is follows from the time alone, so the same moment always looks the same, also when an animation is
-played backwards. The processor finds the places in each picture, up to 4,096 for each object and 16,384 in all, and
-sorts them, so smoke behind sparks is behind them. They are lit by the sun with its shadows, by the sky and by the
-first 64 lamps, and are drawn after the fog. Smoke has no hard edge where it meets the ground. Without them in the scene
-they cost nothing, so there is no technique to switch on.
+**Solved once, drawn at any time.** Most engines move particles on by a little in each picture. Here, formulas for
+gravity, air and wind give the exact place of a particle at any time, and the graphics card works them out in each picture. The
+only thing that no formula knows is what is in the way, so rays find that, and only once for each particle: when it is new, its
+whole way with up to six bounces is followed and kept. That has three effects:
 
-Not in it: rays, so path tracing leaves them out. They cast no shadows, sparks light nothing, lamps shine on them
-through walls, mirrors and water don't show them, and they don't bounce off things. Depth of field and motion
-blur take them for a part of what is behind them, and so does upscaling, which can smear them a little.
+- The same moment always looks the same, also when an animation is played backwards, in the Render Queue and in Path Traced.
+- Collisions work with the meshes of the scene as they are, also behind the camera and out of the picture, and nobody has to place
+  shapes for them. Rain and snow need one ray for each fall, from 100 meters above, so none falls under a roof.
+- A new ray is only needed for new particles, after changes to what stands in the way, and about four times a second while something in the scene moves.
+
+The processor only says which particles there are, as a few lines for each object. The graphics card places them, lights
+them, sorts them by distance and draws them: up to 100,000 for each object and 262,144 in all, where one with a trail counts as eight. When there is no room for
+more, every second one is left out where there are most of them and far from the camera first; the others stay as they are.
+They are lit by the sun with its shadows, by the sky and by the 64 nearest lamps, and are drawn after the fog. Fire and sparks have
+a lamp of their own, which flickers and lights what is around them (**Light**). Smoke and fire have no hard edge where they meet
+something. Without them in the scene they cost nothing, so there is no technique to switch on.
+
+**In Path Traced**, every particle is something that rays can hit. A ray stops at it as often as it hides what is behind it, so
+nothing has to be sorted, and smoke throws shadows, shows in mirrors and glass, and is lit by light from everywhere.
+The denoiser only knows surfaces, so it would take fire and sparks for noise. While it is on, they are drawn on its picture
+without any noise: each particle is lit once with rays, and each pixel puts the nearest twelve that it sees in order.
+
+Not in it: in Realtime they cast no shadows, lamps shine on them through walls, and mirrors and water don't show them. Depth of
+field and motion blur take them for a part of what is behind them, and so does upscaling, which can smear them a little. Leaves
+and everything else with holes don't stop them, nor does what glows, and without a graphics card that follows rays, nothing does. There are no
+images or meshes as particles yet. Rain doesn't make surfaces wet, and snow doesn't pile up.
 **The speed on the M1 Max is not known.**
 
 ### Decals
@@ -1244,7 +1264,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   and a character bends or a mesh is streamed in.
 - FLIP is 0 for the same picture and 1 for the most different. It is the average of three frames.
 - The reference shares the engine's materials, lights, sky and fog, so differences come from the
-  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind`, `depthoffield`, `motionblur`, decals, water, smoke, dust or sparks, so FLIP says
+  techniques. It follows up to 8 bounces. It has no `volumetrics`, `wind`, `depthoffield`, `motionblur`, decals or water, so FLIP says
   nothing about the quality of those.
 - Before measuring, plug the Mac in, turn off Low Power Mode and close other apps.
 

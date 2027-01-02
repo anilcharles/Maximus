@@ -99,6 +99,11 @@ const PIECES: [(&str, &[(&str, &str)]); 10] = [
             ),
             ("Change its color", "me.set_color(vec3(1.0, 0.2, 0.1));\n"),
             ("Hide it", "me.hide();\n"),
+            ("Let particles burst out of it", "me.burst();\n"),
+            (
+                "Sparks where something hits",
+                "if let Some(sparks) = Object::find(\"Sparks\") {\n    sparks.burst_at(me.position(), Vec3::Y);\n}\n",
+            ),
         ],
     ),
     (

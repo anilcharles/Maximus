@@ -661,6 +661,9 @@ impl Renderer {
             pipelines.graphs_replaced(device, self.scene.graphs.shader_code());
         }
         self.edits = self.edits.wrapping_add(1);
+        if let Some(particles) = &mut self.particles {
+            particles.crowd.scene_changed();
+        }
         self.crowded = None;
         shared.with_probes(|probes, inputs| {
             probes.scene_changed(device, &self.scene, inputs, edit);
@@ -867,6 +870,7 @@ impl Renderer {
         let many_lights = many_lights && settings.has("lights") && !self.scene.lights.is_empty();
         let mut settings = settings;
         settings.switch("manylights", many_lights);
+        let collides = self.scene.particles_hit() && World::is_possible(&self.device);
         // The shadows of lamps show single leaves.
         let simple = bounces && settings.has("simpleleaves") && !many_lights;
         // A picture without rays, such as the preview of a camera, leaves those of the others alone.
@@ -875,7 +879,7 @@ impl Renderer {
             self.shared.world = None;
             self.shared.probes = None;
         }
-        if (bounces || many_lights) && self.shared.world.is_none() {
+        if (bounces || many_lights || collides) && self.shared.world.is_none() {
             let (device, data) = (&self.device, &self.shared.data);
             let world = World::new(device, &self.queue, &self.scene, data, simple);
             self.shared.world = Some(world);
@@ -987,7 +991,7 @@ impl Renderer {
             self.targets.subsurface = Some(subsurface);
         }
         if self.particles.is_none() && !self.scene.emitters.is_empty() {
-            self.particles = Some(Particles::new(&self.device));
+            self.particles = Some(Particles::new(&self.device, &self.queue));
         }
         if self.targets.water.is_none() && !self.scene.waters.is_empty() {
             let device = &self.device;
@@ -1530,7 +1534,7 @@ impl Renderer {
         }
         // The probes needed them in their places already.
         let is_placed = bounce && self.shared.probes.is_some();
-        if many_lights
+        if (many_lights || self.scene.particles_hit())
             && !is_placed
             && let Some(world) = &mut self.shared.world
         {
@@ -1756,10 +1760,11 @@ impl Renderer {
             reflections.remember(encoder, pipelines, &mut profiler);
         }
         // After the fog, because that only knows how far away what is behind them is.
-        if let Some(particles) = &self.particles {
+        if let Some(particles) = &mut self.particles {
             let air = self.targets.air.as_ref();
             let inputs = particles::Inputs {
                 data: &shared.data,
+                world: shared.world.as_ref(),
                 frame_buffer: &shared.frame_buffer,
                 views: shared.visibility.views(),
                 shadow_map: &shared.shadows.map,
@@ -1778,11 +1783,11 @@ impl Renderer {
                 encoder,
                 &inputs,
                 &self.scene,
-                (
-                    frame.time,
-                    Vec2::new(uniform.wind.x, uniform.wind.y),
-                    frame.camera.position,
-                ),
+                particles::Moment {
+                    time: frame.time,
+                    wind: Vec2::new(uniform.wind.x, uniform.wind.y),
+                    camera: frame.camera.position,
+                },
                 &mut profiler,
             );
         }
@@ -5785,6 +5790,7 @@ mod tests {
             (Shape::Smoke, -2.0),
             (Shape::Dust, 0.0),
             (Shape::Sparks, 2.0),
+            (Shape::Fire, 1.0),
         ] {
             let mut object = Object::new(shape);
             object.position = Vec3::new(x, 0.2, 0.0);
@@ -5811,13 +5817,18 @@ mod tests {
             hidden.position = Vec3::new(0.0, 1.2, -4.0);
             hidden.scale = hidden.scale.min(Vec3::ONE);
             (hidden.reach, hidden.sway) = (0.5, 0.0);
+            // Its light has no shadow here, so the wall would show it.
+            hidden.particles.as_mut().unwrap().light = 0.0;
             let mut without = document.clone();
             without.objects.push(Object::new(Shape::Smoke));
             without.objects.last_mut().unwrap().power = 0.0;
             assert!(draw(&mut new(&one), "", 2.0) == draw(&mut new(&without), "", 2.0));
         }
-        let picture = draw(&mut new(&all), "", 2.0);
+        let mut renderer = new(&all);
+        let picture = draw(&mut renderer, "", 2.0);
         save_for_a_look(&picture, "particles");
+        let depths = renderer.particles.as_ref().unwrap().drawn_depths(&gpu);
+        assert!(depths.len() > 500 && depths.is_sorted_by(|a, b| a >= b));
         for extra in ["+virtualshadows", "+volumetrics", "+reflections"] {
             let other = draw(&mut new(&all), extra, 2.0);
             save_for_a_look(&other, &format!("particles{extra}"));
