@@ -145,7 +145,8 @@ Do these by hand:
    the floor and comes back. Do it once with Path Traced too.
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
-   save. Let it put the sun where it is in a city at an hour. Undo what it did, then turn it off: the tool should lose its connection.
+   save. Let it put the sun where it is in a city at an hour, stand a house of several objects on a Terrain,
+   measure the speed in Realtime, and say where things are while you play. Undo what it did, then turn it off: the tool should lose its connection.
 16. Open Agents at the right end of the toolbar. Run an agent that is installed: it should say that it is
     connected to Maximus once you are signed in. Ask it to add an object, and undo that. Its tab shows when it works, waits for an
     answer and is done, also on the button while the panel is closed. Type W, E and R in it: no tool of the editor
