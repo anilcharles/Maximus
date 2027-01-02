@@ -2037,28 +2037,37 @@ impl Object {
         self.put(5, vec3(glow, 0.0, 0.0));
     }
 
+    /// How far a lamp shines.
+    pub fn set_range(self, meters: f32) {
+        self.put(7, vec3(meters, 0.0, 0.0));
+    }
+
+    /// A spot lamp's cone, and its soft part from 0 to 1. `look_along` aims it.
+    pub fn set_cone(self, degrees: f32, soft: f32) {
+        self.put(8, vec3(degrees, soft, 0.0));
+    }
+
     /// Hits it. The heavier it is, the less that does. Only for what physics moves and for bodies that
     /// collapsed.
     pub fn push(self, push: Vec3) {
         self.put(6, push);
     }
 
-    /// Moves it with this velocity for one step, in meters per second. It slides along walls, goes up
-    /// stairs and pushes loose things. Nothing pulls it down, so give it a velocity downwards too.
+    /// Moves it for one step, in meters per second. It slides along walls, goes up
+    /// stairs and pushes loose things. Nothing pulls it down, so add a velocity downwards.
     /// Returns if it stands on something. Call it in every `update`. With Moves Object, only the way up and
-    /// down counts, and its animation decides where it goes. While it lies, this does nothing.
+    /// down counts, and its animation does the rest. Does nothing while it lies.
     pub fn walk(self, velocity: Vec3) -> bool {
         unsafe { host::walk(self.0, velocity.x, velocity.y, velocity.z) != 0 }
     }
 
-    /// Where it has to go next to get to a place: around walls, through doors that are open, up stairs and
-    /// down from low ledges. That is a corner on the way, or the place itself when nothing is in between.
-    /// `None` if there is no way, or while it is still looking for one, so ask again a little later.
+    /// Where to go next to get to a place: around walls, through open doors, up stairs and down from low
+    /// ledges. That is a corner on the way, or the place itself when nothing is in between.
+    /// `None` if there is no way, or while it looks for one, so ask again later.
     ///
     /// ```
     /// if let Some(next) = me.way_to(goal) {
-    ///     let way = (next - me.position()).with_y(0.0).normalize();
-    ///     me.walk(way * 3.0 - Vec3::Y * 2.0);
+    ///     me.walk((next - me.position()).with_y(0.0).normalize() * 3.0 - Vec3::Y);
     /// }
     /// ```
     pub fn way_to(self, place: Vec3) -> Option<Vec3> {
@@ -2077,8 +2086,8 @@ impl Object {
         }
     }
 
-    /// The names of its animations. Only a model with a skeleton or with moving parts has some. More of
-    /// them can be added from other files under Animation in the Inspector.
+    /// The names of its animations. Only a model with a skeleton or with moving parts has some. More
+    /// can be added under Animation in the Inspector.
     pub fn animations(self) -> Vec<String> {
         let names = self.text_about_animations(0);
         let names = names.split('\u{1}').filter(|name| !name.is_empty());

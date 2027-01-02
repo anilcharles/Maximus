@@ -522,6 +522,12 @@ impl Editor {
             };
             let free = !shape.is_far() || self.far_object(shape).is_none();
             self.item(ui, &name, "", enabled && free, Command::Add(shape, None));
+            if shape == Shape::Lamp {
+                for kind in [LightType::Spot, LightType::Rectangle] {
+                    let name = format!("Add {}", kind.lamp_name());
+                    self.item(ui, &name, "", enabled, Command::AddLamp(kind));
+                }
+            }
         }
     }
 
@@ -1431,6 +1437,10 @@ impl Editor {
                         object.set_light_type(kinds[clicked].1);
                     }
                 });
+                property(ui, "Show Lamp", false, |ui| {
+                    check(ui, &mut object.lamp_visible, "")
+                        .on_hover_text("If the lamp itself is seen, and not only its light");
+                });
                 self.mark(ui, Property::Color, key);
                 color(ui, "Color", &mut object.color, usual.color);
                 self.mark(ui, Property::Power, key);
@@ -1463,7 +1473,7 @@ impl Editor {
                     );
                     number(
                         ui,
-                        "Edge Softness",
+                        "Softness",
                         softness,
                         usual.cone_softness,
                         0.0..=1.0,
@@ -1471,7 +1481,7 @@ impl Editor {
                     );
                 }
                 if object.light_type == LightType::Rectangle {
-                    for (name, axis) in [("Width", 0), ("Length", 2)] {
+                    for (name, axis) in [("Width", 0), ("Height", 1)] {
                         number(ui, name, &mut object.scale[axis], 1.0, 0.01..=100.0, true);
                     }
                     ui.label(soft(

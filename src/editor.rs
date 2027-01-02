@@ -25,7 +25,7 @@ use crate::{
     code_editor::{CodeAct, CodeTabs},
     cue_editor::CueTabs,
     demos::{self, Demos},
-    document::{self, Document, Library, Object, Shape},
+    document::{self, Document, Library, LightType, Object, Shape},
     export::Exporting,
     export_ui::ExportWindow,
     file_assets::FileAct,
@@ -113,6 +113,8 @@ pub enum Command {
     MatchSun,
     /// In the middle of the view, or at a point in the window.
     Add(Shape, Option<Pos2>),
+    /// A lamp that shines like this.
+    AddLamp(LightType),
     Duplicate,
     Delete,
     Rename,
@@ -1483,6 +1485,13 @@ impl Editor {
                 if shape == Shape::Terrain {
                     object.material = Some(self.landscape_material());
                 }
+                self.add(vec![object]);
+            }
+            Command::AddLamp(kind) => {
+                let mut object = Object::new(Shape::Lamp);
+                object.set_light_type(kind);
+                object.name = kind.lamp_name().into();
+                object.position = self.free_place(&object, None);
                 self.add(vec![object]);
             }
             Command::TurnIntoObjects(index) => {

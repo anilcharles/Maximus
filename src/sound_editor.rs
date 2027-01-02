@@ -394,11 +394,13 @@ impl Editor {
             .ok_or("This object has no sound yet.".into())
     }
 
-    /// The places of the icons of sounds in the window, the closest ones last.
+    /// The places of the icons of sounds and of lamps that aren't seen in the window, the closest ones last.
     pub fn sound_icons(&self) -> Vec<(usize, Pos2)> {
         let objects = self.document.objects.iter().enumerate();
         let sounds = objects.filter(|(index, object)| {
-            self.example.is_none() && object.shape == Shape::Sound && self.is_shown(*index)
+            let has_icon =
+                object.shape == Shape::Sound || object.shape == Shape::Lamp && !object.lamp_visible;
+            self.example.is_none() && has_icon && self.is_shown(*index)
         });
         let places = sounds.filter_map(|(index, object)| {
             let place: Vec3 = self.shown_transform(object).w_axis.truncate();
@@ -410,7 +412,7 @@ impl Editor {
         places.into_iter().map(|(_, icon)| icon).collect()
     }
 
-    /// The sound whose icon is at a point of the window.
+    /// The sound or lamp whose icon is at a point of the window.
     pub fn sound_at(&self, point: Pos2) -> Option<usize> {
         let icons = self.sound_icons();
         let mut icons = icons.into_iter().rev();

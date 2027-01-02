@@ -987,9 +987,10 @@ const OBJECT: &[Field] = &[
     field(
         "light_type",
         Kind::Choice(&["point", "spot", "rectangle"]),
-        "Where a lamp's light goes. point: everywhere. spot: in a cone. rectangle: from the lower side of a flat \
-         rectangle, such as a window or a screen, which is as wide as the scale's x and as long as its z, in meters. \
-         The last two shine down until the lamp is turned.",
+        "Where a lamp's light goes. point: everywhere. spot: in a cone. rectangle: from the front of a flat \
+         rectangle, such as a window or a screen, which is as wide as the scale's x and as high as its y, in meters. \
+         The last two shine along -z, which rotation turns: [0, 0, 0] is toward -z, [-90, 0, 0] down, which is usual for new ones, \
+         [0, 90, 0] toward -x and [0, -90, 0] toward x.",
     ),
     field(
         "cone_angle",
@@ -1000,6 +1001,11 @@ const OBJECT: &[Field] = &[
         "cone_softness",
         Kind::Number(0.0, 1.0),
         "Which part of that cone gets darker toward the edge. 0 is a sharp edge.",
+    ),
+    field(
+        "lamp_visible",
+        Kind::Flag,
+        "Whether the lamp itself is seen, as a glowing ball or panel. Without it, there is only its light.",
     ),
     field(
         "filmback",
@@ -1038,7 +1044,7 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 13] = [
+const NOT_FOR_MODELS: [&str; 14] = [
     "translucent",
     "subsurface",
     "shape",
@@ -1052,6 +1058,7 @@ const NOT_FOR_MODELS: [&str; 13] = [
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
 ];
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
@@ -1063,7 +1070,7 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 14] = [
+const NOT_FOR_SUNS: [&str; 15] = [
     "translucent",
     "subsurface",
     "sway",
@@ -1077,14 +1084,16 @@ const NOT_FOR_SUNS: [&str; 14] = [
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 17] = [
+const NOT_FOR_SKIES: [&str; 18] = [
     "light_size",
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "sway",
@@ -1124,11 +1133,12 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 13] = [
+const NOT_FOR_DECALS: [&str; 14] = [
     "light_size",
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "metallic",
@@ -1141,11 +1151,12 @@ const NOT_FOR_DECALS: [&str; 13] = [
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 13] = [
+const NOT_FOR_WATER: [&str; 14] = [
     "light_size",
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "material",
@@ -1158,11 +1169,12 @@ const NOT_FOR_WATER: [&str; 13] = [
 ];
 
 /// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 14] = [
+const NOT_FOR_PARTICLES: [&str; 15] = [
     "light_size",
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "material",
@@ -1176,7 +1188,7 @@ const NOT_FOR_PARTICLES: [&str; 14] = [
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 17] = [
+const NOT_FOR_TERRAIN: [&str; 18] = [
     "turning",
     "tumbling",
     "sway",
@@ -1193,6 +1205,7 @@ const NOT_FOR_TERRAIN: [&str; 17] = [
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
     "subsurface",
 ];
 
@@ -1215,11 +1228,12 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 25] = [
+const NOT_FOR_CAMERAS: [&str; 26] = [
     "light_size",
     "light_type",
     "cone_angle",
     "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "shape",
@@ -4125,7 +4139,7 @@ pub mod tests {
         Command::Save | Command::SaveAs => "save_scene",
         Command::Undo => "undo",
         Command::Redo => "redo",
-        Command::Add(..) => "add_objects",
+        Command::Add(..) | Command::AddLamp(_) => "add_objects",
         Command::ImportFile(_) | Command::File(FileAct::Import(_)) => "import_model",
         Command::File(FileAct::Place(..)) => "place_model",
         Command::File(FileAct::Rename(..)) => "rename_image",
@@ -4313,6 +4327,7 @@ pub mod tests {
             light_type: _,
             cone_angle: _,
             cone_softness: _,
+            lamp_visible: _,
             filmback: _,
             focal_length: _,
             f_stop: _,

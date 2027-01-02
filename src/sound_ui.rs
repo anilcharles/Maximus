@@ -1006,7 +1006,11 @@ impl Editor {
             };
             painter.circle_filled(center, 12.0, Color32::from_black_alpha(110));
             let square = Rect::from_center_size(center, Vec2::splat(17.0));
-            icons::SOUND.paint(painter, square, color);
+            let icon = match self.document.objects[index].shape {
+                Shape::Lamp => icons::LAMP,
+                _ => icons::SOUND,
+            };
+            icon.paint(painter, square, color);
         }
     }
 
@@ -1024,17 +1028,17 @@ impl Editor {
             let place = Mat4::from_rotation_translation(turn, place);
             let line = |points: &[Vec3], color| self.paint_line(painter, place, points, color);
             if object.light_type == LightType::Rectangle {
-                let (x, z) = (Vec3::X * scale.x * 0.5, Vec3::Z * scale.z * 0.5);
-                line(&[-x - z, x - z, x + z, z - x, -x - z], OUTER);
-                line(&[Vec3::ZERO, Vec3::NEG_Y * scale.x.max(scale.z)], OUTER);
+                let (x, y) = (Vec3::X * scale.x * 0.5, Vec3::Y * scale.y * 0.5);
+                line(&[-x - y, x - y, x + y, y - x, -x - y], OUTER);
+                line(&[Vec3::ZERO, Vec3::NEG_Z * scale.x.max(scale.y)], OUTER);
                 continue;
             }
             let full = object.cone_angle * (1.0 - object.cone_softness);
             for (angle, color) in [(object.cone_angle, OUTER), (full, INNER)] {
                 let (sin, cos) = (angle * 0.5).to_radians().sin_cos();
-                let (middle, wide) = (Vec3::NEG_Y * cos * object.reach, sin * object.reach);
-                line(&arc(middle, Vec3::X * wide, Vec3::Z * wide, 1.0), color);
-                for side in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+                let (middle, wide) = (Vec3::NEG_Z * cos * object.reach, sin * object.reach);
+                line(&arc(middle, Vec3::X * wide, Vec3::Y * wide, 1.0), color);
+                for side in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
                     line(&[Vec3::ZERO, middle + side * wide], color);
                 }
             }

@@ -1145,6 +1145,10 @@ fn collider(object: &Object, library: &Library, hulls: &mut Hulls) -> Option<Col
         Shape::Plane => ColliderBuilder::cuboid(scale.x / 2.0, PLANE, scale.z / 2.0)
             .translation(Vector::new(0.0, -PLANE, 0.0)),
         Shape::Cube => ColliderBuilder::cuboid(scale.x / 2.0, scale.y / 2.0, scale.z / 2.0),
+        Shape::Lamp if object.is_rectangular_lamp() => {
+            ColliderBuilder::cuboid(scale.x / 2.0, scale.y / 2.0, PLANE)
+                .translation(Vector::new(0.0, 0.0, PLANE))
+        }
         Shape::Sphere | Shape::Lamp if is_even(scale) => ColliderBuilder::ball(scale.x),
         // Short pieces, so that the hole stays open.
         Shape::Torus => {

@@ -381,10 +381,10 @@ pub enum Beam {
         angle: f32,
         softness: f32,
     },
-    /// From one side of a rectangle, whose width goes along x and its length along z.
+    /// From the front of a rectangle, whose width goes along x and its height along y.
     Rectangle {
         width: f32,
-        length: f32,
+        height: f32,
     },
 }
 
@@ -400,7 +400,7 @@ pub struct Light {
     /// The radius of what shines, in meters. A large one gives soft shadows, 0 sharp ones.
     pub size: f32,
     pub beam: Beam,
-    /// How it is turned. Without that, it shines down.
+    /// How it is turned. Without that, it shines along -z, which is forward.
     pub turn: Quat,
     pub motion: Option<Motion>,
     /// Also its color and range can change. Then nothing else of it counts.
@@ -794,9 +794,9 @@ mod tests {
             motion: Some(motion),
             keys: None,
         };
-        let shines = |lamp: &Light, time| lamp.at(time).turn * Vec3::NEG_Y;
+        let shines = |lamp: &Light, time| lamp.at(time).turn * Vec3::NEG_Z;
         let keys = lamp(Motion::Keys(Arc::new(move |_| up)));
-        assert!(shines(&keys, 0.0).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert!(shines(&keys, 0.0).abs_diff_eq(Vec3::Y, 1e-5));
         let tumbling = lamp(Motion::Edited {
             radii: [0.0; 2],
             speed: 0.0,
@@ -805,9 +805,9 @@ mod tests {
             tumbling: PI,
             scale: Vec3::ONE,
         });
-        assert!(shines(&tumbling, 0.0).abs_diff_eq(Vec3::NEG_Y, 1e-5));
-        assert!(shines(&tumbling, 0.5).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert!(shines(&tumbling, 0.0).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert!(shines(&tumbling, 0.5).abs_diff_eq(Vec3::Y, 1e-5));
         let placed = lamp(Motion::Placed(Box::new(Placed::new(0, Vec3::ZERO, up))));
-        assert!(shines(&placed, 0.0).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert!(shines(&placed, 0.0).abs_diff_eq(Vec3::Y, 1e-5));
     }
 }

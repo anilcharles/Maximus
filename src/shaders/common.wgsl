@@ -229,8 +229,8 @@ struct Light {
     // Half of a rectangle's width, with its direction. Of a cone, x and y turn the cosine of an angle into
     // how much shines there, before it is squared, and z is the cosine at its edge.
     side: vec3f,
-    // Half of a rectangle's length.
-    half_length: f32,
+    // Half of a rectangle's height.
+    half_height: f32,
 }
 
 const SHINES_ALL_AROUND = 0u;
@@ -613,7 +613,7 @@ fn lamp_in_air(light: Light, position: vec3f, distance: f32) -> vec3f {
     var away = distance;
     if light.kind == SHINES_FROM_RECTANGLE {
         // Close to it, a rectangle isn't as bright as a point would be.
-        away = sqrt(distance * distance + length(light.side) * light.half_length);
+        away = sqrt(distance * distance + length(light.side) * light.half_height);
     }
     let from_lamp = normalize(position - light.position + light.direction * 1e-4);
     return light.color * (falloff(away, light.range) * lamp_beam(light, from_lamp));
@@ -1105,11 +1105,11 @@ fn light_above(corners: mat4x3f) -> f32 {
         if a.z <= 0.0 && b.z <= 0.0 {
             continue;
         }
-        if a.z < 0.0 {
+        if a.z <= 0.0 {
             a += (b - a) * (a.z / (a.z - b.z));
             a = normalize(vec3f(a.xy, 0.0));
             rise = a;
-        } else if b.z < 0.0 {
+        } else if b.z <= 0.0 {
             b = a + (b - a) * (a.z / (a.z - b.z));
             b = normalize(vec3f(b.xy, 0.0));
             down = b;
@@ -1175,7 +1175,7 @@ fn from_rectangle(surface: Surface, light: Light) -> Sent {
         return Sent();
     }
     let width = length(light.side);
-    let up = cross(light.side / width, light.direction) * light.half_length;
+    let up = cross(light.side / width, light.direction) * light.half_height;
     let corners = mat4x3f(
         to_light - light.side - up,
         to_light + light.side - up,
@@ -1183,7 +1183,7 @@ fn from_rectangle(surface: Surface, light: Light) -> Sent {
         to_light - light.side + up,
     );
     // Its brightness, times PI.
-    let bright = light.color * (PI / (4.0 * width * light.half_length));
+    let bright = light.color * (PI / (4.0 * width * light.half_height));
 
     let normal = surface.normal;
     let cosine = dot(normal, surface.view);
@@ -1208,14 +1208,14 @@ fn from_rectangle(surface: Surface, light: Light) -> Sent {
     if (HAS_HAIR && surface.hair) || (HAS_TRAITS && surface.special) {
         // As if it was round and as large. After "Real Shading in Unreal Engine 4" (Karis, 2013).
         var round_light = light;
-        round_light.size = sqrt(4.0 * width * light.half_length / PI);
+        round_light.size = sqrt(4.0 * width * light.half_height / PI);
         // The place that is mirrored, or the closest one.
         let mirrored = reflect(-surface.view, normal);
         let ahead = -dot(to_light, light.direction);
         let toward = -dot(mirrored, light.direction);
         let way = mirrored * select(length(to_light), ahead / toward, toward > ahead / light.range) - to_light;
         let place = to_light + light.side * clamp(dot(way, light.side) / (width * width), -1.0, 1.0)
-            + up * clamp(dot(way, up) / (light.half_length * light.half_length), -1.0, 1.0);
+            + up * clamp(dot(way, up) / (light.half_height * light.half_height), -1.0, 1.0);
         let wide = facing_lamp(surface, round_light, length(place));
         sent.glossy = sent_on(wide, normalize(place)).glossy * bright * whole;
         return sent;
@@ -1287,7 +1287,7 @@ fn light_from(light: Light, position: vec3f, place: vec3f) -> vec3f {
 // Somewhere on a lamp, as seen from `position`. `u` is random.
 fn place_on_lamp(light: Light, position: vec3f, u: vec2f) -> vec3f {
     if light.kind == SHINES_FROM_RECTANGLE {
-        let along = cross(light.direction, normalize(light.side)) * light.half_length;
+        let along = cross(light.direction, normalize(light.side)) * light.half_height;
         return light.position + light.side * (2.0 * u.x - 1.0) + along * (2.0 * u.y - 1.0);
     }
     if light.size <= 0.0 {

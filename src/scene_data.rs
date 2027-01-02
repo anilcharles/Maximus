@@ -91,7 +91,7 @@ struct LightData {
     direction: [f32; 3],
     kind: u32,
     side: [f32; 3],
-    half_length: f32,
+    half_height: f32,
 }
 
 /// Where a mesh is in the shared buffers.
@@ -379,16 +379,16 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
         .iter()
         .map(|light| light.at(time))
         .map(|light| {
-            let (kind, side, half_length) = match light.beam {
+            let (kind, side, half_height) = match light.beam {
                 Beam::AllAround => (0, Vec3::ZERO, 0.0),
                 Beam::Cone { angle, softness } => {
                     let edge = (angle * 0.5).cos();
                     let full = (angle * 0.5 * (1.0 - softness)).cos();
-                    let steep = 1.0 / (full - edge).max(1e-4);
+                    let steep = 1.0 / (full - edge).max(1e-7);
                     (1, vec3(steep, -edge * steep, edge), 0.0)
                 }
-                Beam::Rectangle { width, length } => {
-                    (2, light.turn * Vec3::X * (width * 0.5), length * 0.5)
+                Beam::Rectangle { width, height } => {
+                    (2, light.turn * Vec3::X * (width * 0.5), height * 0.5)
                 }
             };
             LightData {
@@ -396,10 +396,10 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
                 range: light.range,
                 color: light.color.to_array(),
                 size: light.size,
-                direction: (light.turn * Vec3::NEG_Y).to_array(),
+                direction: (light.turn * Vec3::NEG_Z).to_array(),
                 kind,
                 side: side.to_array(),
-                half_length,
+                half_height,
             }
         })
         .collect()

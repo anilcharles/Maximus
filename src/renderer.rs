@@ -439,6 +439,8 @@ pub struct Renderer {
     voxelized: bool,
     /// The half a pixel of the last frame, as a length for each meter from the camera.
     detail: f32,
+    /// One bit for each side of the lamps with shadow maps, if light goes there.
+    lamp_sides: u32,
     /// Clusters and impostors are made in the background, and whole meshes are drawn until they are there.
     /// Otherwise a frame waits for them.
     pub builds_in_background: bool,
@@ -606,6 +608,7 @@ impl Renderer {
             flat: false,
             voxelized: false,
             detail: 0.0,
+            lamp_sides: 0,
             builds_in_background: false,
             bends_in_turns: false,
             loads_in_background: false,
@@ -1305,8 +1308,10 @@ impl Renderer {
             *view = (from_sun, [0.0, texel]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
-        for (sides, lamp) in sides.zip(shadowed_lamps) {
+        self.lamp_sides = 0;
+        for (place, (sides, lamp)) in sides.zip(shadowed_lamps).enumerate() {
             if let Some(lamp) = lamps.get(lamp as usize) {
+                self.lamp_sides |= lamp_shadows::lit_sides(lamp) << (place * FACES);
                 for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
                     // As detailed as the camera sees it, so that shadows fit what casts them.
                     *view = (from_lamp, [half_pixel, 0.0]);
@@ -1603,10 +1608,10 @@ impl Renderer {
         let wants_maps = !many_lights || self.targets.air.is_some();
         let shadow_maps = frame.settings.has("lampshadows") && wants_maps;
         if shadow_maps && frame.settings.has("lights") {
-            let count = self.scene.lights.len().min(lamp_shadows::LAMPS);
+            let sides = self.lamp_sides;
             let (data, visibility) = (&shared.data, &shared.visibility);
             let caster = &shared.shadows.caster;
-            (shared.lamp_shadows).draw(encoder, caster, data, visibility, count, &mut profiler);
+            (shared.lamp_shadows).draw(encoder, caster, data, visibility, sides, &mut profiler);
         }
         if bounce && let Some(probes) = &shared.probes {
             probes.update(encoder, &mut profiler);
@@ -3365,11 +3370,13 @@ mod tests {
         let mut lamp = Object::new(Shape::Lamp);
         lamp.set_light_type(kind);
         lamp.power = 20.0;
+        // The edges of what it looks like are smooth only in the other picture.
+        lamp.lamp_visible = false;
         lamp.position = Vec3::new(0.0, 1.3, -4.5);
         // Towards the camera, and down.
-        lamp.rotation.x = -60.0;
+        lamp.rotation = Vec3::new(-30.0, 180.0, 0.0);
         if kind == LightType::Rectangle {
-            lamp.scale = Vec3::new(2.6, 1.0, 1.2);
+            lamp.scale = Vec3::new(2.6, 1.2, 1.0);
         }
         document.objects.push(lamp);
         let scene = Library::new().scene(&document, Moves::Game);
@@ -5211,7 +5218,7 @@ mod tests {
         let light = voxels.sum() as f64 / meshes.sum() as f64;
         println!("{name}: chunks {counts:?}, difference {far}, light {light}");
         assert!(counts[0] > 100, "{name}: {counts:?}");
-        assert!(far < 4.0, "{name}: {far}");
+        assert!(far < 3.0, "{name}: {far}");
         assert!((light - 1.0).abs() < 0.02, "{name}: {light}");
         assert!(clustered.difference(&voxels) < 8.0);
         assert!(look(base).0 == meshes);

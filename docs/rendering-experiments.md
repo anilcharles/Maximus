@@ -980,7 +980,8 @@ of older scenes stay points. Shadow maps don't know the size.
 
 **Type** in the Inspector says where a lamp's light goes: everywhere, in a cone, or from one side of a rectangle, such as a
 window or a screen. Blocks of the view that are beside a cone or behind a rectangle leave the lamp out
-([Wronski, 2017](https://bartwronski.com/2017/04/13/cull-that-cone/)).
+([Wronski, 2017](https://bartwronski.com/2017/04/13/cull-that-cone/)). Both shine forward, along -z, so scripts aim them with `look_along`.
+**Show Lamp** hides the glowing ball or panel and keeps its light.
 
 - **Matte light of a rectangle** is known exactly
   ([Heitz et al., 2016](https://eheitzresearch.wordpress.com/415-2/)).
@@ -988,7 +989,9 @@ window or a screen. Blocks of the view that are beside a cone or behind a rectan
   images of 64×64. Here it follows from a formula that is exact for smooth surfaces, and a table of 8×8 in the shader
   says how rough ones differ from it (`docs/glossy-light.py` makes it). So no image is needed, and the edges of a mirrored rectangle
   stay straight.
-- **Shadows** are soft with Many Lights and in Path Traced, as with a Source Radius. Shadow maps only know the middle.
+- **Shadows** are soft with Many Lights and in Path Traced, as with a Source Radius. Shadow maps only know the middle. They
+  are only drawn for the sides of the cube that the light goes to, which is 1 of 6 for a cone of 40 degrees along an axis, and a lamp that
+  only lights what is behind the camera leaves its place to another one.
 
 Compared with adding up 90,000 places on the lamp, what a surface mirrors is on average off by 1 to 8% up to a roughness of
 0.5, and by 3 to 14% above, with lamps that are close, large and partly below the surface. With the path tracer, see the test
