@@ -62,6 +62,7 @@ mod install;
 mod lamp_shadows;
 mod last_light;
 mod lens;
+mod limbs;
 mod made;
 mod made_tools;
 mod many_lights;
@@ -104,8 +105,10 @@ mod procedural;
 mod procedural_tools;
 mod procedural_ui;
 mod processor;
+mod processor_time;
 mod processor_tracer;
 mod profiler;
+mod ragdoll;
 mod random;
 mod rays;
 mod read_files;
@@ -225,6 +228,8 @@ struct App {
     pointer_home: Option<PhysicalPosition<f32>>,
     title: String,
     last_frame: Instant,
+    /// How long the processor had worked when the last frame started.
+    worked: Duration,
     /// Until when nothing has to be drawn, unless something happens.
     sleeps_until: Option<Instant>,
     /// Takes the calls of AI tools outside of the editor, while they may connect.
@@ -255,6 +260,7 @@ impl App {
             pointer_home: None,
             title: String::new(),
             last_frame: Instant::now(),
+            worked: Duration::ZERO,
             sleeps_until: None,
             server: None,
             server_for: None,
@@ -384,6 +390,9 @@ impl App {
         let passed = (now - self.last_frame).as_secs_f32();
         let dt = passed.min(0.1);
         self.last_frame = now;
+        let worked = processor_time::of_this_thread();
+        let computed = worked.map(|worked| worked.saturating_sub(self.worked).as_secs_f32());
+        self.worked = worked.unwrap_or_default();
         self.sleeps_until = None;
         self.editor.advance(dt);
         if self.editor.flying {
@@ -499,7 +508,7 @@ impl App {
         if shown && target.is_resting {
             self.editor.frame_rate.rest(passed);
         } else if shown {
-            self.editor.frame_rate.count(passed);
+            self.editor.frame_rate.count(passed, computed);
             if path_trace.is_some() {
                 self.editor.frame_rate.forget_work();
             } else if let Some(work) = target.work_time() {
@@ -686,6 +695,7 @@ impl ApplicationHandler for App {
         self.editor.window = Some(window.clone());
         self.window = Some(window);
         self.last_frame = Instant::now();
+        self.worked = processor_time::of_this_thread().unwrap_or_default();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {

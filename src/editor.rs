@@ -350,6 +350,10 @@ pub struct FrameRate {
     timed: (f32, u32),
     /// How long it worked on a frame. 0 if it isn't known.
     work: f32,
+    /// How long the processor worked for the main thread in these frames, in seconds.
+    computed: f32,
+    /// How long it worked on a frame, if that is known.
+    processor: Option<f32>,
 }
 
 impl FrameRate {
@@ -365,8 +369,9 @@ impl FrameRate {
         }
     }
 
-    /// Counts a frame that came `seconds` after the one before.
-    pub fn count(&mut self, seconds: f32) {
+    /// Counts a frame that came `seconds` after the one before. The main thread worked for
+    /// `processor` seconds of them, and waited for the rest.
+    pub fn count(&mut self, seconds: f32, processor: Option<f32>) {
         // The window was minimized or the computer asleep.
         if seconds > 2.0 {
             *self = Self::default();
@@ -375,8 +380,11 @@ impl FrameRate {
         self.rested = 0.0;
         self.frames += 1;
         self.seconds += seconds;
+        self.computed += processor.unwrap_or(0.0);
         if self.seconds >= 0.5 {
             self.each = self.seconds / self.frames as f32;
+            let computed = std::mem::take(&mut self.computed);
+            self.processor = processor.map(|_| computed / self.frames as f32);
             let (seconds, frames) = std::mem::take(&mut self.timed);
             // A slow frame can take longer than this until its time is known.
             if frames > 0 {
@@ -397,11 +405,13 @@ impl FrameRate {
         (self.timed, self.work) = ((0.0, 0), 0.0);
     }
 
-    /// The frame rate alone says little about a setting: it stops at what the screen can show.
+    /// The frame rate alone says little about a setting: it stops at what the screen can show. The
+    /// longer of the two times mostly tells what slows the scene down.
     pub fn text(&self) -> Option<String> {
-        let each = self.each;
-        let mut text =
-            (each > 0.0).then(|| format!("{:.0} fps  {:.1} ms", 1.0 / each, each * 1000.0))?;
+        let mut text = (self.each > 0.0).then(|| format!("{:.0} fps", 1.0 / self.each))?;
+        if let Some(processor) = self.processor {
+            text += &format!("  CPU {:.1} ms", processor * 1000.0);
+        }
         if self.work > 0.0 {
             text += &format!("  GPU {:.1} ms", self.work * 1000.0);
         }
