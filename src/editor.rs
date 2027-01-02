@@ -440,7 +440,7 @@ impl FrameRate {
 
     /// How many frames were drawn in a second, if others are made up.
     pub fn drawn_of_them(&self) -> Option<f32> {
-        (self.shown > 1.0 && self.each > 0.0).then(|| 1.0 / (self.each * self.shown))
+        (self.shown > 1.0 && self.each > 0.0).then_some(1.0 / (self.each * self.shown))
     }
 
     /// The frame rate alone says little about a setting: it stops at what the screen can show. The
