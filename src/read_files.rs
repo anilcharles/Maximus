@@ -16,6 +16,7 @@ use crate::{
     memory,
     mesh::Mesh,
     model::{Image, Model},
+    packed::changed,
     scene::Material,
     skeleton::{Animation, Rig},
     texture_cache::TextureCache,
@@ -60,11 +61,6 @@ pub fn in_parallel<T: Send, R: Send>(
     });
     done.sort_unstable_by_key(|(place, _)| *place);
     done.into_iter().map(|(_, result)| result).collect()
-}
-
-/// When a file was changed, or nothing if there is none.
-fn changed(path: &Path) -> Option<SystemTime> {
-    path.metadata().and_then(|data| data.modified()).ok()
 }
 
 /// A file as it was when it was read.

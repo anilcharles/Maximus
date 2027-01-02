@@ -18,8 +18,9 @@ use crate::{
     camera_ui::{HDR_LIMITS, hdr_limit_text},
     editor::{Command, Editor, Play},
     editor_ui::label_at,
-    export::{CODE, FILES, FORMAT, GAME, Game, ICON, PROJECT},
+    export::{CODE, FILES, FORMAT, GAME, Game, ICON, PACK, PROJECT},
     game::Memories,
+    packed,
     pictures::clean,
     scripts::Built,
     settings::{PRESETS, Settings},
@@ -262,6 +263,7 @@ impl Player {
         if game.format != FORMAT {
             return Err(failed(&"they belong to another version of the game"));
         }
+        packed::mount(&files.join(PACK)).map_err(|error| failed(&error))?;
         Ok(Self {
             game,
             files: files.into(),
@@ -443,8 +445,8 @@ impl Editor {
             return Err(missing.join("\n"));
         }
         let code = files.join(CODE);
-        if code.is_file() {
-            let code = std::fs::read(&code).map_err(|error| error.to_string())?;
+        if packed::is_file(&code) {
+            let code = packed::read(&code).map_err(|error| error.to_string())?;
             let built = Built::read(&self.document.scripts, &code)?;
             self.builds.take(built);
         }

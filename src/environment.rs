@@ -35,7 +35,7 @@ fn direction(u: f32, v: f32) -> Vec3 {
 impl Environment {
     pub fn open(path: &Path) -> Result<Self, String> {
         let failed = |error: String| format!("Could not read {}: {error}", path.display());
-        let image = image::ImageReader::open(path)
+        let image = crate::packed::image(path)
             .map_err(|error| failed(error.to_string()))?
             .decode()
             .map_err(|error| failed(error.to_string()))?;

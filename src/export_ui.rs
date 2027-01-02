@@ -141,8 +141,9 @@ impl Editor {
                     });
                     ui.add_space(2.0);
                     let about = format!(
-                        "This makes a game for {SYSTEM} that runs without Maximus. To export for another \
-                         system, open the project in Maximus there. {WARNING}"
+                        "This makes a game for {SYSTEM} that runs without Maximus. Models, images, sounds and \
+                         code are encrypted in it. To export for another system, open the project in Maximus \
+                         there. {WARNING}"
                     );
                     ui.label(RichText::new(about).font(font(12.0)).color(SOFT));
                 });

@@ -14,6 +14,8 @@ use std::{
 
 use image::RgbaImage;
 
+use crate::packed::{self, SALT, Sealed, Sealer, Span};
+
 /// The start of every file. Change it when images are made or compressed in another way.
 const VERSION: &[u8; 8] = b"MXBC7 02";
 const EXTENSION: &str = "bc7";
@@ -22,6 +24,7 @@ const MOST_BYTES: u64 = 8 << 30;
 
 pub struct TextureCache {
     folder: PathBuf,
+    is_encrypted: bool,
 }
 
 impl TextureCache {
@@ -53,7 +56,34 @@ impl TextureCache {
     }
 
     pub fn new(folder: PathBuf) -> Self {
-        Self { folder }
+        Self {
+            folder,
+            is_encrypted: false,
+        }
+    }
+
+    /// For the images of an exported game, which nobody should find here: see packed.rs.
+    pub fn encrypted(self) -> Self {
+        Self {
+            is_encrypted: true,
+            ..self
+        }
+    }
+
+    /// Opens a file that should have `length` bytes in it. Nothing if it has more or less.
+    fn open(&self, place: &Path, length: u64) -> Option<Box<dyn Read>> {
+        let mut file = File::open(place).ok()?;
+        let stored = file.metadata().ok()?.len();
+        if !self.is_encrypted {
+            return (stored == length).then(|| Box::new(file) as _);
+        }
+        let span = Span::whole(SALT as u64, length);
+        if stored != SALT as u64 + span.stored() {
+            return None;
+        }
+        let mut salt = [0; SALT];
+        file.read_exact(&mut salt).ok()?;
+        Some(Box::new(Sealed::new(file, &salt, span)))
     }
 
     /// Where the result for an image is kept. `settings` is all else that it depends on.
@@ -69,12 +99,9 @@ impl TextureCache {
 
     /// The levels of an image of `size`, if they are known.
     pub fn read(&self, place: &Path, size: u32) -> Option<Vec<Vec<u8>>> {
-        let mut file = File::open(place).ok()?;
         let lengths = (0..=size.ilog2()).map(|level| (size as usize >> level).max(4).pow(2));
         let expected = VERSION.len() + lengths.clone().sum::<usize>();
-        if file.metadata().ok()?.len() != expected as u64 {
-            return None;
-        }
+        let mut file = self.open(place, expected as u64)?;
         let mut version = [0; VERSION.len()];
         file.read_exact(&mut version).ok()?;
         if version != *VERSION {
@@ -104,6 +131,16 @@ impl TextureCache {
             let number = NUMBER.fetch_add(1, Ordering::Relaxed);
             let part = place.with_extension(format!("{}-{number}.part", std::process::id()));
             let written = File::create(&part).and_then(|mut file| {
+                if self.is_encrypted {
+                    let salt = packed::new_salt()?;
+                    file.write_all(&salt)?;
+                    let start: Box<dyn Read> = Box::new(&VERSION[..]);
+                    let all = levels
+                        .iter()
+                        .fold(start, |all, level| Box::new(all.chain(&level[..])));
+                    Sealer::new(file, &salt, SALT as u64).add(all, &mut |_| true)?;
+                    return Ok(());
+                }
                 file.write_all(VERSION)?;
                 levels.iter().try_for_each(|level| file.write_all(level))
             });
@@ -164,6 +201,33 @@ fn is_old(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn nobody_finds_the_images_of_a_game() {
+        let folder = std::env::temp_dir().join(format!("maximus-hidden-{}", std::process::id()));
+        let cache = TextureCache::new(folder.clone()).encrypted();
+        let size = 512;
+        let levels = (0..=9).map(|level| vec![level; (size >> level).max(4_usize).pow(2)]);
+        let levels: Vec<_> = levels.collect();
+        let place = folder.join("a.bc7");
+        cache.write(&place, &levels);
+        assert!(cache.read(&place, 512).unwrap() == levels);
+        assert!(cache.read(&place, 256).is_none());
+        let mut stored = fs::read(&place).unwrap();
+        assert!(!stored.windows(16).any(|part| part == [0; 16]));
+        assert!(
+            TextureCache::new(folder.clone())
+                .read(&place, 512)
+                .is_none()
+        );
+        // One that was changed, and one from before they were encrypted.
+        stored[1000] ^= 1;
+        fs::write(&place, &stored).unwrap();
+        assert!(cache.read(&place, 512).is_none());
+        TextureCache::new(folder.clone()).write(&place, &levels);
+        assert!(cache.read(&place, 512).is_none());
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn textures_are_kept_until_there_are_too_many() {

@@ -99,6 +99,7 @@ mod music_player;
 mod music_ui;
 mod new_project;
 mod occlusion;
+mod packed;
 mod particle_settings;
 mod particle_tools;
 mod particle_ui;
@@ -1458,7 +1459,9 @@ fn play(files: &std::path::Path) -> Result<(), Box<dyn Error>> {
         game.version,
         game.engine
     );
+    // Otherwise its images would lie in there for everybody.
     let cache = texture_cache::TextureCache::of_program(&player::place_of(game));
+    let cache = cache.map(texture_cache::TextureCache::encrypted);
     player.keep_in(folder);
     let mut editor = Editor::new(Some(Settings::default()), None);
     editor.set_cache(cache);

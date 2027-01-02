@@ -1232,7 +1232,7 @@ impl Document {
 
     pub fn open(path: &Path) -> Result<Self, String> {
         let name = path.display();
-        let text = std::fs::read_to_string(path)
+        let text = crate::packed::read_to_string(path)
             .map_err(|error| format!("Could not open {name}: {error}"))?;
         let mut document =
             Self::parse(&text).map_err(|error| format!("Could not read {name}: {error}"))?;

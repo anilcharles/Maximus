@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     mesh::Mesh,
+    packed,
     read_files::Stamp,
     scene::{Images, Material},
     skeleton::{Animation, BoneTrack, Keys, Place, Rig, SkinVertex, upright},
@@ -44,7 +45,7 @@ pub fn read(path: &Path, cache: Option<&TextureCache>) -> Result<Model, String> 
         file_format: ufbx::FileFormat::Fbx,
         ..Default::default()
     };
-    let data = std::fs::read(path).map_err(|error| error.to_string())?;
+    let data = packed::read(path).map_err(|error| error.to_string())?;
     let scene = ufbx::load_memory(&data, options).map_err(|error| error.description.to_string())?;
     let mut known = Known {
         folder: path.parent().unwrap_or(Path::new("")),
@@ -672,7 +673,7 @@ impl Known<'_> {
                 self.folder.join("textures").join(name),
                 PathBuf::from(&*texture.absolute_filename),
             ];
-            let found = places.iter().position(|place| place.is_file());
+            let found = places.iter().position(|place| packed::is_file(place));
             // One that appears before it would be taken instead.
             let looked = found.map_or(places.len(), |found| found + 1);
             // Without a name, a place is only the folder.
@@ -680,7 +681,7 @@ impl Known<'_> {
             self.files.extend(looked.map(Stamp::of));
             let found = found.map(|found| &places[found]);
             found.and_then(|place| {
-                let reader = image::ImageReader::open(place).ok()?;
+                let reader = packed::image(place).ok()?;
                 let image = reader.with_guessed_format().ok()?.decode().ok();
                 image.or_else(|| gray_exr(place))
             })
@@ -724,13 +725,14 @@ impl Known<'_> {
 /// An EXR file with a single channel, as roughness and metal often are. `image` only reads colors.
 fn gray_exr(path: &Path) -> Option<DynamicImage> {
     use exr::prelude::{ReadChannels, ReadLayers, read};
+    let source = std::io::BufReader::new(packed::open(path).ok()?);
     let file = read()
         .no_deep_data()
         .largest_resolution_level()
         .all_channels()
         .first_valid_layer()
         .all_attributes()
-        .from_file(path)
+        .from_buffered(source)
         .ok()?;
     let layer = file.layer_data;
     let [channel] = &layer.channel_data.list[..] else {
@@ -751,13 +753,13 @@ fn resized(image: RgbaImage, (width, height): (u32, u32)) -> RgbaImage {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::fs;
 
     /// A square of one face, 200 wide in a file that counts in centimeters with z up, with an
     /// image, and a second one as its simpler version.
-    const SQUARE: &str = r#"; FBX 7.4.0 project file
+    pub const SQUARE: &str = r#"; FBX 7.4.0 project file
 FBXHeaderExtension:  {
     FBXVersion: 7400
 }
