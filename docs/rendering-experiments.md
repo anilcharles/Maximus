@@ -1104,8 +1104,13 @@ Stop makes it smooth again.
 - **Footprints come from the animation**: one when a foot comes down, as with the sound of steps. Without an animated model, the ready-made player leaves one
   for each 0.7 m.
 
-Limits: marks fade out between 13 and 19 m from the camera. The mesh and the physics stay flat, so feet stand on the surface and not in the
-hollow, outlines stay straight, and walls of prints throw no shadow into them. Nothing fills them again, and only the upper sides of things are soft.
+- **Things stand in it**, half as deep as it is soft, because physics takes its surface to be lower. The flat picture of the ground hides what is
+  below, as snow does. All the way down, it would hide whole shoes.
+- **Scripts** press more: `press(from, to, width, depth)` makes craters, and the tracks of what has no feet and isn't moved by physics.
+
+Limits: marks fade out between 13 and 19 m from the camera. The mesh stays flat, so outlines are straight, and the walls of prints throw no shadow into them.
+A mark has no height: on a soft bridge above soft ground, steps show on both. Nothing fills them again, everything sinks in equally whatever it weighs, and only
+the upper sides of things are soft. Rays and shots of scripts hit the lower surface.
 
 In a test picture Path Traced was 1.9 of 255 away from Realtime, and 6.2 from the same ground without marks. It wasn't timed on a real graphics card.
 

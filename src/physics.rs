@@ -209,7 +209,10 @@ impl Physics {
         // Walls muffle sounds, so those have to know what is where too.
         let heard = |object: &Object| object.sounds().next().is_some();
         // What walks over soft ground has to find it.
-        let soft = document.objects.iter().any(|object| object.soft > 0.0);
+        let soft = document
+            .objects
+            .iter()
+            .any(|object| object.softness() > 0.0);
         let scripted = soft || document.has_running_scripts() || document.objects.iter().any(heard);
         if !scripted && !document.objects.iter().any(falls) {
             return None;
@@ -244,7 +247,13 @@ impl Physics {
             };
             // Keys can say that it starts somewhere else.
             let object = &document.posed(object, Moves::Game, 0.0);
-            let collider = collider(object, library, &mut hulls);
+            let mut collider = collider(object, library, &mut hulls);
+            if let Some(collider) = collider.as_mut().filter(|_| object.softness() > 0.0) {
+                // What stands on it is a bit lower than the surface that is seen.
+                let down =
+                    object.turn().inverse() * Vec3::NEG_Y * object.softness() * crate::tracks::SUNK;
+                collider.position.translation += Vector::from_array(down.to_array());
+            }
             if collider.is_none() && !is_scripted {
                 continue;
             }

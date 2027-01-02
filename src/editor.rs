@@ -1865,6 +1865,7 @@ impl Editor {
         self.game = None;
         self.end_screens();
         self.hearing.clear();
+        self.forget_tracks();
         self.grabbed = false;
         self.waits_to_play = None;
         self.time = 0.0;

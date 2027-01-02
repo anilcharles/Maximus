@@ -837,6 +837,8 @@ impl WindowTarget {
         };
         let gpu = processor.as_ref().unwrap_or(&self.gpu);
         let mut renderer = Renderer::new(gpu, scene, picture::FORMAT, size);
+        // There are only some while a game plays.
+        renderer.marks.follow(&self.renderer.marks);
         let canvas = Canvas::new(gpu, size);
         if let Some(paths) = paths {
             let frame = Frame {

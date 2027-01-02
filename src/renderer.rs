@@ -2848,7 +2848,11 @@ fn create_cluster_pipelines(
     let source = virtualized_geometry::draw_source(&gbuffer_source(graphs));
     let module = gfx::material_shader(device, "clusters", graphs, &source, tiles);
     let draw = gbuffer_pipelines_of(device, graphs, tiles, &module, "vs_cluster", &[]);
-    let resolve = SmallTriangles::is_possible(device).then(|| {
+    // The marks in soft ground are one more.
+    let most = device.limits().max_storage_buffers_per_shader_stage;
+    let fits = SmallTriangles::is_possible(device)
+        && (!graphs.soft || most > virtualized_geometry::small::BUFFERS);
+    let resolve = fits.then(|| {
         let source = virtualized_geometry::resolve_source(&source);
         let module = gfx::material_shader(device, "small clusters", graphs, &source, tiles);
         let entries = ("vs_picture", "fs_small");
@@ -3574,6 +3578,15 @@ mod tests {
             println!("path traced: {far}, flat {}", traced.difference(&flat));
             assert!(far < traced.difference(&flat));
         }
+
+        // All else that draws with the same shaders.
+        let mut tree = Object::new(Shape::Tree);
+        tree.position = Vec3::new(0.0, level, -30.0);
+        document.objects.push(tree);
+        let mut others = new(&document);
+        let all = "none+sun+lod+culling+impostors+virtualizedgeometry+virtualtexturing";
+        others.draw_settled(&canvas.view, &moment(near, all));
+        canvas.read(&gpu).unwrap();
 
         // The game stopped.
         renderer.marks.clear();

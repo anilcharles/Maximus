@@ -71,8 +71,8 @@ fn press(
         let away = (vec2f(square) + 0.5) * SQUARE - mark.place;
         let at = vec2f(dot(away, mark.way), dot(away, vec2f(-mark.way.y, mark.way.x)));
         let outside = distance_to(mark, at);
-        let deep = mark.depth * smoothstep(WALL * 0.5, -WALL * 0.5, outside);
-        let edge = mark.depth * smoothstep(-WALL * 0.5, WALL * 0.5, outside) * smoothstep(EDGE, 0.0, outside);
+        let deep = mark.depth * (1.0 - smoothstep(-WALL * 0.5, WALL * 0.5, outside));
+        let edge = mark.depth * smoothstep(-WALL * 0.5, WALL * 0.5, outside) * (1.0 - smoothstep(0.0, EDGE, outside));
         // What is deeper wins, and any depth wins over an edge. So the order makes no difference.
         let value = select(u32(edge * 65535.0), u32(deep * 65535.0) << 16u, deep > 0.02);
         let inside = square & vec2i(SIDE - 1);

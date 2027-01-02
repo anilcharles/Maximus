@@ -651,6 +651,7 @@ impl Editor {
                 }
                 self.physics = Physics::new(game.document(), &self.library);
                 self.hearing.restart();
+                self.forget_tracks();
                 self.game = Some(game);
                 self.time = 0.0;
                 self.changed = true;

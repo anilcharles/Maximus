@@ -126,7 +126,10 @@ impl Gpu {
             max_buffer_size: adapter.limits().max_buffer_size,
             max_storage_buffer_binding_size: adapter.limits().max_storage_buffer_binding_size,
             max_storage_buffers_per_shader_stage: match small::fits(&adapter) {
-                true => small::BUFFERS,
+                // One more for soft ground, where there is room.
+                true => {
+                    (adapter.limits().max_storage_buffers_per_shader_stage).min(small::BUFFERS + 1)
+                }
                 false => wgpu::Limits::default().max_storage_buffers_per_shader_stage,
             },
             ..wgpu::Limits::default()

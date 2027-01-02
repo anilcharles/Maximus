@@ -259,10 +259,12 @@ fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) ->
         //#tracks place.uv += moved_on_images(place, pressed.moved);
         if material.graph != 0u {
             let normal = (*hit).surface.normal;
+            var seen = (*hit).surface.position;
+            //#tracks seen += pressed.moved;
             let made = run_graph(
                 material.graph, material.parameters,
                 graph_place(
-                    object, side, graph_lies(normal, place), place.uv, (*hit).surface.position,
+                    object, side, graph_lies(normal, place), place.uv, seen,
                     normal, -direction));
             (*hit).surface = graph_surface((*hit).surface, made, place);
             //#tracks (*hit).surface.color = pressed_color((*hit).surface.color, pressed.depth);

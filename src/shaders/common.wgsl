@@ -188,7 +188,7 @@ struct Object {
     tiled: u32,
     // How much it gives way to the wind.
     sway: f32,
-    // How many meters one can see into water.
+    // How many meters one can see into water. For other things, how deep others are pressed into them.
     clear: f32,
     // How many vertices after each one it is as it was in the previous frame. 0 if it doesn't bend.
     before: u32,

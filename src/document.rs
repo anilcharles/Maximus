@@ -427,11 +427,11 @@ pub struct Object {
     pub own: Vec<String>,
 }
 
-/// For files from before there was wind. `Document::parse` puts what is usual in its place.
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+/// For files from before there was wind. `Document::parse` puts what is usual in its place.
 fn unknown_sway() -> f32 {
     f32::NAN
 }
@@ -502,6 +502,16 @@ impl Default for Object {
 }
 
 impl Object {
+    /// How deep others are pressed into it, in meters. Only what stands still can be soft.
+    pub fn softness(&self) -> f32 {
+        let is_ground = match self.shape {
+            Shape::Terrain => true,
+            Shape::Grass | Shape::Lamp | Shape::Water | Shape::Decal => false,
+            _ => self.body == Body::Fixed,
+        };
+        if is_ground { self.soft } else { 0.0 }
+    }
+
     pub fn new(shape: Shape) -> Self {
         let mut object = Self {
             name: shape.name().into(),
@@ -2852,7 +2862,7 @@ impl Library {
                 part.random = crate::scene::random_of(number);
                 part.motion = motion.clone();
                 part.sway = object.sway;
-                part.clear = object.soft;
+                part.clear = object.softness();
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);

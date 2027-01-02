@@ -591,23 +591,23 @@ impl Impostors {
         let size = (TILE * SAMPLES) as f32;
         for column in 0..SIDES {
             let camera = &studio.cameras[(impostor.rows * SIDES + column) as usize];
-            let bindings = gfx::bind(
-                device,
-                &pipeline.get_bind_group_layout(0),
-                &[
-                    (0, camera.as_entire_binding()),
-                    (1, object.as_entire_binding()),
-                    (2, material.as_entire_binding()),
-                    (3, studio.first.as_entire_binding()),
-                    (13, copies.as_entire_binding()),
-                    (4, data.uvs.as_entire_binding()),
-                    (5, view(&data.colors)),
-                    (6, view(&data.values)),
-                    (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
-                    (9, data.vertices.as_entire_binding()),
-                    (8, data.parameters.as_entire_binding()),
-                ],
-            );
+            let mut inputs = vec![
+                (0, camera.as_entire_binding()),
+                (1, object.as_entire_binding()),
+                (2, material.as_entire_binding()),
+                (3, studio.first.as_entire_binding()),
+                (13, copies.as_entire_binding()),
+                (4, data.uvs.as_entire_binding()),
+                (5, view(&data.colors)),
+                (6, view(&data.values)),
+                (7, wgpu::BindingResource::Sampler(&data.image_sampler)),
+                (9, data.vertices.as_entire_binding()),
+                (8, data.parameters.as_entire_binding()),
+            ];
+            if data.tracks.is_made() {
+                inputs.push((40, data.tracks.buffer.as_entire_binding()));
+            }
+            let bindings = gfx::bind(device, &pipeline.get_bind_group_layout(0), &inputs);
             pass.set_bind_group(0, &bindings, &[]);
             pass.set_viewport(column as f32 * size, 0.0, size, size, 0.0, 1.0);
             for (indices, first_vertex, instances) in &draws {

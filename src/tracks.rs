@@ -27,6 +27,9 @@ use crate::{
 
 /// How deep others can sink into something, in meters.
 pub const SOFT: std::ops::RangeInclusive<f32> = 0.0..=0.15;
+/// How deep things really stand in soft ground, as a part of how soft it is. The picture of the ground stays
+/// where it was and hides what is below, so that more would hide whole shoes.
+pub const SUNK: f32 = 0.5;
 /// How many squares the map has along each side. Must match tracks.wgsl and tracks_press.wgsl.
 const SIDE: u32 = 2048;
 /// How long a square is, in meters.
@@ -76,6 +79,14 @@ impl Mark {
         }
     }
 
+    /// What a script presses in: round, as wide as `width`, from one place to another.
+    pub fn between(from: Vec3, to: Vec3, width: f32, depth: f32) -> Self {
+        let wide = width * 0.5;
+        let half = Vec2::new((to - from).with_y(0.0).length() * 0.5 + wide, wide);
+        Self::new(Kind::Round, (from + to) * 0.5, to - from, half, depth)
+    }
+
+    #[cfg(test)]
     pub fn place(&self) -> Vec2 {
         self.place.into()
     }
@@ -180,7 +191,7 @@ impl Map {
         let around = middle.as_vec2() * SQUARE;
         let is_near = |mark: &&Mark| {
             let reach = Vec2::from(mark.half).length() + 0.1;
-            (mark.place() - around).abs().max_element() + reach < REACH
+            (Vec2::from(mark.place) - around).abs().max_element() + reach < REACH
         };
         let pressed: Vec<_> = marks.marks[first..]
             .iter()
@@ -225,7 +236,7 @@ impl Contact {
         let middle = self.points.iter().sum::<Vec3>() / self.points.len() as f32;
         // As wide as the ball is where the surface around it would be.
         if let Some(radius) = self.radius {
-            let deep = deep.min(radius);
+            let deep = (deep * SUNK).min(radius);
             let wide = (2.0 * radius * deep - deep * deep).sqrt();
             let mark = Mark::new(Kind::Round, middle, Vec3::X, Vec2::splat(wide), 1.0);
             return (mark, middle);
@@ -274,7 +285,7 @@ impl Trackers {
             return;
         };
         let objects = &around.document.objects;
-        let softness = |index: usize| objects.get(index).map_or(0.0, |object| object.soft);
+        let softness = |index: usize| objects.get(index).map_or(0.0, |object| object.softness());
         let mut walkers = HashSet::new();
         for (index, object) in objects.iter().enumerate() {
             if object.hidden || physics.is_hidden(index) || physics.is_lying(index) {
@@ -397,7 +408,7 @@ impl Trackers {
             let found = physics.ray(from, Vec3::NEG_Y, 0.55 * tall, Some(index));
             let ground = found.and_then(|(ground, ..)| ground);
             if ground.is_some_and(|ground| softness(ground) > 0.0) {
-                marks.add(Mark::new(Kind::Shoe, middle, way, half, 0.85));
+                marks.add(Mark::new(Kind::Shoe, middle, way, half, 1.0));
             }
         }
         true
@@ -437,7 +448,7 @@ impl Trackers {
         let ground = found.and_then(|(ground, ..)| ground);
         if ground.is_some_and(|ground| softness(ground) > 0.0) {
             let half = Vec2::new(0.145, 0.055);
-            marks.add(Mark::new(Kind::Shoe, middle, way, half, 0.85));
+            marks.add(Mark::new(Kind::Shoe, middle, way, half, 1.0));
         }
     }
 }
@@ -460,31 +471,42 @@ impl Marks {
 impl Editor {
     /// Lets everything that moves leave its marks. Call for every frame.
     pub fn leave_tracks(&mut self) {
-        match self.play {
-            Play::Stopped => {
-                self.marks.clear();
-                self.trackers = Trackers::default();
-            }
-            Play::Paused => {}
-            Play::Playing => {
-                if !self.document.objects.iter().any(|object| object.soft > 0.0) {
-                    return;
-                }
-                let around = Around {
-                    document: &self.document,
-                    mixer: &self.document.mixer,
-                    physics: self.physics.as_ref(),
-                    camera: self.camera,
-                    time: self.time,
-                    moves: Moves::Game,
-                    is_shown: false,
-                    clock: 0.0,
-                    following: None,
-                };
-                let characters = self.game.as_ref().map(Game::characters);
-                self.trackers.follow(&around, characters, &mut self.marks);
-            }
+        if self.play == Play::Stopped {
+            self.forget_tracks();
+            return;
         }
+        // Also in a pause, as it can go on by single steps. What rests leaves nothing more.
+        let pressed = self.game.as_mut().map(Game::take_marks);
+        let document = self.game.as_ref().map_or(&self.document, Game::document);
+        if !document
+            .objects
+            .iter()
+            .any(|object| object.softness() > 0.0)
+        {
+            return;
+        }
+        for mark in pressed.unwrap_or_default() {
+            self.marks.add(mark);
+        }
+        let around = Around {
+            document,
+            mixer: &self.document.mixer,
+            physics: self.physics.as_ref(),
+            camera: self.camera,
+            time: self.time,
+            moves: Moves::Game,
+            is_shown: false,
+            clock: 0.0,
+            following: None,
+        };
+        let characters = self.game.as_ref().map(Game::characters);
+        self.trackers.follow(&around, characters, &mut self.marks);
+    }
+
+    /// For a new start, and another scene.
+    pub fn forget_tracks(&mut self) {
+        self.marks.clear();
+        self.trackers = Trackers::default();
     }
 }
 
@@ -555,7 +577,7 @@ mod tests {
         assert_eq!(first.kind, Kind::Round as u32);
         assert!(first.place().distance(Vec2::new(2.0, 1.0)) < 0.05);
         // A ball with a radius of 1 m that is 10 cm deep.
-        assert!((first.half[0] - 0.436).abs() < 0.01, "{first:?}");
+        assert!((first.half[0] - 0.312).abs() < 0.01, "{first:?}");
         let marks = fall(0.1, vec![cube()], 60.0);
         let last = marks.all().last().unwrap();
         assert_eq!(last.kind, Kind::Box as u32);
@@ -617,6 +639,17 @@ mod tests {
                 .iter()
                 .all(|mark| mark.kind == Kind::Shoe as u32)
         );
+    }
+
+    #[test]
+    fn nothing_is_left_in_the_next_scene() {
+        let mut editor = Editor::new(None, None);
+        editor
+            .marks
+            .add(Mark::between(Vec3::ZERO, Vec3::X, 0.5, 1.0));
+        editor.trackers.last.insert((0, NO_BONE), Vec3::ZERO);
+        editor.end_play();
+        assert!(editor.marks.all().is_empty() && editor.trackers.last.is_empty());
     }
 
     #[test]

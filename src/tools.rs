@@ -1030,7 +1030,7 @@ const OBJECT: &[Field] = &[
         "soft",
         Kind::Number(0.0, 0.15),
         "How many meters deep feet, balls and crates are pressed into it in the game, as into snow, sand or mud. 0 is \
-         hard. 0.04 suits wet sand, and 0.1 snow. It needs a body, or things fall through.",
+         hard. 0.04 suits wet sand, and 0.1 snow. Anything but a Terrain needs the body fixed.",
     ),
     field(
         "sway",
@@ -4659,6 +4659,7 @@ pub mod tests {
         object["sounds_like"] = json!("automatic");
         object["straight"] = json!(false);
         object["panorama"] = json!(false);
+        object["soft"] = json!(0.0);
         assert_eq!(names(OBJECT), known(object));
         // One that isn't always in the file would be missed above. Here it doesn't compile.
         let Object {
