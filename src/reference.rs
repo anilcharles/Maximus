@@ -579,6 +579,7 @@ impl Live {
                     &renderer.scene,
                     renderer.data(),
                     frame.time,
+                    None,
                 );
                 if self.denoiser.is_some() {
                     renderer.draw_surfaces(&mut encoder);

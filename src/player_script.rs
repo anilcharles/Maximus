@@ -24,6 +24,7 @@ script! {
         fall: f32 = 0.0,
         on_floor: bool = false,
         in_air: f32 = 0.0,
+        lies: f32 = 0.0,
         idle: String = String::new(),
         walk: String = String::new(),
         run: String = String::new(),
@@ -34,6 +35,8 @@ script! {
 const GRAVITY: f32 = 20.0;
 /// Seconds from one animation to the next.
 const FADE: f32 = 0.2;
+/// Seconds that a character lies there until the game starts again.
+const LIES: f32 = 3.0;
 
 /// The animation with one of these words in its name. The shortest name is the plainest one.
 fn animation(all: &[String], words: &[&str]) -> String {
@@ -58,6 +61,13 @@ impl Script for Player {
     }
 
     fn update(&mut self, me: Object, dt: f32) {
+        if self.lies > 0.0 {
+            self.lies -= dt;
+            if self.lies <= 0.0 {
+                restart();
+            }
+            return;
+        }
         // Where the keys point to, as the camera sees it.
         let ahead = camera::forward().with_y(0.0).normalize();
         let right = camera::right();
@@ -108,11 +118,18 @@ impl Script for Player {
         }
     }
 
-    fn hurt(&mut self, _me: Object, damage: f32, _by: Object) {
+    fn hurt(&mut self, me: Object, damage: f32, _by: Object) {
+        if self.lies > 0.0 {
+            return;
+        }
         self.health -= damage;
         show(format!("Health: {:.0}", self.health.max(0.0)));
         if self.health <= 0.0 {
-            restart();
+            if me.collapse() {
+                self.lies = LIES;
+            } else {
+                restart();
+            }
         }
     }
 }

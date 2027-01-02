@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 
 use crate::{
     animation::{Clip, Moves, Property},
@@ -11,6 +11,7 @@ use crate::{
     cues::{Value, word},
     document::{Body, Document, Library, Object},
     hearing::{Around, At, MOMENTS, Order},
+    limbs::is_foot,
 };
 
 /// How high a foot goes before it can land, and how low it has landed, as parts of the character.
@@ -84,17 +85,6 @@ impl Stance {
         let low = *lows.get(lows.len() / 2)?;
         Some(Self { feet, low, size })
     }
-}
-
-/// Going by the names that bones have in Mixamo, Blender and Unreal.
-fn is_foot(name: &str) -> bool {
-    let name = name.to_lowercase();
-    let is = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    let parts: Vec<_> = name.split(|letter: char| !letter.is_alphabetic()).collect();
-    is(&["foot", "hoof", "paw"])
-        && !is(&["toe", "ball", "roll", "pole", "target", "ctrl", "control"])
-        && !parts.contains(&"ik")
-        && !parts.contains(&"end")
 }
 
 /// How often a clip comes to a key after one time and until another.
@@ -231,25 +221,35 @@ impl Moments {
         let Some(stance) = stance else {
             return;
         };
-        let places = actor.places(around.time);
+        // The ground that feet stand on moves them too, and limbs that fall make no steps.
+        let rig = &actor.cast.rig;
+        if (around.physics).is_some_and(|physics| physics.is_lying(index)) {
+            self.lifted.retain(|(object, _), _| *object != index);
+            return;
+        }
+        let animated = rig.places(&actor.read(|playing| playing.animated(around.time, rig)));
         let mut landed = Vec::new();
         for &foot in &stance.feet {
-            let high = (places[foot].w_axis.y - stance.low) / stance.size;
+            let high = (animated[foot].w_axis.y - stance.low) / stance.size;
             let lifted = self.lifted.entry((index, foot)).or_insert(false);
             if high > LIFTED {
                 *lifted = true;
             } else if high < LANDED && std::mem::take(lifted) {
-                landed.push(places[foot]);
+                landed.push(foot);
             }
         }
+        if landed.is_empty() {
+            return;
+        }
         let size = stance.size;
+        let places = actor.places(around.time);
         for foot in landed {
             let Some((place, turn)) = around.place(index) else {
                 continue;
             };
             let scale = around.scale(index);
             let size = size * scale.y.abs();
-            let foot: Mat4 = foot;
+            let foot = places[foot];
             let foot = place + turn * (foot.w_axis.truncate() * scale);
             let ray = |physics: &crate::physics::Physics| {
                 let from = foot + Vec3::Y * 0.3 * size;
@@ -275,7 +275,7 @@ impl Moments {
 
 #[cfg(test)]
 mod tests {
-    use glam::{Quat, vec3};
+    use glam::{Mat4, Quat, vec3};
 
     use super::*;
     use crate::{

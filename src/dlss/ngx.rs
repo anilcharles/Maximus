@@ -4,6 +4,7 @@
 use std::{
     collections::HashSet,
     ffi::{CStr, c_char, c_int, c_uint, c_void},
+    mem::ManuallyDrop,
     ptr,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
 };
@@ -119,12 +120,12 @@ impl Dlss {
             })
     }
 
-    /// Makes up pictures of this size.
-    pub fn generator(&self, queue: &wgpu::Queue, size: UVec2) -> Option<Generator> {
+    /// Makes up pictures of the first size, from depth and motion of the second.
+    pub fn generator(&self, queue: &wgpu::Queue, sizes: [UVec2; 2]) -> Option<Generator> {
         if self.most_frames < 2 {
             return None;
         }
-        Generator::new(self, queue, size)
+        Generator::new(self, queue, sizes)
             .inspect_err(|error| log::warn!("could not start DLSS Frame Generation: {error}"))
             .ok()
     }
@@ -204,7 +205,7 @@ pub struct Generator {
 }
 
 impl Generator {
-    fn new(dlss: &Dlss, queue: &wgpu::Queue, size: UVec2) -> Result<Self, Failed> {
+    fn new(dlss: &Dlss, queue: &wgpu::Queue, [size, drawn]: [UVec2; 2]) -> Result<Self, Failed> {
         let device = &dlss.device;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("start making up pictures"),
@@ -216,6 +217,9 @@ impl Generator {
             parameters.set(c"VisibilityNodeMask", 1);
             parameters.set(c"Width", size.x);
             parameters.set(c"Height", size.y);
+            parameters.set(c"DLSSG.InternalWidth", drawn.x);
+            parameters.set(c"DLSSG.InternalHeight", drawn.y);
+            parameters.set(c"DLSSG.DynamicResolution", 0);
             parameters.set(c"DLSSG.BackbufferFormat", RAW_FORMAT.as_raw() as u32);
             let mut handle = ptr::null_mut();
             // SAFETY: the commands are being recorded, and only for this. NGX was started for this
@@ -234,7 +238,7 @@ impl Generator {
             check(result)?;
             Arc::new(Feature {
                 handle,
-                parameters,
+                parameters: ManuallyDrop::new(parameters),
                 sdk: dlss.sdk.clone(),
             })
         };
@@ -432,7 +436,7 @@ impl Generator {
 /// What NGX made for one size of picture. It has to stay until the graphics card is done with it.
 struct Feature {
     handle: *mut Handle,
-    parameters: Parameters,
+    parameters: ManuallyDrop<Parameters>,
     sdk: Arc<Mutex<DlssSdk>>,
 }
 
@@ -446,7 +450,11 @@ impl Drop for Feature {
     fn drop(&mut self) {
         let _locked = lock(&self.sdk);
         // SAFETY: nothing uses it any more, because every submission that does keeps a reference.
-        let _ = unsafe { NVSDK_NGX_VULKAN_ReleaseFeature(self.handle) };
+        // The parameters are not used after this, and have to go while it is locked.
+        unsafe {
+            let _ = NVSDK_NGX_VULKAN_ReleaseFeature(self.handle);
+            ManuallyDrop::drop(&mut self.parameters);
+        }
     }
 }
 

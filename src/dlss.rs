@@ -136,7 +136,7 @@ mod missing {
             match self.0 {}
         }
 
-        pub fn generator(&self, _: &wgpu::Queue, _: UVec2) -> Option<Generator> {
+        pub fn generator(&self, _: &wgpu::Queue, _: [UVec2; 2]) -> Option<Generator> {
             match self.0 {}
         }
     }

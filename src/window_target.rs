@@ -19,7 +19,7 @@ use crate::{
     path_settings::{Device, Devices, PathSettings},
     picture::{self, Canvas},
     pictures::{Saved, Source, Still},
-    processor,
+    processor, processor_time,
     processor_tracer::ProcessorTracer,
     profiler::{FrameTimer, Work},
     reference::{Live, Reference},
@@ -56,6 +56,9 @@ pub struct WindowTarget {
     /// Something else is where the viewport is, so the scene is not drawn.
     scene_is_hidden: bool,
     rest: Rest,
+    settling: Settling,
+    /// The last picture of the scene stays until the viewport keeps its size.
+    changes_size: bool,
     /// The last frame didn't draw the scene, because it would look the same.
     pub is_resting: bool,
     /// The last frame didn't even draw the window, so nothing waited for the screen.
@@ -75,26 +78,41 @@ const LONGEST_SHOWN: Duration = Duration::from_millis(950);
 /// Spreads made-up pictures evenly over the time until the next one is drawn.
 #[derive(Default)]
 struct Pace {
-    /// When the last one was drawn, and about how long each takes.
-    last: Option<Instant>,
+    /// When the last one was drawn, and how long this thread had worked until then.
+    last: Option<(Instant, Option<Duration>)>,
+    /// About how long each takes, and how much of that this thread has nothing to do.
     each: Duration,
+    idle: Duration,
 }
 
 impl Pace {
-    /// How much of the time is used. With all of it, a frame that was slow once would stay so.
+    /// How much of the time is used. With all of it, a frame that was slow once would stay so. Only
+    /// time without work is, because waiting any longer would make the next frame late.
     const PART: f32 = 0.9;
     /// Longer ones are no motion any more, such as after a pause.
     const LONGEST: Duration = Duration::from_millis(250);
 
-    /// Call when a picture was drawn. Returns how long after each other `shown` pictures come.
-    fn drawn(&mut self, now: Instant, shown: u32) -> Duration {
-        let passed = self.last.replace(now).map(|last| now - last);
-        match passed.filter(|passed| *passed < Self::LONGEST) {
-            Some(passed) if self.each.is_zero() => self.each = passed,
-            Some(passed) => self.each = self.each.mul_f32(0.9) + passed.mul_f32(0.1),
-            None => self.each = Duration::ZERO,
-        }
-        self.each.mul_f32(Self::PART) / shown
+    /// Call when a picture was drawn, and this thread has worked for `worked` since it started.
+    /// Returns how long after each other `shown` pictures come, which are at least two.
+    fn drawn(&mut self, now: Instant, worked: Option<Duration>, shown: u32) -> Duration {
+        let last = self.last.replace((now, worked));
+        let passed = last.map(|(last, before)| {
+            let work = worked.zip(before).map(|(now, before)| now - before);
+            (
+                now - last,
+                (now - last).saturating_sub(work.unwrap_or_default()),
+            )
+        });
+        let Some((each, idle)) = passed.filter(|(each, _)| *each < Self::LONGEST) else {
+            (self.each, self.idle) = Default::default();
+            return Duration::ZERO;
+        };
+        let part = if self.each.is_zero() { 1.0 } else { 0.1 };
+        self.each = self.each.mul_f32(1.0 - part) + each.mul_f32(part);
+        self.idle = self.idle.mul_f32(1.0 - part) + idle.mul_f32(part);
+        (self.each / shown)
+            .min(self.idle / (shown - 1))
+            .mul_f32(Self::PART)
     }
 }
 
@@ -127,6 +145,43 @@ impl Rest {
             };
         }
         self.frames += 1;
+    }
+}
+
+/// A size that the viewport should get, to wait until it stays the same. While a window is maximized or
+/// its edge is dragged, it has another size in every frame, and making all textures for each of them
+/// takes far longer than showing the last picture a little stretched. Where it doesn't, nothing waits.
+#[derive(Default)]
+struct Settling {
+    size: UVec2,
+    since: Option<Instant>,
+    /// When the viewport got another size in the last frame.
+    changed: Option<Instant>,
+    /// If that took long.
+    is_slow: bool,
+}
+
+impl Settling {
+    const TIME: Duration = Duration::from_millis(100);
+    /// A change that takes longer, with the frame after it, would make the window stutter.
+    const SLOW: Duration = Duration::from_millis(30);
+
+    /// Call once for each frame.
+    fn next_frame(&mut self, now: Instant) {
+        if let Some(changed) = self.changed.take() {
+            self.is_slow = now - changed > Self::SLOW;
+        }
+    }
+
+    /// True once the viewport should get `size`.
+    fn is_over(&mut self, size: UVec2, now: Instant) -> bool {
+        if !self.is_slow {
+            return true;
+        }
+        if self.size != size || self.since.is_none() {
+            (self.size, self.since) = (size, Some(now));
+        }
+        self.since.is_some_and(|since| now - since >= Self::TIME)
     }
 }
 
@@ -200,9 +255,7 @@ impl WindowTarget {
         let size = UVec2::new(config.width, config.height);
         let mut painter = UiPainter::new(&gpu.device, config.format);
         let mut renderer = Renderer::new(&gpu, scene, config.format, size);
-        // The window goes on drawing while clusters are made.
-        renderer.builds_in_background = true;
-        renderer.loads_in_background = true;
+        keep_going(&mut renderer);
         Self {
             renderer,
             viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
@@ -211,6 +264,8 @@ impl WindowTarget {
             still: None,
             scene_is_hidden: false,
             rest: Rest::default(),
+            settling: Settling::default(),
+            changes_size: false,
             is_resting: false,
             was_skipped: false,
             shown_frames: 1,
@@ -324,8 +379,7 @@ impl WindowTarget {
             Err(scene) => {
                 let size = self.viewport_size();
                 self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
-                self.renderer.builds_in_background = true;
-                self.renderer.loads_in_background = true;
+                keep_going(&mut self.renderer);
                 self.path_tracer = None;
                 self.previews.clear();
             }
@@ -718,7 +772,15 @@ impl WindowTarget {
             |size| size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture())),
         );
         let tracing = self.is_tracing_still();
-        if size != self.viewport_size() && !tracing {
+        let other_size = size != self.viewport_size() && !tracing;
+        let now = Instant::now();
+        self.settling.next_frame(now);
+        if !other_size {
+            self.settling.since = None;
+        }
+        self.changes_size = other_size && !self.settling.is_over(size, now);
+        if other_size && !self.changes_size {
+            self.settling.changed = Some(now);
             let format = self.config.format;
             self.viewport =
                 create_shown(&self.gpu.device, &mut self.painter, VIEWPORT, format, size);
@@ -749,6 +811,7 @@ impl WindowTarget {
         let paths = path_trace.unwrap_or_default();
         // Moving the mouse over things that don't react to it changes nothing.
         let is_finished = rests
+            && !self.changes_size
             && self.still.is_none()
             && (self.scene_is_hidden || !self.is_tracing() && !self.rest.needs(frame));
         let is_same = !has_new_textures
@@ -814,6 +877,7 @@ impl WindowTarget {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
             _ if self.scene_is_hidden => self.is_resting = rests,
+            _ if self.changes_size => {}
             (_, Some(processor)) => {
                 let scene = &mut self.renderer.scene;
                 processor.draw(&self.gpu, scene, &self.viewport, frame, paths);
@@ -840,7 +904,8 @@ impl WindowTarget {
         if moves && wanted > 1 {
             let (start, each) = {
                 let now = Instant::now();
-                (now, self.pace.drawn(now, wanted))
+                let worked = processor_time::of_this_thread();
+                (now, self.pace.drawn(now, worked, wanted))
             };
             for index in 1..wanted {
                 let made_up = self.renderer.make_up(&self.viewport, index, wanted - 1);
@@ -848,8 +913,9 @@ impl WindowTarget {
                     break;
                 };
                 (self.painter).show_texture(&self.gpu.device, VIEWPORT, made_up);
+                // All have to be made, also while the window can't show them.
                 let Some(now) = output.take() else {
-                    break;
+                    continue;
                 };
                 self.present(now, interface);
                 self.shown_frames += 1;
@@ -885,6 +951,14 @@ impl Drop for WindowTarget {
             let _ = thread.join();
         }
     }
+}
+
+/// The window goes on drawing while clusters are made and images are loaded, and doesn't wait until rays
+/// see every character of a crowd bend.
+fn keep_going(renderer: &mut Renderer) {
+    renderer.builds_in_background = true;
+    renderer.loads_in_background = true;
+    renderer.bends_in_turns = true;
 }
 
 /// The same techniques at a size in percent, without help from earlier frames.
@@ -946,13 +1020,54 @@ mod tests {
         let mut pace = Pace::default();
         let start = Instant::now();
         let at = |milliseconds| start + Duration::from_millis(milliseconds);
-        assert_eq!(pace.drawn(at(0), 4), Duration::ZERO);
+        assert_eq!(pace.drawn(at(0), None, 4), Duration::ZERO);
         for frame in 1..50 {
-            let each = pace.drawn(at(40 * frame), 4);
+            let each = pace.drawn(at(40 * frame), None, 4);
             assert!(each.abs_diff(Duration::from_millis(9)) < Duration::from_micros(50));
         }
         // After a pause, it is not known how long the next one takes.
-        assert_eq!(pace.drawn(at(9000), 4), Duration::ZERO);
+        assert_eq!(pace.drawn(at(9000), None, 4), Duration::ZERO);
+    }
+
+    /// Plays frames where the processor works for 8 milliseconds and the graphics card for `card`.
+    /// Returns how long each takes in the end, and how much of it was spent on waiting for the pace.
+    fn paced(card: f32, shown: u32) -> [f32; 2] {
+        let mut pace = Pace::default();
+        let start = Instant::now();
+        let (mut now, mut worked, mut took, mut slept) = (0.0, 0.0, 0.0, 0.0);
+        let time = |milliseconds: f32| Duration::from_secs_f32(milliseconds / 1000.0);
+        for _ in 0..300 {
+            let each = pace.drawn(start + time(now), Some(time(worked)), shown);
+            slept = each.as_secs_f32() * 1000.0 * (shown - 1) as f32;
+            took = card.max(8.0 + slept);
+            (now, worked) = (now + took, worked + 8.0);
+        }
+        [took, slept]
+    }
+
+    #[test]
+    fn made_up_pictures_dont_slow_down_what_is_drawn() {
+        for shown in [2, 4, 6] {
+            let [took, _] = paced(5.0, shown);
+            assert!(took < 8.5, "the processor is the limit: {took} ms");
+            let [took, slept] = paced(40.0, shown);
+            assert!(took < 40.1, "the graphics card is the limit: {took} ms");
+            assert!(slept > 17.0, "they don't come evenly: {slept} ms");
+        }
+    }
+
+    #[test]
+    fn a_slow_viewport_waits_until_its_size_stays_the_same() {
+        let mut settling = Settling::default();
+        let start = Instant::now();
+        let at = |part: u32| start + Settling::TIME * part / 4;
+        assert!(settling.is_over(UVec2::new(5, 5), at(0)), "it may be quick");
+        settling.changed = Some(at(0));
+        settling.next_frame(at(0) + Settling::SLOW * 2);
+        assert!(!settling.is_over(UVec2::new(10, 10), at(0)));
+        assert!(!settling.is_over(UVec2::new(20, 10), at(3)));
+        assert!(!settling.is_over(UVec2::new(20, 10), at(6)));
+        assert!(settling.is_over(UVec2::new(20, 10), at(7)));
     }
 
     #[test]

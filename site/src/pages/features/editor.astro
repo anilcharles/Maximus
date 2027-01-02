@@ -50,7 +50,7 @@ import found from '../../assets/editor-search.jpg';
     ['Examples', 'Open one from the start screen and look at how it is made. Edit a Copy gives you your own.'],
     ['Find anything', 'Ctrl K, or Cmd K on a Mac, finds objects, the commands of all menus and render techniques.'],
     ['Play and step', 'Play in the viewport or in the full window, pause, or go on one frame at a time.'],
-    ['Frame rate and memory', 'See how long each picture takes and how much memory is used while you work.'],
+    ['Frame rate and memory', 'See how long the processor and the graphics card work on each picture, and how much memory is used while you work.'],
     ['Updates', 'Maximus can look for a new version once a day and install it. You can turn that off.'],
   ]} />
   {CONTROLS.filter(({ title }) => ['Editing', 'Looking around', 'Playing'].includes(title)).map(({ title, keys }) => <Details title={`Keys: ${title.toLowerCase()}`} items={keys as [string, string][]} />)}

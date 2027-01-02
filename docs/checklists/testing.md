@@ -39,7 +39,8 @@ Do these by hand:
 2. Turn around the scene, move with W A S D with and without the right mouse button, scroll with a mouse
    wheel (the view glides, without steps, and always gets further forward), tap W for the Move tool (also while editing a mesh),
    turn the wheel while flying (the speed changes, and stays after a restart), change both speeds with the
-   button above the viewport, also while W is held, press F5 and Shift F5, resize the window,
+   button above the viewport, also while W is held, press F5 and Shift F5, resize the window and maximize it, also in a
+   scene that is slow to draw (there the picture is stretched while the size changes, and sharp soon after; elsewhere it follows at once),
    minimize it and bring it back.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
@@ -64,7 +65,7 @@ Do these by hand:
    Choose Static while playing: the game should pause, look like Realtime, and fall to about 1 fps after a few
    seconds, also in the full window (View > Frame Rate). Moving the mouse should leave it at 1 fps, and buttons should still light up under it. Turn the camera and move an object: the picture should follow at once. Play should go on in the mode from before. Try M in the full window.
    In Path Traced, the samples should be at the top left instead of the frame rate, with and without View > Frame Rate.
-   In Realtime, the time after GPU should change with the preset. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
+   In Realtime, the time after GPU should change with the preset. The time after CPU should stay about the same then, far below GPU in a simple scene with a high preset, and grow while many characters move. Memory should be about what Activity Monitor says, or a little more than the Task Manager does, and grow with a larger scene. Turn off Render > VSync: a fast graphics card should draw more frames than the screen can show, also after a restart.
 5. Choose New Project on the start screen, go through the templates with the arrow keys while the name is selected, then name it and choose its folder with Choose.
    Make one from each template: it should look like its picture, have its files in a folder beside it, and play. Shoot a barrel, load the
    pistol and go through the store's door in First Person Game, ride the platform and get the key card in Third Person Game, and walk
@@ -212,6 +213,12 @@ Do these by hand:
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
    Select a cube, choose the character and its hand under Attached and press Move to the Bone. Move the cube, then the character:
    both keep together. Preview, play and Path Traced show it in the hand. Undo it all, save and open the scene again.
+   Play with a slope and stairs: each foot stands on what is under it, and the knees bend. Switch off Feet on Ground: they don't.
+   Give a character a walk that goes somewhere, a script that does nothing and Moves Object: it walks as far as
+   its steps go and stops at a wall. Let an enemy with a skeleton die while it holds something: its body falls, holds it still,
+   comes to rest and doesn't tremble. Let it die on stairs and beside a wall. Without Collapses it vanishes, and the player starts again at once. Walk slowly up stairs and a slope with
+   Footsteps: it keeps its speed and each step sounds once. Walk into a loose box that stands against a wall: it stops there. Die as the player:
+   the body falls, and after 3 seconds the game starts again.
 25. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
    it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.
    Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.

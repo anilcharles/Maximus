@@ -376,8 +376,9 @@ pub struct Renderer {
     previous: Option<Previous>,
     /// How the camera moved to the last picture, for making up some in between.
     moved: Option<Moved>,
-    /// Made when pictures are first made up, for this size. Nothing if that didn't work.
-    generator: Option<(UVec2, Option<dlss::Generator>)>,
+    /// Made when pictures are first made up, for these sizes of the finished picture and of what is
+    /// drawn. Nothing if that didn't work.
+    generator: Option<([UVec2; 2], Option<dlss::Generator>)>,
     /// The number of the last picture that `generator` knows.
     made_up_at: Option<u32>,
     /// Whether that was right before the one that was drawn last.
@@ -416,6 +417,8 @@ pub struct Renderer {
     /// Clusters and impostors are made in the background, and whole meshes are drawn until they are there.
     /// Otherwise a frame waits for them.
     pub builds_in_background: bool,
+    /// Rays see characters bend a few at a time, and not all in every frame.
+    pub bends_in_turns: bool,
     /// The same for the parts of images that can be seen: coarser ones are drawn at first. Otherwise
     /// the first picture waits for them.
     pub loads_in_background: bool,
@@ -574,6 +577,7 @@ impl Renderer {
             voxelized: false,
             detail: 0.0,
             builds_in_background: false,
+            bends_in_turns: false,
             loads_in_background: false,
             keeps_whole_images: false,
         }
@@ -811,6 +815,10 @@ impl Renderer {
     /// are needed for the first time.
     pub fn fit(&mut self, settings: Settings) {
         self.load_images(settings);
+        if self.shown_for_each(settings) == 1 {
+            // It takes hundreds of megabytes.
+            self.generator = None;
+        }
         let images = self.shared.data.colors.clone();
         if self.targets.images != images {
             // It may have been away as a `Side` while the images were replaced.
@@ -1413,6 +1421,7 @@ impl Renderer {
     pub fn draw_settled(&mut self, output: &wgpu::TextureView, frame: &Frame) {
         // This picture has to have everything.
         let later = std::mem::replace(&mut self.builds_in_background, false);
+        let turns = std::mem::replace(&mut self.bends_in_turns, false);
         let frame = &self.without_idle(frame);
         self.fit(frame.settings);
         if self.targets.many_lights.is_some() {
@@ -1439,6 +1448,7 @@ impl Renderer {
         self.known_shadows = None;
         self.draw(output, frame, None);
         self.builds_in_background = later;
+        self.bends_in_turns = turns;
     }
 
     fn draw_once(
@@ -1464,9 +1474,21 @@ impl Renderer {
         } else if let Some(probes) = &mut self.shared.probes {
             probes.pause();
         }
-        if many_lights && let Some(world) = &mut self.shared.world {
+        // The probes needed them in their places already.
+        let is_placed = bounce && self.shared.probes.is_some();
+        if many_lights
+            && !is_placed
+            && let Some(world) = &mut self.shared.world
+        {
+            let turns = self.bends_in_turns.then_some(frame.camera.position);
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            world.follow(&mut encoder, &self.scene, &self.shared.data, frame.time);
+            world.follow(
+                &mut encoder,
+                &self.scene,
+                &self.shared.data,
+                frame.time,
+                turns,
+            );
             self.queue.submit([encoder.finish()]);
         }
         let encoder = &mut self.device.create_command_encoder(&Default::default());
@@ -1750,6 +1772,11 @@ impl Renderer {
             };
             // As with MetalFX.
             let upscaling = scaler.encode(encoder, &input);
+            if upscaling.is_none() {
+                // From the next picture on, the upscaler of Maximus does it.
+                self.shared.dlss = None;
+                self.targets.settings.dlss = false;
+            }
             let next = self.device.create_command_encoder(&Default::default());
             commands.push(std::mem::replace(encoder, next).finish());
             commands.extend(upscaling);
@@ -1850,14 +1877,11 @@ impl Renderer {
         index: u32,
         count: u32,
     ) -> Option<&wgpu::TextureView> {
-        let size = self.output_size;
-        if self
-            .generator
-            .as_ref()
-            .is_none_or(|(known, _)| *known != size)
-        {
+        let sizes = [self.output_size, self.targets.size];
+        let known = self.generator.as_ref().map(|(known, _)| *known);
+        if known != Some(sizes) {
             let dlss = self.shared.dlss.as_ref()?;
-            self.generator = Some((size, dlss.generator(&self.queue, size)));
+            self.generator = Some((sizes, dlss.generator(&self.queue, sizes)));
             self.made_up_at = None;
         }
         let (_, generator) = self.generator.as_mut()?;
@@ -2036,7 +2060,8 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         probes.follow(frame.settings, frame.time);
-        world.follow(&mut encoder, &self.scene, &shared.data, frame.time);
+        let turns = self.bends_in_turns.then_some(frame.camera.position);
+        world.follow(&mut encoder, &self.scene, &shared.data, frame.time, turns);
         self.queue.submit([encoder.finish()]);
         let write = |uniform: &FrameUniform| {
             let bytes = bytemuck::bytes_of(uniform);
