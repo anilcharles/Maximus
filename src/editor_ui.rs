@@ -205,6 +205,7 @@ impl Editor {
             .show_separator_line(false)
             .frame(panel(Margin { top: 2, ..none }))
             .show(ui, |ui| self.status(ui));
+        self.agents_panel(ui);
         if self.codes.shown.is_some() {
             self.below_panel(ui);
             return self.code_workspace(ui);
@@ -423,6 +424,10 @@ impl Editor {
             if menu_item(ui, "Bottom Panel", &key("B"), !self.is_below_folded, true) {
                 self.commands.push(Command::FoldBelow);
             }
+            let (keys, is_open) = (shift_key("B"), self.agents.open);
+            if menu_item(ui, "Agents", &keys, is_open, true) {
+                self.commands.push(Command::ShowAgents);
+            }
             menu_line(ui);
             let shown = self.materials.shown;
             for place in 0..self.scenes.count() {
@@ -579,6 +584,8 @@ impl Editor {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.agents_button(ui);
+                separator(ui);
                 let name = preset_name(self.settings);
                 let used = !self.is_path_tracing();
                 let quality = ui.add_enabled_ui(used, |ui| {

@@ -84,6 +84,7 @@ Do these by hand:
 6. Press Tab on a cube. Extrude, inset, bevel and cut it, with the keys and with the bar above the
    viewport, change the last step in the inspector, and undo it all. Do some of it while path tracing.
 7. Import a `.gltf`, `.glb` or `.fbx` file with textures, from the File menu and by dropping it on the window.
+   Choose several at once, and one among them that is broken: the others are there, one message names the broken one, and one Undo takes them all back.
    Both only put it into Models in Assets, with a picture. Drag it into the scene, double click it, and place it from its menu. Rename it,
    and try to delete it while something uses it: that is refused. Open a scene from an older version: its models and its HDRI are in Assets.
    Look at it in Realtime and Path Traced. Save the scene, open it again and check that it is there,
@@ -136,26 +137,32 @@ Do these by hand:
 15. In File > Connect AI Tools, turn it on and connect a tool. Let it add an object that
     falls, model it, make a material of nodes, import a model, choose Static, set fewer bounces, take a path-traced picture, add a camera, render from it and
    save. Let it put the sun where it is in a city at an hour. Undo what it did, then turn it off: the tool should lose its connection.
-16. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
+16. Open Agents at the right end of the toolbar. Run an agent that is installed: it should say that it is
+    connected to Maximus once you are signed in. Ask it to add an object, and undo that. Its tab shows when it works, waits for an
+    answer and is done, also on the button while the panel is closed. Type W, E and R in it: no tool of the editor
+    changes. Select an object and click its name below. Open a Terminal, copy and paste with the keys of a terminal, scroll, and
+    close both with their x and by closing the window, which asks first while one works: nothing of them still runs. Cancel the question about unsaved changes after that: they go on.
+    Agents also work while Connect AI Tools is off, and in a second Maximus.
+17. Add a camera, pilot it, move it by dragging, flying and with the wheel, undo, and leave with Esc.
    Pin its preview and select something else. Press F9, also in the full window. Then render two
    cameras from the Render Queue, once in realtime and once path traced, and cancel one. Check Straight Verticals and look up at something tall:
    its edges stay upright, in the preview, in Realtime, Path Traced and the picture. Choose 360° and render: everything around is in it.
    Press T and click two corners, drag from one point to another, and press Esc: the lengths are right.
    Choose another folder there, and save a copy of a picture. The pictures should have the size you chose and the colors of the viewport. Nothing should be replaced.
-17. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
+18. After a change to updates, build two versions with `MAXIMUS_RELEASE=1`, and with
    `MAXIMUS_UPDATE_FROM` and `MAXIMUS_UPDATE_KEY` set to a server on your computer and a key for testing.
    Give the newer one a higher version in `Cargo.toml`, make its list with `.github/update_list.py` and
    sign it like [release.yml](../../.github/workflows/release.yml) does. Update with a changed scene
    open, go back, install on quitting, stop the server halfway, and offer a program that ends right away.
-18. After a change to Last Light, run `python3 docs/last_light_game.py` and
+19. After a change to Last Light, run `python3 docs/last_light_game.py` and
    `cargo run --release -- --last-light`. Walk into walls, take the embers, throw a flare and leave through
    the gate.
-19. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
+20. After a change to downloads, click V8 on the start screen, stop it, click again, and let it open. Then
    click it in Assets with a changed scene open.
-20. Change a scene, wait half a minute and end Maximus by force. Start it again: the start screen offers the
+21. Change a scene, wait half a minute and end Maximus by force. Start it again: the start screen offers the
    unsaved work. Recover it, save it, and start again: nothing is offered. Do it once more, choose Don't Save when
    quitting, and once with two windows of Maximus open at the same time.
-21. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
+22. If the picture changed, retake the pictures at 2560×1440 with `--bench --pictures-only`, then
    scale them down. Those of the editor's window are taken by hand, and `site/pictures.mjs` says how
    the website's are made:
    - `assets/screenshot.png`: the window of the editor with a scene and a selected object, 3840×2400
@@ -175,7 +182,7 @@ Do these by hand:
    - `docs/images/valley.jpg`: run `docs/valley.py`, then `--reference --open target/valley/valley.json`,
      1600 pixels wide
    - the website: [site/pictures.mjs](../../site/pictures.mjs) and [site/CHECKLIST.md](../../site/CHECKLIST.md)
-22. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
+23. Choose Game > Add Player and play: walk, run, jump, go up stairs and against a wall, push something that is
    Moving, and look around with the mouse. Esc gives the mouse back, and Esc again stops. In the full window, one Esc stops.
    Add a new script to a cube, open its file with a double click, add a piece from the list, write a mistake: its line is
    marked, and Play says what is wrong. Undo it. Drag the file onto another object, change a setting of one of them and play.
@@ -194,17 +201,17 @@ Do these by hand:
    Play From First Scene and go through the first level: find the key and go through the red gate. The coins are still counted in the next one, and Esc leads back.
    `cargo test --release many_levels -- --ignored` plays all of it.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
-23. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
+24. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an
-   animation for the same bones and drag it from Assets onto the character: it is in the list. Save and open the scene again.
+   animation for the same bones and drag it from Assets onto the character: it is in the list. Add several such files at once with Add File. Save and open the scene again.
    Add an `.fbx` animation to a `.glb` character, and the other way around: nobody lies down. Import a building with a door that
    the file moves: it stands still until an animation is chosen. Open a scene from before there were animations: it looks the same.
    Copy a detailed character a few hundred times, each with another start: all move, and neighbors aren't in step.
    Press Make It the Player and play: it stands, walks, runs and jumps, turns to where it goes and doesn't slide into the floor.
    Select a cube, choose the character and its hand under Attached and press Move to the Bone. Move the cube, then the character:
    both keep together. Preview, play and Path Traced show it in the hand. Undo it all, save and open the scene again.
-24. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
+25. Drop a `.wav`, `.ogg`, `.mp3` or `.flac` file on the window and listen to it in Assets > Sounds. Drag it onto a cube and beside
    it, and play with headphones on: it comes from the side where it is, gets quieter as you fly away and ends at the outer line.
    Put a wall between: it gets quieter and duller over a moment. Pause: it stops, and goes on with Play. Stop ends it.
    Try each Shape and Curve, draw a Custom one, and share an Attenuation between two objects. Put a Post Process Volume with the
