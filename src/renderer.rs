@@ -1367,6 +1367,7 @@ impl Renderer {
     pub fn draw_settled(&mut self, output: &wgpu::TextureView, frame: &Frame) {
         // This picture has to have everything.
         let later = std::mem::replace(&mut self.builds_in_background, false);
+        let turns = std::mem::replace(&mut self.bends_in_turns, false);
         let frame = &self.without_idle(frame);
         self.fit(frame.settings);
         if self.targets.many_lights.is_some() {
@@ -1393,6 +1394,7 @@ impl Renderer {
         self.known_shadows = None;
         self.draw(output, frame, None);
         self.builds_in_background = later;
+        self.bends_in_turns = turns;
     }
 
     fn draw_once(
@@ -4757,8 +4759,6 @@ mod tests {
             ("high", 1.5),
         ] {
             let mut renderer = Renderer::new(&gpu, scene(), picture::FORMAT, size);
-            // Two are few enough to have their turn in every frame.
-            renderer.bends_in_turns = true;
             let mut before = None;
             for time in TIMES {
                 let picture = draw(&mut renderer, settings, time);

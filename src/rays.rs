@@ -28,6 +28,9 @@ const MOST_RESTING: usize = 8_000_000;
 /// their meshes counts as some more, because even a tiny one takes a while.
 const TURN_TRIANGLES: usize = 200_000;
 const MESH_COST: usize = 2_000;
+/// How near characters are that always have a turn, in meters. Otherwise one could see that the shadows
+/// on them lag behind.
+const ALWAYS_WITHIN: f32 = 6.0;
 
 pub struct World {
     device: wgpu::Device,
@@ -210,7 +213,11 @@ impl World {
             let longest = one.meshes.iter().map(|&mesh| waited(mesh)).max()?;
             let place = one.meshes.iter().find_map(|mesh| places.get(mesh));
             let distance = place.map_or(f32::MAX, |place| place.distance(eye));
-            (longest > 0).then(|| (longest as f32 / distance.max(1.0), &one.meshes))
+            let need = match distance < ALWAYS_WITHIN {
+                true => f32::INFINITY,
+                false => longest as f32 / distance,
+            };
+            (longest > 0).then_some((need, &one.meshes))
         });
         let cost = |mesh: &usize| data.meshes[*mesh].lods[0].0.len() / 3 + MESH_COST;
         let costs = waiting.map(|(need, meshes)| {
@@ -459,14 +466,15 @@ fn build_blases(
 }
 
 /// The meshes of those that need it most, until they cost more than `most`. At least one always has
-/// its turn. Each is how much it needs it, what it costs, and its meshes.
+/// its turn, and so have all that need it without end. Each is how much it needs it, what it costs, and
+/// its meshes.
 fn first_turns(mut waiting: Vec<(f32, usize, &[usize])>, most: usize) -> Vec<usize> {
     waiting.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut total = 0;
-    let chosen = waiting.iter().take_while(|(_, cost, _)| {
+    let chosen = waiting.iter().take_while(|(need, cost, _)| {
         let is_first = total == 0;
         total += cost;
-        is_first || total <= most
+        is_first || total <= most || need.is_infinite()
     });
     chosen.flat_map(|(_, _, meshes)| *meshes).copied().collect()
 }
@@ -480,7 +488,9 @@ mod tests {
         let waiting = vec![(0.1, 5, &[0, 1][..]), (2.0, 5, &[2]), (1.0, 5, &[3, 4])];
         assert_eq!(first_turns(waiting.clone(), 10), [2, 3, 4]);
         assert_eq!(first_turns(waiting.clone(), 100), [2, 3, 4, 0, 1]);
-        assert_eq!(first_turns(waiting, 1), [2]);
+        assert_eq!(first_turns(waiting.clone(), 1), [2]);
+        let near = [(f32::INFINITY, 5, &[5][..]), (f32::INFINITY, 5, &[6])];
+        assert_eq!(first_turns([&near[..], &waiting].concat(), 1), [5, 6]);
         assert!(first_turns(Vec::new(), 10).is_empty());
     }
 
