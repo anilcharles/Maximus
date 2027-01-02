@@ -3,6 +3,7 @@
 use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2, vec2};
 
 use crate::{
+    dlss::{self, MODES},
     editor::{Command, Editor, Page, Tab},
     editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
     profiler::Work,
@@ -351,13 +352,18 @@ impl Editor {
                 }
             });
             if reset {
-                self.settings = self.base();
+                self.settings.choose(self.base_preset);
             }
             let usual = self.base().scale;
             let is_changed = self.settings.scale != usual;
-            let reset = property_if(ui, used, "Resolution", is_changed, |ui| self.scale(ui));
+            // DLSS has sizes of its own.
+            let is_free = used && !self.uses_dlss();
+            let reset = property_if(ui, is_free, "Resolution", is_changed, |ui| self.scale(ui));
             if reset {
                 self.settings.scale = usual;
+            }
+            if dlss::IS_BUILT_IN {
+                self.dlss_rows(ui, used);
             }
         });
         if self.is_path_tracing() {
@@ -404,6 +410,85 @@ impl Editor {
                     self.commands.push(Command::ShowSettings(Page::Render));
                 }
             });
+    }
+
+    /// True if DLSS makes the picture larger.
+    pub fn uses_dlss(&self) -> bool {
+        self.can_dlss && self.settings.dlss && self.settings.has("upscaling")
+    }
+
+    /// Only in programs that have it. What this graphics card can't do is grayed out.
+    fn dlss_rows(&mut self, ui: &mut Ui, used: bool) {
+        let is_on = self.uses_dlss();
+        let current = is_on.then(|| dlss::mode(self.settings.scale));
+        let enabled = used && self.can_dlss;
+        let row = ui.scope(|ui| {
+            property_if(ui, enabled, "NVIDIA DLSS", is_on, |ui| {
+                let name = current.map_or("Off", |mode| MODES[mode].name);
+                Popup::menu(&drop_button(ui, name)).show(|ui| {
+                    if ui.selectable_label(!is_on, "Off").clicked() {
+                        self.leave_dlss();
+                    }
+                    for (place, mode) in MODES.iter().enumerate() {
+                        let label = ui.selectable_label(current == Some(place), mode.name);
+                        if label.on_hover_text(mode.about).clicked() {
+                            self.settings.switch("upscaling", true);
+                            (self.settings.dlss, self.settings.scale) = (true, mode.scale);
+                        }
+                    }
+                });
+            })
+        });
+        if row.inner {
+            self.leave_dlss();
+        }
+        let about = "Draws a smaller picture and makes it large with a neural network, in place of \
+                     the usual Upscaling.";
+        explain_row(&row.response, |ui| {
+            ui.set_max_width(300.0);
+            ui.label(about);
+            if !self.can_dlss {
+                ui.label(soft(dlss::NEEDED));
+            }
+        });
+
+        let frames = self.settings.frames.min(self.most_frames);
+        let enabled = used && self.most_frames > 1;
+        let row = ui.scope(|ui| {
+            property_if(ui, enabled, "Frame Generation", frames > 1, |ui| {
+                let name = |frames| match frames {
+                    1 => "Off".to_string(),
+                    frames => format!("{frames}x"),
+                };
+                Popup::menu(&drop_button(ui, &name(frames))).show(|ui| {
+                    for count in 1..=self.most_frames {
+                        if ui.selectable_label(count == frames, name(count)).clicked() {
+                            self.settings.frames = count;
+                        }
+                    }
+                });
+            })
+        });
+        if row.inner {
+            self.settings.frames = 1;
+        }
+        explain_row(&row.response, |ui| {
+            ui.set_max_width(300.0);
+            ui.label("DLSS makes up pictures between those that are drawn, so that motion looks smoother.");
+            ui.label(soft(
+                "4x shows three made-up pictures for each drawn one. What you do is seen a little \
+                 later than without it. Best from about 60 drawn pictures a second. Does nothing in \
+                 Static and Path Traced.",
+            ));
+            if self.most_frames < 2 {
+                ui.label(soft(dlss::NEEDED_FOR_FRAMES));
+            }
+        });
+    }
+
+    fn leave_dlss(&mut self) {
+        self.settings.dlss = false;
+        self.settings.scale = self.base().scale;
     }
 
     /// True if a technique changes the picture in this mode.
@@ -558,6 +643,18 @@ mod tests {
         assert!(editor.settings.has("gtao"));
         editor.set_mode(Mode::Static);
         assert!(editor.is_working("gtao"));
+    }
+
+    #[test]
+    fn dlss_replaces_the_resolution() {
+        let mut editor = Editor::new(None, None);
+        editor.settings = Settings::parse("high+dlss").unwrap();
+        assert!(!editor.uses_dlss(), "this computer can't");
+        editor.can_dlss = true;
+        assert!(editor.uses_dlss());
+        editor.settings.scale = 50;
+        editor.leave_dlss();
+        assert_eq!(editor.settings, Settings::parse("high").unwrap());
     }
 
     #[test]

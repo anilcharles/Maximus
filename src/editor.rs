@@ -344,6 +344,8 @@ pub struct FrameRate {
     seconds: f32,
     /// How long a frame took, in seconds. 0 until it is known.
     each: f32,
+    /// How many of the frames were shown for each one that was drawn. The others are made up.
+    shown: u32,
     /// How long the scene has not been drawn, in seconds.
     rested: f32,
     /// How long the graphics card worked on some of these frames, in seconds, and how many.
@@ -365,15 +367,18 @@ impl FrameRate {
         }
     }
 
-    /// Counts a frame that came `seconds` after the one before.
-    pub fn count(&mut self, seconds: f32) {
+    /// Counts a frame that came `seconds` after the one before, or as many as were shown for it.
+    pub fn count(&mut self, seconds: f32, shown: u32) {
         // The window was minimized or the computer asleep.
         if seconds > 2.0 {
             *self = Self::default();
             return;
         }
         self.rested = 0.0;
-        self.frames += 1;
+        if self.shown != shown {
+            (self.frames, self.seconds, self.shown) = (0, 0.0, shown);
+        }
+        self.frames += shown;
         self.seconds += seconds;
         if self.seconds >= 0.5 {
             self.each = self.seconds / self.frames as f32;
@@ -402,6 +407,9 @@ impl FrameRate {
         let each = self.each;
         let mut text =
             (each > 0.0).then(|| format!("{:.0} fps  {:.1} ms", 1.0 / each, each * 1000.0))?;
+        if self.shown > 1 {
+            text += &format!("  {:.0} drawn", 1.0 / (each * self.shown as f32));
+        }
         if self.work > 0.0 {
             text += &format!("  GPU {:.1} ms", self.work * 1000.0);
         }
@@ -500,6 +508,9 @@ pub struct Editor {
     /// What it can do that with.
     pub devices: Devices,
     pub can_bounce_light: bool,
+    /// Whether DLSS can do the upscaling, and how many pictures it can show for each that is drawn.
+    pub can_dlss: bool,
+    pub most_frames: u32,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
     /// The techniques that do nothing in this scene, and why.
@@ -682,6 +693,8 @@ impl Editor {
             can_path_trace: false,
             devices: Devices::default(),
             can_bounce_light: false,
+            can_dlss: false,
+            most_frames: 1,
             can_page_shadows: false,
             idle: Vec::new(),
             costs: Costs::default(),

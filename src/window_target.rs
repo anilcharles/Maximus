@@ -60,6 +60,9 @@ pub struct WindowTarget {
     pub is_resting: bool,
     /// The last frame didn't even draw the window, so nothing waited for the screen.
     pub was_skipped: bool,
+    /// How many pictures the last frame showed. All but one of them are made up.
+    pub shown_frames: u32,
+    pace: Pace,
     /// The interface in the window, and since when. Nothing if the window has to be drawn again.
     presented: Option<(Picture, Instant)>,
     /// Times frames while the frame rate is shown.
@@ -68,6 +71,32 @@ pub struct WindowTarget {
 
 /// How long the window can stay as it is. After that it is drawn again, in case the system lost it.
 const LONGEST_SHOWN: Duration = Duration::from_millis(950);
+
+/// Spreads made-up pictures evenly over the time until the next one is drawn.
+#[derive(Default)]
+struct Pace {
+    /// When the last one was drawn, and about how long each takes.
+    last: Option<Instant>,
+    each: Duration,
+}
+
+impl Pace {
+    /// How much of the time is used. With all of it, a frame that was slow once would stay so.
+    const PART: f32 = 0.9;
+    /// Longer ones are no motion any more, such as after a pause.
+    const LONGEST: Duration = Duration::from_millis(250);
+
+    /// Call when a picture was drawn. Returns how long after each other `shown` pictures come.
+    fn drawn(&mut self, now: Instant, shown: u32) -> Duration {
+        let passed = self.last.replace(now).map(|last| now - last);
+        match passed.filter(|passed| *passed < Self::LONGEST) {
+            Some(passed) if self.each.is_zero() => self.each = passed,
+            Some(passed) => self.each = self.each.mul_f32(0.9) + passed.mul_f32(0.1),
+            None => self.each = Duration::ZERO,
+        }
+        self.each.mul_f32(Self::PART) / shown
+    }
+}
 
 /// Tells when a picture that stands still needs no more frames.
 #[derive(Default)]
@@ -184,6 +213,8 @@ impl WindowTarget {
             rest: Rest::default(),
             is_resting: false,
             was_skipped: false,
+            shown_frames: 1,
+            pace: Pace::default(),
             presented: None,
             timer: None,
             path_tracer: None,
@@ -735,21 +766,14 @@ impl WindowTarget {
         shown
     }
 
-    fn show_picture(
-        &mut self,
-        frame: &Frame,
-        interface: &Picture,
-        paths: PathSettings,
-        rests: bool,
-    ) -> bool {
+    /// What to draw the window to, and whether it has to be set up again after that. `None` if it
+    /// can't be drawn now.
+    fn next_output(&mut self) -> Option<(wgpu::SurfaceTexture, bool)> {
         self.is_hidden = false;
-        let (output, reconfigure) = match self.surface.get_current_texture() {
-            Current::Success(output) => (output, false),
-            Current::Suboptimal(output) => (output, true),
-            Current::Outdated => {
-                self.resize(self.window.inner_size());
-                return false;
-            }
+        match self.surface.get_current_texture() {
+            Current::Success(output) => return Some((output, false)),
+            Current::Suboptimal(output) => return Some((output, true)),
+            Current::Outdated => self.resize(self.window.inner_size()),
             Current::Lost => {
                 self.surface = self
                     .gpu
@@ -757,16 +781,35 @@ impl WindowTarget {
                     .create_surface(self.window.clone())
                     .expect("could not recreate the drawing surface");
                 self.surface.configure(&self.gpu.device, &self.config);
-                return false;
             }
-            Current::Occluded => {
-                self.is_hidden = true;
-                return false;
-            }
-            Current::Timeout | Current::Validation => return false,
-        };
+            Current::Occluded => self.is_hidden = true,
+            Current::Timeout | Current::Validation => {}
+        }
+        None
+    }
 
+    /// Draws the interface, with the viewport in it, and shows it in the window.
+    fn present(&mut self, output: wgpu::SurfaceTexture, interface: &Picture) {
         let view = output.texture.create_view(&Default::default());
+        let size = UVec2::new(self.config.width, self.config.height);
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+        self.painter.draw(device, queue, &view, size, interface);
+        self.window.pre_present_notify();
+        queue.present(output);
+    }
+
+    fn show_picture(
+        &mut self,
+        frame: &Frame,
+        interface: &Picture,
+        paths: PathSettings,
+        rests: bool,
+    ) -> bool {
+        let Some((output, mut reconfigure)) = self.next_output() else {
+            return false;
+        };
+        self.shown_frames = 1;
+        let mut moves = false;
         match (&mut self.path_tracer, &mut self.processor) {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
@@ -785,16 +828,46 @@ impl WindowTarget {
                 let profiler = self.timer.as_mut().and_then(FrameTimer::profiler);
                 self.renderer.draw(&self.viewport, frame, profiler);
                 self.renderer.takes_time = false;
+                // A static picture is only drawn until it is finished.
+                moves = !rests;
                 if let Some(timer) = &mut self.timer {
                     timer.start_reading(&self.gpu);
                 }
             }
         }
-        let size = UVec2::new(self.config.width, self.config.height);
-        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
-        self.painter.draw(device, queue, &view, size, interface);
-        self.window.pre_present_notify();
-        self.gpu.queue.present(output);
+        let wanted = self.renderer.shown_for_each(frame.settings);
+        let mut output = Some(output);
+        if moves && wanted > 1 {
+            let (start, each) = {
+                let now = Instant::now();
+                (now, self.pace.drawn(now, wanted))
+            };
+            for index in 1..wanted {
+                let made_up = self.renderer.make_up(&self.viewport, index, wanted - 1);
+                let Some(made_up) = made_up else {
+                    break;
+                };
+                (self.painter).show_texture(&self.gpu.device, VIEWPORT, made_up);
+                let Some(now) = output.take() else {
+                    break;
+                };
+                self.present(now, interface);
+                self.shown_frames += 1;
+                let due = start + each * index;
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+                output = self.next_output().map(|(next, outdated)| {
+                    reconfigure |= outdated;
+                    next
+                });
+            }
+            let drawn = plain_view(self.viewport.texture());
+            (self.painter).show_texture(&self.gpu.device, VIEWPORT, &drawn);
+        } else {
+            self.pace = Pace::default();
+        }
+        if let Some(output) = output {
+            self.present(output, interface);
+        }
 
         if reconfigure {
             self.resize(self.window.inner_size());
@@ -849,13 +922,17 @@ pub fn create_shown(
         view_formats: &[plain],
         texture_binding_view_dimension: None,
     });
-    let shown = texture.create_view(&wgpu::TextureViewDescriptor {
-        format: Some(plain),
+    painter.show_texture(device, id, &plain_view(&texture));
+    texture.create_view(&Default::default())
+}
+
+/// For reading the colors of the screen out of a picture from `create_shown`.
+fn plain_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(texture.format().remove_srgb_suffix()),
         usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
         ..Default::default()
-    });
-    painter.show_texture(device, id, &shown);
-    texture.create_view(&Default::default())
+    })
 }
 
 #[cfg(test)]
@@ -863,6 +940,20 @@ mod tests {
     use super::*;
     use crate::camera::Camera;
     use glam::Vec3;
+
+    #[test]
+    fn made_up_pictures_come_evenly() {
+        let mut pace = Pace::default();
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+        assert_eq!(pace.drawn(at(0), 4), Duration::ZERO);
+        for frame in 1..50 {
+            let each = pace.drawn(at(40 * frame), 4);
+            assert!(each.abs_diff(Duration::from_millis(9)) < Duration::from_micros(50));
+        }
+        // After a pause, it is not known how long the next one takes.
+        assert_eq!(pace.drawn(at(9000), 4), Duration::ZERO);
+    }
 
     #[test]
     fn a_static_picture_is_drawn_until_it_is_finished() {

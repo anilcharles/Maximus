@@ -63,6 +63,7 @@ struct Frame {
     air: vec4f,
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
     // previous frame
+    // w: how much longer a picture is seen that is drawn than one that is shown, as some are made up
     wind: vec4f,
     // What film.wgsl and tonemap.wgsl do to the finished picture. First x: how much bright things
     // glow, y: contrast, z: saturation, w: how much darker the corners are.

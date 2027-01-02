@@ -2062,7 +2062,8 @@ impl Drawing {
 #[serde(deny_unknown_fields)]
 struct ViewSettings {
     /// A preset (low, medium, high, ultra, cinematic), or techniques such as high-sky or none+sun+scale50.
-    /// A wrong name is answered with all of them, and get_scene has the current choice.
+    /// A wrong name is answered with all of them, and get_scene has the current choice. dlss and frames2 to
+    /// frames6 only do something in programs built with NVIDIA DLSS, on graphics cards that have it.
     quality: Option<String>,
     /// realtime and static use the techniques. path_traced follows light as it bounces, also while the scene
     /// moves. static pauses the game, and only draws the scene again when something changes.
@@ -2319,7 +2320,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
             "target": shown(&editor.looks_at()),
         },
         "drawn": {
-            "quality": editor.settings.preset().map_or_else(|| editor.settings.to_string(), String::from),
+            "quality": editor.settings.to_string(),
             "mode": Drawing::of(editor.mode()),
             "can_path_trace": editor.can_path_trace,
             "path_tracing": shown(&editor.path_settings),

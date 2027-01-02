@@ -4,8 +4,12 @@
 //! effect. The camera path and the scene depend only on the frame number. A frame starts when
 //! the graphics card has finished the one before it, so that their times never overlap. That
 //! also means that a very light scene may run the graphics card below its full clock speed.
+//!
+//! Frames per second are measured apart from that, with the next frame prepared while the graphics
+//! card still draws, as the window does it. Pictures that DLSS makes up count there too.
 
 use std::{
+    collections::VecDeque,
     error::Error,
     fmt::Write,
     fs,
@@ -49,6 +53,8 @@ const PICTURE_FRAMES: [u32; 3] = [90, 270, 450];
 const LEAD_IN: u32 = 60;
 /// The same without a graphics card, which takes seconds for each.
 const SOFTWARE_LEAD_IN: u32 = 3;
+/// How many frames can be on their way while the frames per second are counted.
+const IN_FLIGHT: usize = 2;
 const REFERENCE_DIR: &str = "target/reference";
 
 /// The average and 99th percentile of a set of times, in milliseconds.
@@ -140,6 +146,8 @@ struct Run {
     gpu: Option<Stats>,
     /// The average time of each pass. Passes can overlap.
     passes: Vec<(&'static str, f64)>,
+    /// How many frames are drawn in a second, and how many are shown.
+    rates: [f64; 2],
 }
 
 impl Run {
@@ -183,8 +191,45 @@ impl Bench<'_> {
         self.renderer.stream(frame.settings.has("streaming"));
         self.renderer.draw(&self.canvas.view, frame, profiler);
         let cpu_time = start.elapsed().as_secs_f64() * 1000.0;
+        self.make_up(frame.settings)?;
         self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         Ok(cpu_time)
+    }
+
+    /// Lets DLSS make up the pictures before the one that was drawn last, if it should. Returns how
+    /// many pictures there are now.
+    fn make_up(&mut self, settings: Settings) -> Result<u32, Box<dyn Error>> {
+        let shown = self.renderer.shown_for_each(settings);
+        for index in 1..shown {
+            let made_up = (self.renderer).make_up(&self.canvas.view, index, shown - 1);
+            made_up.ok_or("DLSS could not make up a picture")?;
+        }
+        Ok(shown)
+    }
+
+    /// How many frames are drawn in a second, and how many are shown.
+    fn rates(&mut self, settings: Settings, frames: u32) -> Result<[f64; 2], Box<dyn Error>> {
+        let mut waiting = VecDeque::new();
+        let mut shown = 0;
+        let start = Instant::now();
+        for number in 0..frames {
+            let frame = self.frame(number, settings);
+            self.renderer.stream(settings.has("streaming"));
+            self.renderer.draw(&self.canvas.view, &frame, None);
+            shown += self.make_up(settings)?;
+            // Only marks how far the graphics card is.
+            let encoder = self.gpu.device.create_command_encoder(&Default::default());
+            waiting.push_back(self.gpu.queue.submit([encoder.finish()]));
+            if waiting.len() > IN_FLIGHT {
+                self.gpu.device.poll(wgpu::PollType::Wait {
+                    submission_index: waiting.pop_front().flatten(),
+                    timeout: None,
+                })?;
+            }
+        }
+        self.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let seconds = start.elapsed().as_secs_f64();
+        Ok([frames, shown].map(|count| f64::from(count) / seconds))
     }
 
     fn run(
@@ -198,11 +243,13 @@ impl Bench<'_> {
         let cpu = (0..frames)
             .map(|number| self.draw(&self.frame(number, settings), true))
             .collect::<Result<_, _>>()?;
+        let rates = self.rates(settings, frames)?;
         let frames = match &mut self.profiler {
             Some(profiler) => profiler.read(self.gpu)?,
             None => Vec::new(),
         };
         Ok(Run {
+            rates,
             cpu: Stats::new(cpu).ok_or("no frames were measured")?,
             gpu: Stats::new(frames.iter().map(|passes| frame_time(passes)).collect()),
             passes: average_passes(&frames),
@@ -229,6 +276,15 @@ impl Bench<'_> {
             let picture = self.canvas.read(self.gpu)?;
             let scene = &self.name;
             picture.save(&dir.join(format!("{scene}-{number}-{name}.png")))?;
+            let size = self.renderer.output_size();
+            let between = self.renderer.shown_for_each(settings) - 1;
+            if let Some(made_up) = (between > 0)
+                .then(|| (self.renderer).make_up(&self.canvas.view, between, between))
+                .flatten()
+            {
+                let made_up = Picture::read(self.gpu, made_up.texture(), UVec2::ZERO, size)?;
+                made_up.save(&dir.join(format!("{scene}-{number}-{name}-made-up.png")))?;
+            }
             let reference = reference_path(scene, number);
             if let Some((score, map)) = compare(&picture, &reference)? {
                 map.save(&dir.join(format!("{scene}-{number}-{name}-difference.png")))?;
@@ -351,7 +407,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         "{}x{}. Runs of {} frames after {} warm-up frames, repeated until {RUNS} agree. Results\n\
          marked as unsteady never did. Times are in milliseconds: the middle run, with the\n\
          lowest and highest average in brackets. FLIP is the difference from the path-traced\n\
-         reference, where 0 is the same.\n",
+         reference, where 0 is the same. Frames a second are counted with the next frame prepared\n\
+         while the last is drawn, without a screen. Those shown include made-up ones.\n",
         options.size.x, options.size.y, length.1, length.0
     )?;
     for name in &options.scenes {
@@ -378,8 +435,8 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         write!(
             report,
             "\n## {name}\n\n{} objects, {:.1} million triangles, {} lamps\n\n\
-             | Techniques | FLIP | GPU average | GPU 99% | CPU average | CPU 99% |\n\
-             |---|---|---|---|---|---|\n",
+             | Techniques | FLIP | GPU average | GPU 99% | CPU average | CPU 99% | Drawn a second | Shown a second |\n\
+             |---|---|---|---|---|---|---|---|\n",
             scene.objects.len(),
             scene.triangles() as f64 / 1.0e6,
             scene.lights.len(),
@@ -405,7 +462,14 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             } else {
                 " **unsteady**"
             };
-            writeln!(report, "| `{text}`{note} | {score} | {gpu} | {cpu} |")?;
+            let rates = match runs.get(runs.len() / 2) {
+                Some(run) => format!("{:.0} | {:.0}", run.rates[0], run.rates[1]),
+                None => "not measured | not measured".into(),
+            };
+            writeln!(
+                report,
+                "| `{text}`{note} | {score} | {gpu} | {cpu} | {rates} |"
+            )?;
             if let Some(run) = runs.first().filter(|run| !run.passes.is_empty()) {
                 let list: Vec<_> = run
                     .passes

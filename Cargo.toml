@@ -7,9 +7,13 @@ license = "MIT"
 [features]
 # Lets --bench compare its pictures with the references. Only needed for measuring.
 flip = ["dep:nv-flip"]
+# Upscaling and made-up frames by NVIDIA's DLSS. Needs ./get-dlss.sh first. Its license does not allow
+# NVIDIA's files in an open-source project, so nothing that is released has this.
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
 
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
+ash = { version = "0.38", default-features = false }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 base64 = "0.23"
 bcdec_rs = "0.2"
@@ -51,8 +55,9 @@ wasmi = { version = "2.0.6", default-features = false, features = ["std", "stabl
 wgpu = "31"
 winit = "0.30"
 
-[target.'cfg(unix)'.dependencies]
-ash = { version = "0.38", default-features = false }
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+dlss_wgpu = { version = "7.0.0", optional = true }
+uuid = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

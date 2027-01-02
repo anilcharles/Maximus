@@ -129,6 +129,9 @@ const OLD_PRESETS: &[(&str, &str)] = &[
 /// The sizes a picture can be drawn at, in percent of its final width and height.
 pub const SCALES: std::ops::RangeInclusive<u32> = 33..=100;
 
+/// How many pictures are shown for each one that is drawn. See dlss.rs.
+pub const FRAMES: std::ops::RangeInclusive<u32> = 1..=6;
+
 /// The preset the engine uses when nothing else is asked for.
 const DEFAULT: &str = "high";
 
@@ -137,12 +140,19 @@ pub struct Settings {
     techniques: u32,
     /// How large the picture is drawn, in percent of its final width and height.
     pub scale: u32,
+    /// Lets NVIDIA's DLSS do the upscaling, where it can. No technique, because it changes how
+    /// one is done, and belongs to no preset.
+    pub dlss: bool,
+    /// How many pictures are shown for each one that is drawn. DLSS makes up the others.
+    pub frames: u32,
 }
 
 impl Settings {
     pub const NONE: Self = Self {
         techniques: 0,
         scale: 100,
+        dlss: false,
+        frames: 1,
     };
 
     pub fn bit(name: &str) -> Option<u32> {
@@ -151,7 +161,8 @@ impl Settings {
     }
 
     /// Reads a list such as `high+gtao-sky`. The first name may be a preset, `default` or `none`,
-    /// and `scale67` draws at 67% of the final size.
+    /// and `scale67` draws at 67% of the final size. `dlss` upscales with DLSS, and `frames4` shows
+    /// four pictures for each one that is drawn.
     pub fn parse(text: &str) -> Result<Self, String> {
         let preset = |name| PRESETS.iter().find(|(known, _)| *known == name);
         let mut settings = Self::NONE;
@@ -163,8 +174,20 @@ impl Settings {
             let scale = name
                 .strip_prefix("scale")
                 .and_then(|text| text.parse().ok());
+            let frames = name
+                .strip_prefix("frames")
+                .and_then(|text| text.parse().ok())
+                .filter(|frames| FRAMES.contains(frames));
             let bits = match name {
                 "none" => 0,
+                "dlss" => {
+                    settings.dlss = add;
+                    0
+                }
+                _ if frames.is_some() => {
+                    settings.frames = frames.filter(|_| add).unwrap_or(1);
+                    0
+                }
                 "default" => {
                     settings.scale = Self::default().scale;
                     Self::default().techniques
@@ -185,7 +208,7 @@ impl Settings {
                     };
                     format!(
                         "unknown preset or technique: {name:?} (presets: {}, default, none; \
-                         techniques: {}, scale33 to scale100)",
+                         techniques: {}, scale33 to scale100, dlss, frames2 to frames6)",
                         names(PRESETS),
                         names(TECHNIQUES)
                     )
@@ -240,14 +263,28 @@ impl Settings {
             .map(|name| Self::bit(name).expect("a known name"));
         Self {
             techniques: self.techniques & lights.iter().sum::<u32>(),
-            scale: 100,
+            ..Self::NONE
         }
     }
 
-    /// The name of the preset that these settings are, if any.
+    /// The name of the preset that these settings are, if any. DLSS goes with all of them.
     pub fn preset(self) -> Option<&'static str> {
+        let plain = Self {
+            dlss: false,
+            frames: 1,
+            ..self
+        };
         let mut names = PRESETS.iter().map(|(name, _)| *name);
-        names.find(|name| Self::parse(name) == Ok(self))
+        names.find(|name| Self::parse(name) == Ok(plain))
+    }
+
+    /// Changes to a preset, but keeps what is no part of one.
+    pub fn choose(&mut self, preset: &str) {
+        *self = Self {
+            dlss: self.dlss,
+            frames: self.frames,
+            ..Self::parse(preset).expect("presets name known techniques")
+        };
     }
 
     /// The preset with the fewest differences.
@@ -267,7 +304,7 @@ impl Settings {
         let current = self.preset();
         let place = PRESETS.iter().position(|(name, _)| Some(*name) == current);
         let (next, _) = PRESETS[place.map_or(0, |index| (index + 1) % PRESETS.len())];
-        *self = Self::parse(next).expect("presets name known techniques");
+        self.choose(next);
         next
     }
 
@@ -290,13 +327,21 @@ impl Settings {
 impl std::fmt::Display for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         if let Some(name) = self.preset() {
-            return write!(f, "{name}");
+            write!(f, "{name}")?;
+        } else {
+            write!(f, "none")?;
+            for (name, _) in TECHNIQUES {
+                write!(f, "{}{name}", if self.has(name) { '+' } else { '-' })?;
+            }
+            write!(f, "+scale{}", self.scale)?;
         }
-        write!(f, "none")?;
-        for (name, _) in TECHNIQUES {
-            write!(f, "{}{name}", if self.has(name) { '+' } else { '-' })?;
+        if self.dlss {
+            write!(f, "+dlss")?;
         }
-        write!(f, "+scale{}", self.scale)
+        match self.frames {
+            1 => Ok(()),
+            frames => write!(f, "+frames{frames}"),
+        }
     }
 }
 
@@ -352,6 +397,23 @@ mod tests {
         settings.toggle(0);
         assert_eq!(settings.next_preset(), "low");
         assert!(!Settings::parse("ultra-gtao").unwrap().has("gtao"));
+    }
+
+    #[test]
+    fn dlss_goes_with_every_preset() {
+        let mut settings = Settings::parse("high+dlss+frames4").unwrap();
+        assert!(settings.dlss && settings.frames == 4);
+        assert_eq!(settings.preset(), Some("high"));
+        for text in ["high+dlss+frames4", "low-sun+dlss", "ultra+frames2"] {
+            let settings = Settings::parse(text).unwrap();
+            assert_eq!(Settings::remembered(&settings.to_string()), Some(settings));
+        }
+        settings.next_preset();
+        assert_eq!(settings.to_string(), "ultra+dlss+frames4");
+        assert_eq!(settings, Settings::parse("ultra+frames4+dlss").unwrap());
+        assert_eq!(Settings::parse("low+dlss-dlss"), Settings::parse("low"));
+        assert_eq!(settings.path_traced().frames, 1);
+        assert!(Settings::parse("high+frames7").is_err());
     }
 
     #[test]
