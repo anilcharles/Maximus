@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but lamps, sky, simple leaves, show clusters and hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -397,6 +397,7 @@ in High without demand-driven probes and the two widest grids of probes. Below z
 
 | Setting | outdoor | night | stress | indoor | every-setting |
 |---|---|---|---|---|---|
+| Sun, measured a day later | 1.7 | 0.9 | 0.8 | 0.7 | 1.1 |
 | Sun shadows | 1.8 | 1.2 | 0.8 | 0.9 | 1.1 |
 | GTAO | 0.9 | 0.9 | 0.7 | 1.0 | 1.1 |
 | Bounced light | 3.5 | 1.7 | 2.8 | 1.7 | 1.9 |
@@ -951,10 +952,17 @@ automatic exposure as well. The technique is called `film` and is on in every pr
 
 Many techniques need something in the scene to work on. Before each frame, `src/idle.rs` looks for those that can't change
 the picture, such as fog without `Fog` and `Clouds`, subsurface scattering without skin or wax, or shadows while the sun gives no
-light. They are left out as if they were switched off, and the Render tab says **No effect** beside them, and why. One that had
+light. They are left out as if they were switched off, and the Render tab says **0 ms, no effect** beside them, and why. One that had
 something to do stays until the scene is edited, so that nothing starts anew each time fog comes and goes.
 
 While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
+For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs", or **Not timed yet**.
+Red is the time that a technique takes, and green is the time that it saves.
+
+**Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
+compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets
+warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory keeps the number from the M1 Max.
+On a slow graphics card, or while something else uses it, differences can be chance.
 
 ### Cheaper ambient occlusion and far shadows
 

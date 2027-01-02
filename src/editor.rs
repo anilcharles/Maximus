@@ -61,10 +61,11 @@ use crate::{
     screen_ui::{ScreenAct, ScreenTabs},
     scripts::Builds,
     sculpt_ui::Sculpting,
+    setting_costs::{Gains, Measuring},
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     sound_editor::{SoundAct, SoundFacts},
-    technique_ui::{Costs, Pointed},
+    technique_ui::{Costs, Pointed, Seen},
     templates::Template,
     terrain::Terrain,
     texture_cache::TextureCache,
@@ -575,6 +576,12 @@ pub struct Editor {
     pub idle: Vec<Idle>,
     /// How long techniques take on this computer.
     pub costs: Costs,
+    /// Measures what each technique adds, while it goes on.
+    pub measuring: Option<Measuring>,
+    /// What was seen when that started.
+    pub measured_from: Option<(Seen, Camera)>,
+    /// What that found, and for which scene and picture.
+    pub gains: Option<(Gains, Seen)>,
     /// The samples in the path-traced picture, and how many it will get.
     pub path_samples: Option<(u32, u32)>,
     /// The path-traced picture has all of its samples, but is still being denoised.
@@ -786,6 +793,9 @@ impl Editor {
             can_page_shadows: false,
             idle: Vec::new(),
             costs: Costs::default(),
+            measuring: None,
+            measured_from: None,
+            gains: None,
             path_samples: None,
             is_cleaning: false,
             camera,
@@ -2088,6 +2098,7 @@ impl Editor {
     ) -> Vec<String> {
         self.editing = None;
         self.measured = None;
+        (self.measuring, self.gains) = (None, None);
         self.closed_folders.clear();
         self.renaming = None;
         self.name_new_folder = None;
