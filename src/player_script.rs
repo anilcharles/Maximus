@@ -55,6 +55,8 @@ impl Script for Player {
     fn start(&mut self, me: Object) {
         self.home = me.position();
         camera::follow(me, self.camera_distance, self.camera_height);
+        // Bars and texts of screens can show it.
+        remember("health", self.health);
         let all = me.animations();
         self.idle = animation(&all, &["idle", "stand", "breath"]);
         self.walk = animation(&all, &["walk"]);
@@ -116,6 +118,7 @@ impl Script for Player {
             return;
         }
         self.health -= damage;
+        remember("health", self.health.max(0.0));
         show(format!("Health: {:.0}", self.health.max(0.0)));
         if self.health <= 0.0 {
             if me.collapse() {

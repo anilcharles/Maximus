@@ -189,7 +189,10 @@ impl Editor {
     /// Lets time pass.
     pub fn advance(&mut self, seconds: f32) {
         if self.play == Play::Playing {
-            self.time += seconds;
+            self.overlay.go_on(seconds);
+            if !self.overlay.pauses() {
+                self.time += seconds;
+            }
         }
         if let Some(time) = &mut self.character_time {
             *time += seconds;

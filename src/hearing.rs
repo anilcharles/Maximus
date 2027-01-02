@@ -1628,7 +1628,7 @@ impl Editor {
             clock: clock(),
             following: self.game.as_ref().and_then(Game::following),
         });
-        let paused = self.play == Play::Paused;
+        let paused = self.play == Play::Paused || plays && self.overlay.pauses();
         let mut orders = orders.unwrap_or_default();
         if let Some(around) = around.as_ref().filter(|_| plays || shows) {
             orders.extend(match &self.game {

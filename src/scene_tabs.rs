@@ -510,6 +510,7 @@ impl Editor {
                         self.material_tabs(ui);
                         self.code_tabs(ui);
                         self.cue_tabs(ui);
+                        self.screen_tabs(ui);
                     });
                 });
         });

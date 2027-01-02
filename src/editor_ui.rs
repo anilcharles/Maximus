@@ -34,6 +34,7 @@ use crate::{
     scene_tabs::SceneAct,
     scenery_ui::{look_rows, volume_sections},
     scenes::{self, SCENES},
+    screen_ui::ScreenAct,
     scripts::Start,
     settings::{PRESETS, SCALES, Settings},
     sound_editor::SoundAct,
@@ -148,7 +149,7 @@ impl Editor {
     }
 
     /// What can't be clicked in the full window, because the mouse turns the camera there.
-    fn full_window_notes(&self, ui: &Ui, rect: Rect) {
+    fn full_window_notes(&mut self, ui: &mut Ui, rect: Rect) {
         let (mode, next) = (self.mode().name(), self.mode_after().name());
         let text = match self.game {
             // All other keys are for the game.
@@ -159,6 +160,7 @@ impl Editor {
         label_at(ui, place, Align2::LEFT_TOP, &text);
         self.paint_counters(ui, place + vec2(0.0, 28.0));
         self.paint_game_text(ui, rect);
+        self.show_screens(ui, rect);
     }
 
     /// The frame rate and the memory. A path-traced picture has its samples instead of the frame
@@ -224,6 +226,9 @@ impl Editor {
             self.below_panel(ui);
             return self.cue_workspace(ui);
         }
+        if self.screens.shown.is_some() {
+            return self.screen_workspace(ui);
+        }
         Panel::right("right")
             .default_size(314.0)
             .size_range(250.0..=520.0)
@@ -280,6 +285,7 @@ impl Editor {
         let selected = editable
             && match self.materials.shown {
                 _ if self.codes.shown.is_some() => false,
+                _ if self.screens.shown.is_some() => self.screens.part.is_some(),
                 _ if self.cues.shown.is_some() => {
                     !self.cues.nodes.is_empty() || self.cues.part.is_some()
                 }
@@ -466,6 +472,13 @@ impl Editor {
                 let is_shown = self.cues.shown == Some(id);
                 if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
                     self.sound_act(SoundAct::OpenCue(id));
+                }
+            }
+            for id in self.screens.open.clone() {
+                let name = self.document.screen(id).map(|known| known.name.clone());
+                let is_shown = self.screens.shown == Some(id);
+                if menu_item(ui, &name.unwrap_or_default(), "", is_shown, true) {
+                    self.screen_act(ScreenAct::Open(id));
                 }
             }
             menu_line(ui);
@@ -942,6 +955,7 @@ impl Editor {
         }
         self.screenshot_window(ui, rect);
         self.paint_game_text(ui, rect);
+        self.show_screens(ui, rect);
         if self.play != Play::Stopped {
             let line = rect.with_max_y(rect.top() + 2.0);
             ui.painter().rect_filled(line, 0.0, GO);
@@ -1978,7 +1992,7 @@ impl Editor {
     }
 
     /// The panel at the bottom. Only its tabs are left when it is folded.
-    fn below_panel(&mut self, ui: &mut Ui) {
+    pub fn below_panel(&mut self, ui: &mut Ui) {
         let frame = Frame::new().fill(PANEL).outer_margin(Margin {
             top: 2,
             ..Margin::ZERO
@@ -2035,7 +2049,7 @@ impl Editor {
     }
 
     fn assets(&mut self, ui: &mut Ui) {
-        const FOLDERS: [&str; 10] = ASSET_FOLDERS;
+        const FOLDERS: [&str; 11] = ASSET_FOLDERS;
         // Its folder may be gone after undo.
         let own = match self.example {
             Some(_) => 0,
@@ -2066,6 +2080,9 @@ impl Editor {
                             self.import_items(ui, editable);
                         });
                     }
+                    if matches!(self.folder, 0 | SCREEN_FOLDER) {
+                        self.new_screen_button(ui);
+                    }
                     if ui.button("New Script").clicked() {
                         self.code_act(CodeAct::New(Vec::new(), Start::Script));
                     }
@@ -2090,14 +2107,15 @@ impl Editor {
             ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let document = &self.document;
-                let (materials, images, codes, reusables, sounds) = match self.example {
-                    Some(_) => (0, 0, 0, 0, 0),
+                let (materials, images, codes, reusables, sounds, screens) = match self.example {
+                    Some(_) => (0, 0, 0, 0, 0, 0),
                     None => (
                         document.materials.len(),
                         document.images.len(),
                         document.scripts.len(),
                         document.reusables.len(),
                         document.sounds.len() + document.attenuations.len(),
+                        document.screens.len(),
                     ),
                 };
                 let files = |kind| match self.example {
@@ -2107,9 +2125,10 @@ impl Editor {
                 let (models, skies) = (files(FileKind::Model), files(FileKind::Hdri));
                 let (shapes, scenes) = (SHAPES.len(), SCENES.len() + 1);
                 let all = shapes + models + materials + images + scenes;
-                let all = all + skies + codes + reusables + sounds;
+                let all = all + skies + codes + reusables + sounds + screens;
                 let sizes = [
-                    all, shapes, models, materials, images, skies, codes, reusables, sounds, scenes,
+                    all, shapes, models, materials, images, skies, codes, reusables, sounds,
+                    screens, scenes,
                 ];
                 for (index, name) in FOLDERS.into_iter().enumerate() {
                     let row = Row {
@@ -2204,6 +2223,7 @@ impl Editor {
                     self.material_tiles(ui, &found);
                     self.code_tiles(ui, &found);
                     self.sound_tiles(ui, &found);
+                    self.screen_tiles(ui, &found);
                     let name = scenes::title(V8.id);
                     if matches!(self.folder, 0 | EXAMPLE_FOLDER) && found(&name) {
                         let response = tile(ui, &name, None, true);
@@ -2265,6 +2285,7 @@ impl Editor {
         self.item(ui, "New Material Function", "", editable, command);
         self.new_code_items(ui, editable);
         self.new_sound_items(ui, editable);
+        sub_menu(ui, "New Screen", |ui| self.new_screen_items(ui, editable));
         menu_line(ui);
         self.import_items(ui, editable);
     }
@@ -2403,6 +2424,7 @@ impl Editor {
             Asset::Code(id) => document.script(id)?.file(),
             Asset::Sound(id) => document.sound(id)?.name.clone(),
             Asset::Attenuation(id) => document.attenuation(id)?.name.clone(),
+            Asset::Screen(id) => document.screen(id)?.name.clone(),
             Asset::Reusable(id) => document.reusable(id)?.name.clone(),
             Asset::Group(id) => document.mixer.group(id)?.name.clone(),
             Asset::File(id) => document.file(id)?.name.clone(),
@@ -2432,6 +2454,7 @@ impl Editor {
                     _ if self.waits_to_play.is_some() => "Compiling the code".into(),
                     _ if self.codes.shown.is_some() => self.code_status(),
                     _ if self.cues.shown.is_some() => self.cue_status(),
+                    _ if self.screens.shown.is_some() => self.screen_status(),
                     _ if self.materials.shown.is_some() => self.graph_status().unwrap_or_default(),
                     Some(_) if self.selected.len() > 1 => {
                         count(self.selected.len(), "object") + " selected"
@@ -2480,7 +2503,7 @@ impl Editor {
 }
 
 /// The folders of the assets that are always there.
-pub const ASSET_FOLDERS: [&str; 10] = [
+pub const ASSET_FOLDERS: [&str; 11] = [
     "All",
     "Shapes",
     "Models",
@@ -2490,6 +2513,7 @@ pub const ASSET_FOLDERS: [&str; 10] = [
     "Scripts",
     "Reusable",
     "Sounds",
+    "Screens",
     "Examples",
 ];
 /// Where they are in that list.
@@ -2500,7 +2524,8 @@ pub const SKY_FOLDER: usize = 5;
 pub const CODE_FOLDER: usize = 6;
 pub const REUSABLE_FOLDER: usize = 7;
 pub const SOUND_FOLDER: usize = 8;
-const EXAMPLE_FOLDER: usize = 9;
+pub const SCREEN_FOLDER: usize = 9;
+const EXAMPLE_FOLDER: usize = 10;
 
 pub fn empty(ui: &mut Ui, text: &str) {
     Frame::new()

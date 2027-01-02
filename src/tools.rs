@@ -43,6 +43,7 @@ use crate::{
     scene_tabs::SceneAct,
     scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
     scenes::SCENES,
+    screen_tools::{ChangeScreens, change_screens, screen_asset, shown_screens},
     script_tools::{
         AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, HeldStick, TryGame, add_player,
         change_code, change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
@@ -100,6 +101,8 @@ or a picture with a time to see where things went.
 Large games: remember, recall and count in scripts keep numbers from scene to scene. Make what comes more than once a reusable object with change_reusables, and a scene for each \
 level with change_scenes. A trigger can call next_scene. save_game and load_game keep what is remembered for the next time, me.remember and \
 me.remove_for_good what happened to one object, and keep a record for good.
+
+Menus and health bars: change_screens makes what players see over the game.
 
 Sounds: change_sounds and change_mixer. Nobody can hear them through these tools, so ask the person how \
 they sound.
@@ -318,6 +321,18 @@ const TOOLS: &[Tool] = &[
          from, such as a stream. With around, a sound plays again and again around the camera, such as birds. \
          Scripts play sounds by their name. What isn't named stays as it is. Answers with all sounds and \
          attenuations of the project. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_screens",
+        "Change menus and what is over the game",
+        Changes,
+        ChangeScreens,
+        change_screens,
+        "Makes, changes and deletes screens: main menus, pause menus, health bars and everything else that players see \
+         over the game. A screen has parts (panels, texts, pictures, bars and buttons), which are placed for every \
+         size of window. Texts and bars show what scripts remember, and buttons work with the mouse, the \
+         keys and a controller. Answers with the changed screens, and where each part is drawn in a window of 1920 x 1080. If \
+         anything is wrong, nothing is changed."
     ),
     tool!(
         "change_mixer",
@@ -2445,6 +2460,7 @@ fn get_scene(editor: &mut Editor, given: GetScene) -> Result<Outcome, String> {
         let mut sounds = shown_sounds(&editor.document);
         answer["sounds"] = sounds["sounds"].take();
         answer["attenuations"] = sounds["attenuations"].take();
+        answer["screens"] = shown_screens(editor);
         answer["mixer"] = shown_mixer(&editor.document.mixer);
         answer["folders"] = folders_of(&editor.document);
         answer["reusable_objects"] = shown_reusables(&editor.document);
@@ -2542,7 +2558,9 @@ fn change_folders(editor: &mut Editor, given: ChangeFolders) -> Result<Outcome, 
                             let code = || code_asset(&document, name);
                             let reusable = || reusable_asset(&document, name);
                             let sound = || sound_asset(&document, name);
+                            let screen = || screen_asset(&document, name);
                             let asset = image.or_else(file).or_else(code).or_else(sound);
+                            let asset = asset.or_else(screen);
                             asset.or_else(reusable).ok_or(error)
                         })?;
                         FolderAct::MoveAsset(asset, folder.clone())
@@ -2738,7 +2756,7 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
     }
     let mut ahead = None;
     if given.time.is_some() && given.clip.is_none() && editor.example.is_none() {
-        ahead = Some(play_ahead(editor, time, &given.keys, &given.sticks)?);
+        ahead = Some(play_ahead(editor, time, &given.keys, &given.sticks, &[])?);
     }
     let document = &editor.document;
     let mut moves = None;
@@ -4029,6 +4047,7 @@ fn save_scene(editor: &mut Editor, given: SaveScene) -> Result<Outcome, String> 
 pub mod tests {
     use super::*;
     use crate::file_assets::FileAct;
+    use crate::screen_ui::ScreenAct;
     use crate::sound_editor::SoundAct;
     use crate::{
         code_editor::CodeAct,
@@ -4110,6 +4129,9 @@ pub mod tests {
         // What the person hears in the assets.
         Command::Sound(SoundAct::Listen(_) | SoundAct::OpenCue(_) | SoundAct::CloseCue(_)) => "",
         Command::Sound(_) => "change_sounds",
+        // What the person looks at.
+        Command::Screen(ScreenAct::Open(_) | ScreenAct::Close(_)) => "",
+        Command::Screen(_) => "change_screens",
         // What the person looks at.
         Command::Mixer(MixerAct::Show(_)) => "",
         Command::Mixer(_) => "change_mixer",

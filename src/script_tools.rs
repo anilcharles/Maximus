@@ -96,6 +96,10 @@ pub struct TryGame {
     /// How the sticks of a game controller are held, and when.
     #[serde(default)]
     sticks: Vec<HeldStick>,
+    /// Buttons of screens that are pressed, and when. Scripts are told with game.pressed. What a button does by itself,
+    /// such as opening another screen, doesn't happen here.
+    #[serde(default)]
+    presses: Vec<Press>,
     /// The names of objects whose places at the end are wanted.
     #[serde(default)]
     objects: Vec<String>,
@@ -113,6 +117,16 @@ pub struct Held {
     until: Option<f32>,
     /// How far PadL2 or PadR2 is pulled, from 0 to 1. All the way if left out. From about 0.4 on, it counts as pressed.
     pulled: Option<f32>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Press {
+    screen: String,
+    /// The name of the part, not its text.
+    button: String,
+    /// In seconds since the start of the game.
+    at: f32,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -142,6 +156,8 @@ pub struct Ahead {
     pub time: f32,
     /// The names of the scenes that it went on to.
     went_to: Vec<String>,
+    /// The screens that scripts opened and closed, in order.
+    screens: Vec<String>,
     /// What scripts saved in this time.
     saves: Shared,
     said: Vec<String>,
@@ -169,6 +185,7 @@ pub fn play_ahead(
     time: f32,
     keys: &[Held],
     sticks: &[HeldStick],
+    presses: &[Press],
 ) -> Result<Ahead, String> {
     let keys = keys.iter().map(|held| {
         let known = KEYS.iter().find(|(name, _)| *name == held.key);
@@ -182,6 +199,18 @@ pub fn play_ahead(
         Ok((buttons[0], held.from..until, pulled))
     });
     let keys: Vec<(Button, _, f32)> = keys.collect::<Result<_, _>>()?;
+    for press in presses {
+        let screens = editor.document.screens.iter();
+        let screen = screens.clone().find(|screen| screen.name == press.screen);
+        let parts = screen.map(|screen| screen.all_parts()).unwrap_or_default();
+        let is_it = |part: &&crate::screens::Part| part.is_button() && part.name == press.button;
+        if !parts.iter().any(|part| is_it(part)) {
+            let Press { screen, button, .. } = press;
+            return Err(format!(
+                "There is no button {button:?} in a screen called {screen:?}."
+            ));
+        }
+    }
     let mut build = None;
     if editor.document.has_running_scripts() {
         let found = editor.builds.wait(&editor.document.scripts);
@@ -219,6 +248,7 @@ pub fn play_ahead(
         elsewhere: None,
         time,
         went_to: Vec::new(),
+        screens: Vec::new(),
         saves: saves.clone(),
         said: Vec::new(),
     };
@@ -259,6 +289,13 @@ pub fn play_ahead(
                 game.input.sticks != [[0.0; 2]; 2] || game.input.triggers != [0.0; 2];
         }
         let own = now - began + STEP * 0.5;
+        if let Some(game) = &mut ahead.game {
+            for press in presses {
+                if (now..now + STEP).contains(&press.at) {
+                    game.press(&mut ahead.physics, &press.screen, &press.button);
+                }
+            }
+        }
         // Scripts ask where the camera is, to aim for example.
         if let (Some(game), Some(physics)) = (&mut ahead.game, &ahead.physics)
             && game.moves_camera()
@@ -271,6 +308,12 @@ pub fn play_ahead(
         }
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
         if let Some(game) = &mut ahead.game {
+            for (opens, name) in game.take_screen_orders() {
+                let did = if opens { "opened" } else { "closed" };
+                if ahead.screens.len() < 100 {
+                    ahead.screens.push(format!("{did} {name}"));
+                }
+            }
             let here = now - began;
             for order in game.take_sound_orders() {
                 unheard.follow(game.document(), order, here);
@@ -667,7 +710,13 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     if !(0.0..=LONGEST_FALL).contains(&given.seconds) {
         return Err(format!("The time should be up to {LONGEST_FALL} seconds."));
     }
-    let mut ahead = play_ahead(editor, given.seconds, &given.keys, &given.sticks)?;
+    let mut ahead = play_ahead(
+        editor,
+        given.seconds,
+        &given.keys,
+        &given.sticks,
+        &given.presses,
+    )?;
     let mut answer = json!({});
     let mut things = Vec::new();
     for name in &given.objects {
@@ -721,6 +770,9 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     drop(saves);
     if !ahead.went_to.is_empty() {
         answer["went_on_to"] = ahead.went_to.clone().into();
+    }
+    if !ahead.screens.is_empty() {
+        answer["screens"] = ahead.screens.clone().into();
     }
     Ok(Outcome::Tell(answer))
 }

@@ -194,7 +194,7 @@ impl Stage {
     }
 
     /// The scene where a game was saved. One that was made again has another number, but maybe the name.
-    fn find(&self, game: &saves::SavedGame) -> Option<usize> {
+    pub fn find(&self, game: &saves::SavedGame) -> Option<usize> {
         let same = (0..self.scenes.len()).find(|place| self.number(*place) == game.scene_number);
         same.or_else(|| self.scenes.iter().position(|scene| *scene == game.scene))
     }
@@ -303,6 +303,10 @@ struct Host {
     placed_camera: bool,
     /// How fast the mouse and the stick turn the camera. 1 is as the player chose.
     look_speed: f32,
+    /// Screens to open or close, by their names.
+    screen_orders: Vec<(bool, String)>,
+    /// The names of those that are open.
+    screens: Vec<String>,
     following: Option<Following>,
     said: Vec<(Level, String)>,
     /// Lines of this step, and those that weren't kept.
@@ -390,6 +394,8 @@ impl Module {
             camera,
             placed_camera: false,
             look_speed: 1.0,
+            screen_orders: Vec::new(),
+            screens: Vec::new(),
             following: None,
             said: Vec::new(),
             lines: 0,
@@ -779,6 +785,31 @@ impl Game {
         if !host.placed_camera || host.following.is_some() {
             host.camera = camera;
         }
+    }
+
+    /// What the scripts remember now.
+    pub fn memories(&self) -> &Memories {
+        &self.host().memories
+    }
+
+    pub fn take_screen_orders(&mut self) -> Vec<(bool, String)> {
+        std::mem::take(&mut self.host_mut().screen_orders)
+    }
+
+    pub fn know_screens(&mut self, names: Vec<String>) {
+        self.host_mut().screens = names;
+    }
+
+    /// Tells the scripts that a button of a screen was pressed, also while the game waits.
+    pub fn press(&mut self, physics: &mut Option<Physics>, screen: &str, button: &str) {
+        if self.has_ended() {
+            return;
+        }
+        self.with(physics, |running| {
+            running.store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+            running.write(&format!("{screen}\u{1}{button}"))?;
+            running.call::<(), ()>("maximus_pressed", ())
+        });
     }
 
     pub fn look_speed(&self) -> f32 {
@@ -2096,6 +2127,24 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 host.following = None;
                 host.placed_camera = true;
             }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "screen",
+        |mut caller: Of, what: u32, name: u32, length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let host = caller.data_mut();
+            let opens = what == 0;
+            if what < 2 && host.screen_orders.len() < 100 {
+                host.screens.retain(|open| *open != name);
+                if opens {
+                    host.screens.push(name.clone());
+                }
+                host.screen_orders.push((opens, name));
+                return Ok(0);
+            }
+            Ok(u32::from(host.screens.contains(&name)))
         },
     )?;
     linker.func_wrap(M, "look_speed", |mut caller: Of, speed: f32| {

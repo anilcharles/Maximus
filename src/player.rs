@@ -465,6 +465,10 @@ impl Editor {
     /// Esc, or the window isn't in front any more.
     pub fn open_player_menu(&mut self) {
         let can = self.is_player_busy();
+        // A game can have a menu of its own.
+        if can && (self.overlay.takes_input() || self.open_pause_screen()) {
+            return;
+        }
         if let Some(player) = self.player.as_mut().filter(|_| can) {
             (player.menu, player.row) = (Some(Page::Pause), 0);
             self.play = Play::Paused;
@@ -477,20 +481,31 @@ impl Editor {
         }
     }
 
+    /// The settings, for a screen of the game. Only in an exported one.
+    pub fn open_player_settings(&mut self) -> bool {
+        let Some(player) = &mut self.player else {
+            return false;
+        };
+        (player.menu, player.row) = (Some(Page::Settings), 0);
+        self.play = Play::Paused;
+        true
+    }
+
     fn close_player_menu(&mut self) {
         if let Some(player) = &mut self.player {
             (player.menu, player.row) = (None, 0);
         }
         self.play = Play::Playing;
-        // Without scripts there is only a place to walk through.
-        self.grabbed = self.game.is_some();
-        self.flying = self.game.is_none();
+        // Without scripts there is only a place to walk through. A screen of the game may still be open.
+        self.grab_after_screens(true);
+        self.flying = self.game.is_none() && !self.overlay.takes_input();
     }
 
     /// Goes back one page, or opens the menu.
     pub fn player_esc(&mut self) {
         match self.player.as_mut().and_then(|player| player.menu) {
             _ if self.alert.is_some() => {}
+            None if self.overlay.takes_input() => drop(self.leave_screen()),
             None => self.open_player_menu(),
             Some(Page::Pause) => self.close_player_menu(),
             Some(Page::Settings) => self.press_player_row(Row::Back, 1),
@@ -513,6 +528,8 @@ impl Editor {
         match row {
             Row::Continue => self.close_player_menu(),
             Row::Settings => (player.menu, player.row) = (Some(Page::Settings), 0),
+            // A screen of the game opened the settings, and is still behind them.
+            Row::Back if self.overlay.takes_input() => self.close_player_menu(),
             Row::Back => (player.menu, player.row) = (Some(Page::Pause), 1),
             Row::Quit => self.commands.push(Command::Quit),
             Row::Again => {
@@ -610,6 +627,7 @@ impl Editor {
             }
             ui.painter().image(VIEWPORT, rect, WHOLE, Color32::WHITE);
             self.paint_game_text(ui, rect);
+            self.show_screens(ui, rect);
             if self
                 .player
                 .as_ref()

@@ -1089,6 +1089,9 @@ impl Editor {
     /// Gives the game the mouse in the viewport. Returns true if the camera can be moved with it,
     /// because no script does.
     pub fn play_with_mouse(&mut self, ui: &Ui, response: &Response) -> bool {
+        if self.overlay.takes_input() {
+            return false;
+        }
         let is_playing = self.play == Play::Playing;
         let Some(game) = self.game.as_mut().filter(|_| is_playing) else {
             return true;
@@ -1126,6 +1129,7 @@ impl Editor {
     pub fn game_note(&self) -> Option<&'static str> {
         let game = self.game.as_ref().filter(|_| self.play == Play::Playing)?;
         match self.grabbed {
+            _ if self.overlay.takes_input() => Some("Esc stops the game"),
             true => Some("Esc gives the mouse back"),
             false if game.wants_mouse() => Some("Click to look around with the mouse"),
             false => None,

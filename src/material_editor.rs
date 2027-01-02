@@ -16,8 +16,8 @@ use crate::{
     document::{Document, Shape},
     editor::{Below, Command, Editor, Level, Play},
     editor_ui::{
-        CODE_FOLDER, IMAGE_FOLDER, MATERIAL_FOLDER, MODEL_FOLDER, REUSABLE_FOLDER, SKY_FOLDER,
-        SOUND_FOLDER,
+        CODE_FOLDER, IMAGE_FOLDER, MATERIAL_FOLDER, MODEL_FOLDER, REUSABLE_FOLDER, SCREEN_FOLDER,
+        SKY_FOLDER, SOUND_FOLDER,
     },
     file_assets::FileKind,
     file_window::Purpose,
@@ -136,6 +136,8 @@ pub enum Asset {
     Sound(u32),
     /// How sounds get quieter with the distance.
     Attenuation(u32),
+    /// What players see over the game.
+    Screen(u32),
     /// An object for all scenes.
     Reusable(u32),
     /// A group of the Mixer, which isn't in a folder.
@@ -244,6 +246,7 @@ impl MaterialTabs {
             Asset::Code(id) => document.script(*id).is_some(),
             Asset::Sound(id) => document.sound(*id).is_some(),
             Asset::Attenuation(id) => document.attenuation(*id).is_some(),
+            Asset::Screen(id) => document.screen(*id).is_some(),
             Asset::Reusable(id) => document.reusable(*id).is_some(),
             Asset::Group(id) => document.mixer.group(*id).is_some(),
             Asset::File(id) => document.file(*id).is_some(),
@@ -773,9 +776,10 @@ impl Editor {
             }
             Act::DeleteImage(id) => {
                 let known = self.document.image(id).ok_or("There is no such image.")?;
-                if let Some(material) = self.document.readers(id).first() {
+                let screen = self.document.screens_with_image(id).next();
+                if let Some(user) = self.document.readers(id).first().copied().or(screen) {
                     let name = &known.name;
-                    return Err(format!("{name} can't be deleted: {material} uses it."));
+                    return Err(format!("{name} can't be deleted: {user} uses it."));
                 }
                 self.document.images.retain(|image| image.id != id);
                 self.materials.check(&self.document);
@@ -1087,6 +1091,7 @@ impl Editor {
         self.editing = None;
         self.codes.shown = None;
         self.cues.shown = None;
+        self.screens.shown = None;
         let tabs = &mut self.materials;
         if !tabs.open.contains(&id) {
             tabs.open.push(id);
@@ -1139,6 +1144,7 @@ impl Editor {
             Asset::Sound(_) | Asset::Attenuation(_) if self.folder != 0 => {
                 self.folder = SOUND_FOLDER;
             }
+            Asset::Screen(_) if self.folder != 0 => self.folder = SCREEN_FOLDER,
             Asset::Reusable(_) if self.folder != 0 => self.folder = REUSABLE_FOLDER,
             Asset::File(id) if self.folder != 0 => {
                 let kind = self.document.file(id).map(|file| file.kind);
