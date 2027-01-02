@@ -1330,7 +1330,24 @@ impl Renderer {
                 }
             }
         }
-        self.shared.visibility.update(&self.queue, views);
+        let (has_maps, lamp_sides) = (uniform.lens.z > 0.0, self.lamp_sides);
+        let given = visibility::Foresight {
+            scene: &self.scene,
+            data: &self.shared.data,
+            time: frame.time,
+            camera: frame.camera.position,
+            culls: settings.has("culling"),
+            simplifies: settings.has("lod"),
+            is_drawn: &|view| match view {
+                visibility::CAMERA | visibility::LATE => true,
+                view if view < visibility::FIRST_LAMP_VIEW => has_maps && settings.has("shadows"),
+                view => {
+                    let side = view - visibility::FIRST_LAMP_VIEW;
+                    settings.has("lampshadows") && lamp_sides >> side & 1 == 1
+                }
+            },
+        };
+        self.shared.visibility.update(&self.queue, views, &given);
         self.detail = half_pixel;
         self.moved = Some(Moved {
             camera: frame.camera,
@@ -5717,6 +5734,71 @@ mod tests {
         renderer.known_shadows = None;
         renderer.draw(&canvas.view, &frame, None);
         assert!(still == canvas.read(&gpu).unwrap());
+    }
+
+    /// Draws of nothing are left out, but none that the graphics card needs.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn only_draws_of_nothing_are_left_out() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let canvas = Canvas::new(&gpu, SIZE);
+        // Spread out, small and large, and each with a mesh of its own, like characters.
+        let mut scene = crate::scenes::by_name("night").unwrap();
+        let mut random = 1_u32;
+        let mut next = || {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (random >> 8) as f32 / (1 << 24) as f32
+        };
+        let simplest = scene
+            .meshes
+            .iter()
+            .max_by_key(|mesh| mesh.lods.len())
+            .unwrap();
+        let detailed = crate::mesh::Mesh::clone(simplest);
+        for _ in 0..120 {
+            scene.meshes.push(Arc::new(detailed.clone()));
+            let place = Vec3::new(next() - 0.5, next() * 0.2, next() - 0.5) * 90.0;
+            scene.objects.push(crate::scene::Object {
+                mesh: scene.meshes.len() - 1,
+                transform: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.2 + next() * 3.0),
+                    glam::Quat::from_rotation_y(next() * 6.0),
+                    place,
+                ),
+                ..scene.objects[0].clone()
+            });
+        }
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        for settings in [
+            "none+sun+sky+lights+clusters+culling+lod+shadows+lampshadows",
+            "none+sun+sky+lights+clusters+culling+lod+shadows+lampshadows+occlusion",
+            "none+sun+sky+shadows+lod",
+        ] {
+            for turn in 0..3 {
+                let mut frame = Frame {
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, turn as f32)
+                };
+                let way =
+                    Vec3::from_array([[1.0, 0.0, 0.3], [-0.4, 0.0, 1.0], [0.0, -1.0, 0.1]][turn]);
+                frame.camera =
+                    Camera::new(Vec3::new(2.0, 3.0, 2.0), Vec3::new(2.0, 3.0, 2.0) + way);
+                renderer.draw(&canvas.view, &frame, None);
+                let lamps = (0..lamp_shadows::VIEWS)
+                    .filter(|side| renderer.lamp_sides >> side & 1 == 1)
+                    .map(|side| visibility::FIRST_LAMP_VIEW + side);
+                let mut views: Vec<usize> = (0..visibility::FIRST_LAMP_VIEW).collect();
+                if settings.contains("lampshadows") {
+                    views.extend(lamps);
+                }
+                let [kept, all] = renderer.shared.visibility.check_foreseen(&gpu, &views);
+                println!("{settings}, {turn}: {kept} of {all} draws");
+                assert!(
+                    !settings.contains("culling") || kept * 4 < all,
+                    "{kept} of {all}"
+                );
+            }
+        }
     }
 
     /// On a Mac, rays hit a character's last shape until the next one is ready beside it.

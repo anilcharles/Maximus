@@ -1298,7 +1298,7 @@ graphics memory are as before.
 
 Compressing takes about 0.2 s for each texture of 2048×2048 with 4 cores, and about four times as long
 for the largest, 4096×4096. The result is kept in a file, so that only
-happens the first time: after that, the five models take 0.6 s. The files take 2 GiB at most, and the
+happens the first time: after that, the five models take 0.6 s. The files take 8 GiB at most, and the
 ones that weren't used for the longest time are deleted first. **The speed on the M1 Max is not measured yet.**
 
 ### Rejected or not tested

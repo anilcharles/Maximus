@@ -7,13 +7,14 @@
 use std::{collections::HashMap, ops::Range};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use wgpu::BufferUsages as Usage;
 
 use crate::{
     gfx, lamp_shadows,
     mesh::MAX_LODS,
     profiler::Profiler,
+    scene::Scene,
     scene_data::{Repeated, SceneData},
     shadows::CASCADES,
 };
@@ -88,6 +89,120 @@ pub struct Visibility {
     pipeline: wgpu::ComputePipeline,
     late: wgpu::ComputePipeline,
     lists: Lists,
+    foreseen: Foreseen,
+}
+
+/// A batch with more objects is always drawn: finding out would take longer.
+const FEW: usize = 8;
+
+/// What can't be in a view, found out on the processor. In a crowd everyone has meshes of their own, so
+/// most draws would be of nothing, and writing them down took more time than anything else.
+#[derive(Default)]
+struct Foreseen {
+    /// Around each object of the batches with only a few.
+    balls: Vec<Ball>,
+    /// For each view, and in it for each batch, a bit for each version that could be drawn. Empty if
+    /// nothing is known.
+    wanted: Vec<u16>,
+    simplifies: bool,
+}
+
+struct Ball {
+    batch: usize,
+    center: Vec3,
+    radius: f32,
+    scale: f32,
+}
+
+/// What `Visibility::update` needs to know to leave out draws.
+pub struct Foresight<'a> {
+    pub scene: &'a Scene,
+    pub data: &'a SceneData,
+    pub time: f32,
+    pub camera: Vec3,
+    pub culls: bool,
+    pub simplifies: bool,
+    pub is_drawn: &'a dyn Fn(usize) -> bool,
+}
+
+/// The versions that could be chosen if an error of `allowed` can't be seen. The graphics card can come to
+/// a slightly different number.
+fn versions(data: &SceneData, batch: usize, allowed: f32) -> u16 {
+    let lods = &data.meshes[data.batches[batch].mesh].lods;
+    let simplest = |allowed: f32| lods.iter().rposition(|(_, error)| *error <= allowed);
+    let [first, last] = [0.98, 1.02].map(|part| simplest(allowed * part).unwrap_or(0));
+    (first..=last).fold(0, |bits, lod| bits | 1 << lod)
+}
+
+/// All versions of every batch whose balls aren't known, and none of the others.
+fn unknown(data: &SceneData, balls: &[Ball]) -> Vec<u16> {
+    let mut wanted = vec![u16::MAX; data.batches.len()];
+    for ball in balls {
+        wanted[ball.batch] = 0;
+    }
+    wanted
+}
+
+impl Foreseen {
+    fn new(given: &Foresight, views: &[(Mat4, [f32; 2]); VIEWS]) -> Self {
+        let Foresight { scene, data, .. } = *given;
+        let mut balls = Vec::new();
+        for (batch, own) in data.batches.iter().enumerate() {
+            let objects = own.objects.start as usize..own.objects.end as usize;
+            let mesh = &data.meshes[own.mesh];
+            let Some(objects) = scene.objects.get(objects) else {
+                return Self::default();
+            };
+            let is_known = objects.len() <= FEW
+                && mesh.repeated.is_none()
+                // The wind moves it further than the ball around it.
+                && objects.iter().all(|object| object.sway <= 0.0);
+            if !is_known {
+                continue;
+            }
+            balls.extend(objects.iter().map(|object| {
+                let place = object.transform_at(given.time);
+                let axes = [place.x_axis, place.y_axis, place.z_axis];
+                let scale = axes.map(|axis| axis.truncate().length());
+                let scale = scale.into_iter().fold(0.0, f32::max);
+                Ball {
+                    batch,
+                    center: place.transform_point3(mesh.center),
+                    radius: mesh.radius * scale * 1.001 + 0.001,
+                    scale,
+                }
+            }));
+        }
+        let none = unknown(data, &balls);
+        let mut wanted = Vec::with_capacity(VIEWS * none.len());
+        for (view, (view_projection, [per_meter, always])) in views.iter().enumerate() {
+            let first = wanted.len();
+            if !(given.is_drawn)(view) {
+                wanted.resize(first + none.len(), u16::MAX);
+                continue;
+            }
+            wanted.extend_from_slice(&none);
+            let planes = planes(*view_projection);
+            for ball in &balls {
+                let center = ball.center.extend(1.0);
+                let is_outside = |plane: &Vec4| plane.dot(center) < -ball.radius;
+                if given.culls && planes.iter().any(is_outside) {
+                    continue;
+                }
+                let distance = (ball.center.distance(given.camera) - ball.radius).max(0.0);
+                let allowed = (per_meter * (distance + 0.01) + always) / ball.scale;
+                wanted[first + ball.batch] |= match given.simplifies {
+                    true => versions(data, ball.batch, allowed),
+                    false => 1,
+                };
+            }
+        }
+        Self {
+            balls,
+            wanted,
+            simplifies: given.simplifies,
+        }
+    }
 }
 
 /// The lists of visible objects, which depend on what is in the scene.
@@ -359,6 +474,7 @@ impl Visibility {
             views,
             pipeline,
             late: gfx::compute_pipeline(device, "cull late", &module, "find_late"),
+            foreseen: Foreseen::default(),
         }
     }
 
@@ -370,11 +486,13 @@ impl Visibility {
         data: &SceneData,
     ) {
         self.lists = Lists::new(device, &self.pipeline, &self.views, frame_buffer, data);
+        self.foreseen = Foreseen::default();
     }
 
     /// Call when meshes are somewhere else in the same buffers.
     pub fn meshes_moved(&mut self, queue: &wgpu::Queue, data: &SceneData) {
         self.lists.find_meshes(data);
+        self.foreseen = Foreseen::default();
         let draws = bytemuck::cast_slice(&self.lists.empty_draws);
         queue.write_buffer(&self.lists.draw_buffer, 0, draws);
     }
@@ -417,7 +535,13 @@ impl Visibility {
 
     /// Each view has the largest error that can't be seen in it: for each meter from the
     /// camera, and in addition to that.
-    pub fn update(&self, queue: &wgpu::Queue, views: [(Mat4, [f32; 2]); VIEWS]) {
+    pub fn update(
+        &mut self,
+        queue: &wgpu::Queue,
+        views: [(Mat4, [f32; 2]); VIEWS],
+        given: &Foresight,
+    ) {
+        self.foreseen = Foreseen::new(given, &views);
         let views: [ViewData; VIEWS] = std::array::from_fn(|view| {
             let (view_projection, [per_meter, always]) = views[view];
             ViewData {
@@ -500,6 +624,29 @@ impl Visibility {
         counts
     }
 
+    /// How many draws are written down for the views that are drawn, and how many there would be without
+    /// `Foreseen`. Fails if one is left out that the graphics card found something for.
+    #[cfg(test)]
+    pub fn check_foreseen(&self, gpu: &crate::gpu::Gpu, views: &[usize]) -> [usize; 2] {
+        let numbers = gfx::read_numbers(gpu, &self.lists.draw_buffer);
+        let batches = self.lists.batch_draws.len();
+        let mut counts = [0; 2];
+        for &view in views {
+            for (batch, own) in self.lists.batch_draws.iter().enumerate() {
+                let wanted = self.foreseen.wanted[view * batches + batch];
+                for (lod, draw) in own.whole.clone().enumerate() {
+                    let is_wanted = wanted >> lod & 1 == 1;
+                    counts[0] += usize::from(is_wanted);
+                    counts[1] += 1;
+                    let at = (view * self.lists.draws_per_view + draw) * DRAW_LENGTH;
+                    let found = numbers[at + 1];
+                    assert!(is_wanted || found == 0, "view {view}, batch {batch}, {lod}");
+                }
+            }
+        }
+        counts
+    }
+
     /// Draws the visible objects of a view. `choose` picks which meshes to draw.
     pub fn draw(
         &self,
@@ -509,19 +656,43 @@ impl Visibility {
         choose: impl Fn(&crate::scene_data::Batch) -> bool,
     ) {
         let first = view * self.lists.draws_per_view;
-        self.draw_from(pass, data, (&self.lists.draw_buffer, first), true, choose);
+        let batches = data.batches.len();
+        let wanted = (self.foreseen.wanted).get(view * batches..(view + 1) * batches);
+        let draws = (&self.lists.draw_buffer, first);
+        self.draw_from(pass, data, draws, true, wanted, choose);
     }
 
-    /// The same with other draws, in the order of `empty_draws`, that start at `first_draw`.
+    /// The versions of each batch that a view can need, for `draw_with`. `find` says for a ball which
+    /// errors can't be seen where it is in the view.
+    pub fn foresee(
+        &self,
+        data: &SceneData,
+        find: impl Fn(Vec3, f32, &mut dyn FnMut(f32)),
+    ) -> Vec<u16> {
+        let mut wanted = unknown(data, &self.foreseen.balls);
+        for ball in &self.foreseen.balls {
+            find(ball.center, ball.radius, &mut |allowed| {
+                wanted[ball.batch] |= match self.foreseen.simplifies {
+                    true => versions(data, ball.batch, allowed / ball.scale),
+                    false => 1,
+                };
+            });
+        }
+        wanted
+    }
+
+    /// The same with other draws, in the order of `empty_draws`, that start at `first_draw`. `wanted` is
+    /// from `foresee`.
     pub fn draw_with(
         &self,
         pass: &mut wgpu::RenderPass,
         data: &SceneData,
         draws: &wgpu::Buffer,
         first_draw: usize,
+        wanted: Option<&[u16]>,
         choose: impl Fn(&crate::scene_data::Batch) -> bool,
     ) {
-        self.draw_from(pass, data, (draws, first_draw), false, choose);
+        self.draw_from(pass, data, (draws, first_draw), false, wanted, choose);
     }
 
     fn draw_from(
@@ -530,13 +701,20 @@ impl Visibility {
         data: &SceneData,
         (draws, first_draw): (&wgpu::Buffer, usize),
         copies: bool,
+        wanted: Option<&[u16]>,
         choose: impl Fn(&crate::scene_data::Batch) -> bool,
     ) {
         pass.set_vertex_buffer(0, data.vertices.slice(..));
         pass.set_index_buffer(data.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (batch, own) in data.batches.iter().zip(&self.lists.batch_draws) {
-            if choose(batch) {
+        let batches = data.batches.iter().zip(&self.lists.batch_draws);
+        for (index, (batch, own)) in batches.enumerate() {
+            let wanted = wanted.map_or(u16::MAX, |wanted| wanted[index]);
+            if wanted != 0 && choose(batch) {
                 for draw in own.drawn(copies) {
+                    let lod = draw - own.whole.start;
+                    if own.whole.contains(&draw) && wanted >> lod & 1 == 0 {
+                        continue;
+                    }
                     let offset = (first_draw + draw) * DRAW_LENGTH * 4;
                     pass.draw_indexed_indirect(draws, offset as u64);
                 }
