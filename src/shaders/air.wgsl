@@ -136,8 +136,9 @@ fn light_cells(@builtin(global_invocation_id) id: vec3u) {
             here += sun * sun_reaches(position, 0.0)
                 * spread(dot(direction, frame.sun_direction.xyz), 0.6);
         }
-        if uses(USE_LIGHTS) {
-            here += lamps_light(uv, position, direction, distance);
+        // Each lamp takes as long as the sun, so they get half of the samples: two opposite corners.
+        if uses(USE_LIGHTS) && (i == 0u || i == 3u) {
+            here += 2.0 * lamps_light(uv, position, direction, distance);
         }
         light += here * thick;
         density += thick;
