@@ -84,6 +84,7 @@ const ONE_LEVEL: &str =
 const NO_SHAPES: &str = "Its shape keys, such as those of a face, are left out.";
 const SEE_THROUGH: &str = "Its see-through parts are either solid or left out.";
 const NO_GLOW: &str = "Its glow is left out.";
+const NO_GLOW_IMAGES: &str = "The images of what glows are left out.";
 const NO_TRIANGLES: &str = "it has no triangles";
 
 /// Says once that something in a file is not shown.
@@ -160,7 +161,7 @@ impl Image {
         let mut levels = vec![image.into_raw()];
         let mut size = size as usize;
         while size > 1 {
-            let next = halved(&levels[levels.len() - 1], size, is_color);
+            let next = halved(&levels[levels.len() - 1], size, is_color, cutoff > 0.0);
             levels.push(next);
             size /= 2;
         }
@@ -326,23 +327,34 @@ fn keep_solid(pixels: &mut [u8], cutoff: f32, solid: f32) {
     }
 }
 
-/// The average of every 2 x 2 pixels.
-fn halved(pixels: &[u8], size: usize, is_color: bool) -> Vec<u8> {
+/// The average of every 2 x 2 pixels. If the image has holes, what color they have counts for nothing:
+/// it is often black, and would make leaves darker in the distance.
+fn halved(pixels: &[u8], size: usize, is_color: bool, has_holes: bool) -> Vec<u8> {
     let half = size / 2;
     let mut out = Vec::with_capacity(half * half * 4);
     for y in 0..half {
         for x in 0..half {
+            let four = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dy]| {
+                let first = ((y * 2 + dy) * size + x * 2 + dx) * 4;
+                [0, 1, 2, 3].map(|channel| f32::from(pixels[first + channel]))
+            });
             for channel in 0..4 {
-                let at = |dx, dy| {
-                    let value = pixels[((y * 2 + dy) * size + x * 2 + dx) * 4 + channel];
-                    f32::from(value)
+                let weights = four.map(|pixel| match has_holes && channel < 3 {
+                    true => pixel[3] + 0.001,
+                    false => 1.0,
+                });
+                let average = |value: fn(f32) -> f32| {
+                    let parts = four.iter().zip(weights);
+                    let sum: f32 = parts
+                        .map(|(pixel, weight)| value(pixel[channel]) * weight)
+                        .sum();
+                    sum / weights.iter().sum::<f32>()
                 };
-                let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
                 // Light adds up, and the numbers of a color are close to its square root.
                 out.push(if is_color {
-                    (four.iter().map(|v| v * v).sum::<f32>() / 4.0).sqrt() + 0.5
+                    average(|v| v * v).sqrt() + 0.5
                 } else {
-                    four.iter().sum::<f32>() / 4.0 + 0.5
+                    average(|v| v) + 0.5
                 } as u8);
             }
         }
@@ -401,6 +413,22 @@ fn dull(material: &gltf::Material) -> f32 {
         .and_then(|color| color.iter().map(number).reduce(f64::max))
         .unwrap_or(1.0);
     (1.0 - factor * brightest).clamp(0.0, 1.0) as f32
+}
+
+/// How brightly it glows, by color. Its strength is in an extension, and is 1 without that.
+fn glow(material: &gltf::Material) -> Vec3 {
+    Vec3::from(material.emissive_factor()) * material.emissive_strength().unwrap_or(1.0)
+}
+
+/// If it becomes something that glows, which has neither a color of its own nor images. What only
+/// glimmers stays as it is, and so does what has images of its color or of where it glows.
+fn glows(material: &gltf::Material) -> bool {
+    let surface = material.pbr_metallic_roughness();
+    let has_image = surface
+        .base_color_texture()
+        .or(material.emissive_texture())
+        .is_some();
+    !has_image && glow(material).max_element() >= 0.1
 }
 
 /// If images say where `translucent` and `dull` apply. Without them, that is everywhere.
@@ -481,6 +509,11 @@ impl Known<'_> {
             )?,
             cutoff,
         };
+        if glows(material) {
+            let glow = glow(material);
+            let strength = glow.max_element();
+            return Ok(Material::glowing(glow / strength, strength));
+        }
         Ok(Material {
             color: Vec3::new(r, g, b),
             roughness: surface.roughness_factor(),
@@ -566,7 +599,11 @@ impl Model {
                             "Its images of what shines through or mirrors less are left out.",
                         );
                     }
-                    if material.emissive_factor() != [0.0; 3] {
+                    if material.emissive_texture().is_some()
+                        && material.emissive_factor() != [0.0; 3]
+                    {
+                        note(&mut notes, NO_GLOW_IMAGES);
+                    } else if glow(&material) != Vec3::ZERO && !glows(&material) {
                         note(&mut notes, NO_GLOW);
                     }
                     if primitive.morph_targets().next().is_some() {
@@ -1291,6 +1328,37 @@ pub mod tests {
     }
 
     #[test]
+    fn what_glows_keeps_its_color_and_strength() {
+        let path = write_square("glow", [0, 1, 2, 0, 2, 3]);
+        let plain = fs::read_to_string(&path).unwrap();
+        let read = |extra: &str, keeps_image: bool| {
+            let image = r#""baseColorTexture": {"index": 0},"#;
+            let start = r#""materials": [{"#;
+            let text = plain.replace(start, &format!("{start}{extra}, "));
+            let text = if keeps_image {
+                text
+            } else {
+                text.replace(image, "")
+            };
+            fs::write(&path, text).unwrap();
+            let model = Model::open(&path, None).unwrap();
+            let material = model.pieces[0].parts[0].1;
+            (material.color, material.emission, model.notes)
+        };
+        let lamp = r#""emissiveFactor": [1, 0.5, 0.25], "extensions":
+            {"KHR_materials_emissive_strength": {"emissiveStrength": 8}}"#;
+        assert_eq!(read(lamp, false), (Vec3::new(1.0, 0.5, 0.25), 8.0, vec![]));
+        let sign = r#""emissiveFactor": [0, 0.5, 0]"#;
+        assert_eq!(read(sign, false), (Vec3::Y, 0.5, vec![]));
+        assert_eq!(read(sign, true), (Vec3::ONE, 0.0, vec![NO_GLOW]));
+        let faint = r#""emissiveFactor": [0.01, 0, 0]"#;
+        assert_eq!(read(faint, false), (Vec3::ONE, 0.0, vec![NO_GLOW]));
+        let image = r#""emissiveFactor": [1, 1, 1], "emissiveTexture": {"index": 0}"#;
+        assert_eq!(read(image, false), (Vec3::ONE, 0.0, vec![NO_GLOW_IMAGES]));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn files_beside_a_model_are_known() {
         assert_eq!(
             without_percents("my%20wood%2Fa%c3%a4.png"),
@@ -1349,6 +1417,19 @@ pub mod tests {
         assert!(Model::open(&path, None).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
         assert!(Model::open(&path, None).is_err());
+    }
+
+    #[test]
+    fn holes_do_not_darken_leaves() {
+        // One green pixel next to three black ones that are cut out.
+        let mut pixels = [0; 16];
+        pixels[..4].copy_from_slice(&[40, 200, 60, 255]);
+        assert_eq!(halved(&pixels, 2, true, true)[..3], [40, 200, 60]);
+        // Without holes, all four count.
+        assert_eq!(halved(&pixels, 2, true, false)[..3], [20, 100, 30]);
+        // Nothing but holes stays as it is.
+        let holes = [10, 20, 30, 0].repeat(4);
+        assert_eq!(halved(&holes, 2, true, true), [10, 20, 30, 0]);
     }
 
     #[test]

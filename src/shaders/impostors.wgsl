@@ -21,7 +21,7 @@ const MARGIN = 1.06;
 @group(0) @binding(1) var<storage, read> objects: array<Object>;
 @group(0) @binding(2) var<storage, read> materials: array<Material>;
 @group(0) @binding(3) var<storage, read> impostors: array<Impostor>;
-@group(0) @binding(4) var<storage, read> stand_ins: array<u32>;
+@group(0) @binding(4) var<storage, read> stand_ins: array<StandIn>;
 @group(0) @binding(5) var<uniform> view: View;
 @group(0) @binding(6) var<storage, read_write> count: Count;
 @group(0) @binding(7) var<storage, read_write> found: array<u32>;
@@ -45,14 +45,14 @@ struct Count {
 
 @compute @workgroup_size(64)
 fn choose(@builtin(global_invocation_id) id: vec3u) {
-    if id.x >= arrayLength(&objects) || stand_ins[id.x] == 0u {
+    if id.x >= arrayLength(&objects) || stand_ins[id.x].impostor == 0u {
         return;
     }
     let object = objects[id.x];
-    let impostor = impostors[stand_ins[id.x] - 1u];
+    let impostor = impostors[stand_ins[id.x].impostor - 1u];
     let center = transform_point(object.model, impostor.center);
     let radius = impostor.radius * largest_scale(object.model);
-    if !is_impostor(stand_ins[id.x], center, radius) {
+    if !is_impostor(stand_ins[id.x].impostor, center, radius) {
         return;
     }
     if uses(USE_CULLING) {
@@ -84,7 +84,7 @@ fn vs_main(
 ) -> VertexOutput {
     let number = chosen[instance];
     let object = objects[number];
-    let impostor = impostors[stand_ins[number] - 1u];
+    let impostor = impostors[stand_ins[number].impostor - 1u];
     let center = transform_point(object.model, impostor.center);
     let radius = impostor.radius * largest_scale(object.model);
     let to_camera = frame.camera_position.xyz - center;
@@ -152,7 +152,7 @@ fn noise(pixel: vec2f) -> f32 {
 @fragment
 fn fs_main(in: VertexOutput) -> FragmentOutput {
     let object = objects[in.object];
-    let impostor = impostors[stand_ins[in.object] - 1u];
+    let impostor = impostors[stand_ins[in.object].impostor - 1u];
     let ray = in.at - in.eye;
     let edge = 0.5 * exp2(ceil(in.level)) / f32(IMPOSTOR_TILE);
     var color = vec4f(0.0);
