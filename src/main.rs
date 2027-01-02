@@ -60,6 +60,7 @@ mod icons;
 mod idle;
 mod impostors;
 mod install;
+mod instancing;
 mod lamp_shadows;
 mod last_light;
 mod lens;

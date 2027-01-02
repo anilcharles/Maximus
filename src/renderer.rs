@@ -34,7 +34,7 @@ use crate::{
     rays::World,
     reflections::{self, Reflections},
     scene::{Scene, Sky},
-    scene_data::{Edit, SceneData},
+    scene_data::{Edit, Keeping, SceneData},
     settings::{Settings, TECHNIQUES},
     shadows::{self, Shadows},
     sky::Look,
@@ -718,13 +718,13 @@ impl Renderer {
         }
     }
 
-    /// Keeps detailed meshes only where they are needed, or all of them. Returns true if that is a
-    /// change, which is like an edit that returned `Edit::ReplacedMeshes`.
-    pub fn stream(&mut self, on: bool) -> bool {
-        if self.shared.data.streams() == on {
+    /// Changes what of the meshes is in memory. Returns true if that is a change, which is like an
+    /// edit that returned `Edit::ReplacedMeshes`.
+    pub fn keep(&mut self, keeping: Keeping) -> bool {
+        if self.shared.data.keeping() == keeping {
             return false;
         }
-        self.shared.data.set_streams(on);
+        self.shared.data.set_keeping(keeping);
         let empty = Scene::new("", |_| unreachable!("never drawn"), self.scene.path);
         let scene = std::mem::replace(&mut self.scene, empty);
         self.scene.graphs = scene.graphs.clone();
@@ -2529,6 +2529,7 @@ fn bind_gbuffer(
             (1, shared.data.objects.as_entire_binding()),
             (2, shared.data.materials.as_entire_binding()),
             (3, shared.visibility.visible()),
+            (13, shared.visibility.copies()),
             (4, shared.data.uvs.as_entire_binding()),
             (8, shared.data.parameters.as_entire_binding()),
             (9, shared.data.vertices.as_entire_binding()),
@@ -2835,6 +2836,7 @@ mod tests {
         animation::{Clip, Easing, Key, Moves, Property, Track},
         camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
+        instancing::tests::repeating_crown,
         material_graph::{Blend, Graph, Kind, Shading, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
         path_settings::{Method, PathSettings},
@@ -6228,7 +6230,7 @@ mod tests {
         let [mut whole, mut streamed] =
             [0; 2].map(|_| Renderer::new(&gpu, row_of_balls(), picture::FORMAT, SIZE));
         let everything = whole.data().mesh_memory();
-        assert!(streamed.stream(true) && !streamed.stream(true));
+        assert!(streamed.keep(Keeping::Near) && !streamed.keep(Keeping::Near));
         let memory = streamed.data().mesh_memory();
         println!("memory in path tracer: {everything}, streamed {memory}");
         assert!(memory < everything * 7 / 10);
@@ -6278,7 +6280,7 @@ mod tests {
             assert!(is_whole.len() < 55, "at {z}: {}", is_whole.len());
         }
         assert!(seen.len() > 30, "{}", seen.len());
-        assert!(streamed.stream(false));
+        assert!(streamed.keep(Keeping::Everything));
         assert!(draw(&mut streamed, 5.0, false) == draw(&mut whole, 5.0, false));
         // Bounced light reads what its rays hit from the meshes.
         let [expected, found] =
@@ -6286,6 +6288,119 @@ mod tests {
         let difference = expected.difference(&found);
         println!("with bounced light after streaming in path tracer: {difference}");
         assert!(difference < 0.5, "{difference}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn trees_of_copies_look_like_whole_ones() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let mut scene = crate::scenes::by_name("demo").unwrap();
+        let plane = scene.objects.iter().position(|object| object.mesh == 1);
+        let ground = scene.objects.swap_remove(plane.unwrap());
+        scene.objects = vec![ground];
+        let leaves = scene.material(crate::scene::Material::plain([0.1, 0.5, 0.1], 0.6));
+        let glass = scene.material(crate::scene::Material {
+            see_through: true,
+            ..crate::scene::Material::plain([0.9; 3], 0.1)
+        });
+        let crowns =
+            [(3, 120), (4, 200), (3, 130)].map(|(twigs, copies)| repeating_crown(twigs, copies));
+        let crowns = crowns.map(|crown| scene.mesh(crown.with_lods()));
+        for number in 0..24 {
+            let place = Vec3::new(
+                (number % 6) as f32 * 7.0 - 17.0,
+                0.5,
+                (number / 6) as f32 * -9.0,
+            );
+            let turn = glam::Quat::from_rotation_y(number as f32);
+            let place = Mat4::from_rotation_translation(turn, place);
+            scene.add(crowns[number % 2], leaves, place).sway = 0.3;
+        }
+        // What is see-through stays one mesh.
+        scene.add(
+            crowns[2],
+            glass,
+            Mat4::from_translation(Vec3::new(-4.5, 0.5, 0.0)),
+        );
+        let far = scene.clone();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut look = |settings: &str| {
+            renderer.previous = None;
+            renderer.number = 0;
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(-3.0, 2.0, 4.0), Vec3::new(-2.0, 1.8, 0.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.keep(Keeping::of(&frame.settings));
+            // Occlusion culling looks at the frame before.
+            for _ in 0..2 {
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            let memory = renderer.data().mesh_memory();
+            let counts = renderer.shared.visibility.counts(&gpu);
+            (canvas.read(&gpu).unwrap(), memory, counts)
+        };
+        let base = "none+sun+sky+lights+lampshadows+shadows+culling+scale100";
+        for more in [
+            "",
+            "+lod",
+            "+lod+occlusion",
+            "+lod+wind",
+            "+lod+virtualshadows",
+            "+lod+gi",
+        ] {
+            let more = match more {
+                "+lod+gi" if !gpu_traces(&gpu) => continue,
+                more => more,
+            };
+            let (whole, all, whole_counts) = look(&format!("{base}{more}"));
+            let (copies, once, counts) = look(&format!("{base}{more}+hierarchicalinstancing"));
+            let difference = whole.difference(&copies);
+            println!(
+                "path tracer {more}: {difference}, {all} to {once}, {whole_counts:?} {counts:?}"
+            );
+            save_for_a_look(&whole, &format!("copies{more}-without"));
+            save_for_a_look(&copies, &format!("copies{more}-with"));
+            assert!(once * 3 < all * 2, "{all} to {once}");
+            assert_eq!(whole_counts[0], counts[0]);
+            assert!(difference < 1.0, "{more}: {difference}");
+        }
+        let repeated = |mesh: &crate::scene_data::MeshRange| mesh.repeated.is_some();
+        assert_eq!(
+            renderer
+                .data()
+                .meshes
+                .iter()
+                .filter(|mesh| repeated(mesh))
+                .count(),
+            2
+        );
+
+        // Flat pictures are taken once, so each needs a renderer that has none.
+        let [whole, copies] = ["", "+hierarchicalinstancing"].map(|more| {
+            let mut renderer = Renderer::new(&gpu, far.clone(), picture::FORMAT, size);
+            let settings = format!("none+sun+sky+lod+culling+impostors+scale100{more}");
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 30.0, 130.0), Vec3::ZERO),
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.keep(Keeping::of(&frame.settings));
+            renderer.draw(&canvas.view, &frame, None);
+            let count = renderer
+                .shared
+                .impostors
+                .as_ref()
+                .map(|flat| flat.count(&gpu));
+            assert!(count >= Some(24), "{count:?}");
+            canvas.read(&gpu).unwrap()
+        });
+        let difference = whole.difference(&copies);
+        println!("path tracer flat: {difference}");
+        assert!(difference < 0.2, "{difference}");
     }
 
     fn gpu_traces(gpu: &Gpu) -> bool {
