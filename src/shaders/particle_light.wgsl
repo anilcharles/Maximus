@@ -47,7 +47,7 @@ fn light_up(@builtin(global_invocation_id) id: vec3u) {
             if away >= light.range || away < 1e-4 {
                 continue;
             }
-            let found = light.color * falloff(max(away, item.radius * 0.5 + 0.05), light.range) * 0.5;
+            let found = lamp_in_air(light, item.position, max(away, item.radius * 0.5 + 0.05)) * 0.5;
             if max(found.r, max(found.g, found.b)) > 0.002 {
                 around += found * is_free(item.position, way / away, away - light.size);
             }

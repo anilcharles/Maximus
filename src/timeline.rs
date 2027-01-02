@@ -8,7 +8,7 @@ use glam::Vec3;
 
 use crate::{
     animation::{Easing, Key, LONGEST, Moves, Property, STEP, Track, snapped_time},
-    document::{Object, Shape},
+    document::{LightType, Object, Shape},
     editor::{Below, Command, Editor, Play},
     editor_ui::{COMMAND, shape_icon},
     icons,
@@ -342,7 +342,13 @@ impl Editor {
                 if properties.is_empty() {
                     properties.push(Property::Location);
                     properties.extend(match object.shape {
-                        Shape::Lamp => &[Property::Power][..],
+                        Shape::Lamp => match object.light_type {
+                            LightType::Point => &[Property::Power][..],
+                            LightType::Spot => &[Property::Rotation, Property::Power],
+                            LightType::Rectangle => {
+                                &[Property::Rotation, Property::Scale, Property::Power]
+                            }
+                        },
                         _ => &[Property::Rotation, Property::Scale],
                     });
                 }

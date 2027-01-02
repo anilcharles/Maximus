@@ -439,6 +439,8 @@ pub struct Renderer {
     voxelized: bool,
     /// The half a pixel of the last frame, as a length for each meter from the camera.
     detail: f32,
+    /// One bit for each side of the lamps with shadow maps, if light goes there.
+    lamp_sides: u32,
     /// Clusters and impostors are made in the background, and whole meshes are drawn until they are there.
     /// Otherwise a frame waits for them.
     pub builds_in_background: bool,
@@ -606,6 +608,7 @@ impl Renderer {
             flat: false,
             voxelized: false,
             detail: 0.0,
+            lamp_sides: 0,
             builds_in_background: false,
             bends_in_turns: false,
             loads_in_background: false,
@@ -1309,8 +1312,10 @@ impl Renderer {
             *view = (from_sun, [0.0, texel]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
-        for (sides, lamp) in sides.zip(shadowed_lamps) {
+        self.lamp_sides = 0;
+        for (place, (sides, lamp)) in sides.zip(shadowed_lamps).enumerate() {
             if let Some(lamp) = lamps.get(lamp as usize) {
+                self.lamp_sides |= lamp_shadows::lit_sides(lamp) << (place * FACES);
                 for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
                     // As detailed as the camera sees it, so that shadows fit what casts them.
                     *view = (from_lamp, [half_pixel, 0.0]);
@@ -1607,10 +1612,10 @@ impl Renderer {
         let wants_maps = !many_lights || self.targets.air.is_some();
         let shadow_maps = frame.settings.has("lampshadows") && wants_maps;
         if shadow_maps && frame.settings.has("lights") {
-            let count = self.scene.lights.len().min(lamp_shadows::LAMPS);
+            let sides = self.lamp_sides;
             let (data, visibility) = (&shared.data, &shared.visibility);
             let caster = &shared.shadows.caster;
-            (shared.lamp_shadows).draw(encoder, caster, data, visibility, count, &mut profiler);
+            (shared.lamp_shadows).draw(encoder, caster, data, visibility, sides, &mut profiler);
         }
         if bounce && let Some(probes) = &shared.probes {
             probes.update(encoder, &mut profiler);
@@ -2985,7 +2990,7 @@ mod tests {
     use crate::{
         animation::{Clip, Easing, Key, Moves, Property, Track},
         camera::Camera,
-        document::{Document, Library, Object, SHAPES, Shape},
+        document::{Document, Library, LightType, Object, SHAPES, Shape},
         instancing::tests::repeating_crown,
         material_graph::{Blend, Graph, Kind, Shading, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
@@ -3342,6 +3347,91 @@ mod tests {
         save_for_a_look(&drawn, &format!("many-lights-{name}"));
         save_for_a_look(&expected, &format!("many-lights-{name}-traced"));
         far
+    }
+
+    /// A picture of lamps that shine only one way, over tiles that are rougher from left to right, in realtime
+    /// and path traced, with only the light that comes straight from them.
+    fn one_way_lamps(name: &str, kind: LightType, settings: &str, block: bool) -> f32 {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !Live::is_possible(&gpu) {
+            return 0.0;
+        }
+        let mut document = Document::default();
+        document.objects.clear();
+        for (row, metallic) in [(0, true), (1, false)] {
+            for column in 0..5 {
+                let mut tile = Object::new(Shape::Plane);
+                tile.scale = Vec3::new(1.0, 1.0, 2.5);
+                tile.position = Vec3::new(column as f32 - 2.0, 0.0, row as f32 * -2.5);
+                (tile.roughness, tile.metallic) = (0.2 + 0.2 * column as f32, metallic);
+                document.objects.push(tile);
+            }
+        }
+        if block {
+            let mut cube = Object::new(Shape::Cube);
+            (cube.scale, cube.position) = (Vec3::splat(0.5), Vec3::new(0.6, 0.25, -1.5));
+            document.objects.push(cube);
+        }
+        let mut lamp = Object::new(Shape::Lamp);
+        lamp.set_light_type(kind);
+        lamp.power = 20.0;
+        // The edges of what it looks like are smooth only in the other picture.
+        lamp.lamp_visible = false;
+        lamp.position = Vec3::new(0.0, 1.3, -4.5);
+        // Towards the camera, and down.
+        lamp.rotation = Vec3::new(-30.0, 180.0, 0.0);
+        if kind == LightType::Rectangle {
+            lamp.scale = Vec3::new(2.6, 1.2, 1.0);
+        }
+        document.objects.push(lamp);
+        let scene = Library::new().scene(&document, Moves::Game);
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let moment = |settings: &str| Frame {
+            camera: Camera::new(Vec3::new(0.3, 1.4, 3.2), Vec3::new(0.0, -1.0, -1.8)),
+            time: 0.0,
+            settings: Settings::parse(settings).unwrap(),
+            grid: false,
+        };
+        for _ in 0..24 {
+            renderer.draw(&canvas.view, &moment(settings), None);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+        }
+        let drawn = canvas.read(&gpu).unwrap();
+        save_for_a_look(&drawn, name);
+        let mut live = Live::new(&gpu, &renderer).unwrap();
+        let paths = PathSettings {
+            samples: 512,
+            bounces: 0,
+            denoise: false,
+            ..PathSettings::default()
+        };
+        while live.samples().0 < paths.samples {
+            let frame = moment("none+lights");
+            live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+            (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+        }
+        let expected = canvas.read(&gpu).unwrap();
+        save_for_a_look(&expected, &format!("{name}-traced"));
+        let far = drawn.difference(&expected);
+        println!("{name}: {far}, sum {} of {}", drawn.sum(), expected.sum());
+        far
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn lamps_that_shine_one_way_look_path_traced() {
+        for (name, kind) in [
+            ("spot", LightType::Spot),
+            ("rectangle", LightType::Rectangle),
+        ] {
+            let far = one_way_lamps(name, kind, "none+lights+clusters", false);
+            assert!(far < 4.0, "{name}: {far}");
+            let name = format!("{name}-shadow");
+            let far = one_way_lamps(&name, kind, "none+lights+clusters+manylights", true);
+            assert!(far < 5.0, "{name}: {far}");
+        }
     }
 
     #[test]

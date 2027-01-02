@@ -205,7 +205,7 @@ fn light_up(item: ptr<function, Item>, direction: vec3f, distance: f32) {
             let away = max(length(way), (*item).radius * 0.5 + 0.05);
             if away < light.range {
                 let cosine = dot(direction, way) / max(length(way), 1e-4);
-                around += light.color * falloff(away, light.range) * 0.5 * onward(cosine, 0.35);
+                around += lamp_in_air(light, position, away) * 0.5 * onward(cosine, 0.35);
             }
         }
     }

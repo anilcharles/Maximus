@@ -14,7 +14,7 @@ use crate::{
     code_editor::CodeAct,
     demo_ui::{demo_command, demo_hint, demo_state},
     demos::V8,
-    document::{Body, Object, SHAPES, Shape, World},
+    document::{Body, CONE_ANGLES, LightType, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
         axes_in_view,
@@ -541,6 +541,12 @@ impl Editor {
             };
             let free = !shape.is_far() || self.far_object(shape).is_none();
             self.item(ui, &name, "", enabled && free, Command::Add(shape, None));
+            if shape == Shape::Lamp {
+                for kind in [LightType::Spot, LightType::Rectangle] {
+                    let name = format!("Add {}", kind.lamp_name());
+                    self.item(ui, &name, "", enabled, Command::AddLamp(kind));
+                }
+            }
         }
     }
 
@@ -943,6 +949,7 @@ impl Editor {
             self.paint_cameras(&ui.painter_at(rect));
             self.paint_sun(&ui.painter_at(rect));
             self.paint_sounds(&ui.painter_at(rect));
+            self.paint_lamps(&ui.painter_at(rect));
             self.paint_selection(ui);
             self.paint_measured(ui, &response);
         }
@@ -1423,7 +1430,11 @@ impl Editor {
                 vector(ui, "Rotation", &mut object.rotation, zero, &degrees);
                 if object.shape != Shape::Camera {
                     self.mark(ui, Property::Scale, key);
-                    vector(ui, "Scale", &mut object.scale, usual.scale, &factor);
+                    let usual = match object.shape {
+                        Shape::Lamp => object.light_type.usual_scale(),
+                        _ => usual.scale,
+                    };
+                    vector(ui, "Scale", &mut object.scale, usual, &factor);
                 }
             });
         }
@@ -1447,6 +1458,19 @@ impl Editor {
             self.camera_section(ui, index, object);
         } else if object.shape == Shape::Lamp {
             section(ui, "Light", |ui| {
+                property(ui, "Type", false, |ui| {
+                    let kinds = LightType::ALL;
+                    let chosen = kinds
+                        .iter()
+                        .position(|(_, kind)| *kind == object.light_type);
+                    if let Some(clicked) = choices(ui, &kinds.map(|(name, _)| name), chosen) {
+                        object.set_light_type(kinds[clicked].1);
+                    }
+                });
+                property(ui, "Show Lamp", false, |ui| {
+                    check(ui, &mut object.lamp_visible, "")
+                        .on_hover_text("If the lamp itself is seen, and not only its light");
+                });
                 self.mark(ui, Property::Color, key);
                 color(ui, "Color", &mut object.color, usual.color);
                 self.mark(ui, Property::Power, key);
@@ -1467,6 +1491,34 @@ impl Editor {
                     0.1..=200.0,
                     true,
                 );
+                if object.light_type == LightType::Spot {
+                    let (angle, softness) = (&mut object.cone_angle, &mut object.cone_softness);
+                    number(
+                        ui,
+                        "Cone Angle",
+                        angle,
+                        usual.cone_angle,
+                        CONE_ANGLES,
+                        false,
+                    );
+                    number(
+                        ui,
+                        "Softness",
+                        softness,
+                        usual.cone_softness,
+                        0.0..=1.0,
+                        false,
+                    );
+                }
+                if object.light_type == LightType::Rectangle {
+                    for (name, axis) in [("Width", 0), ("Height", 1)] {
+                        number(ui, name, &mut object.scale[axis], 1.0, 0.01..=100.0, true);
+                    }
+                    ui.label(soft(
+                        "A larger rectangle gives softer shadows, with Many Lights and in Path Traced.",
+                    ));
+                    return;
+                }
                 number(
                     ui,
                     "Source Radius",

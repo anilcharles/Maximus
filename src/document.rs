@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::RangeInclusive,
     path::{Path, PathBuf, absolute},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -35,7 +36,7 @@ use crate::{
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
     reusable::Reusable,
-    scene::{Character, Held, Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    scene::{Beam, Character, Held, Light, LightKeys, Material, Motion, Scene, around_ellipse},
     screens::ScreenAsset,
     scripts::{AttachedScript, ScriptAsset},
     shared::WITH_SHARED,
@@ -61,7 +62,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -112,6 +113,9 @@ pub enum Shape {
     /// From a file: see `Object::model`.
     Model,
 }
+
+/// How wide the cone of a spot lamp can be, in degrees.
+pub const CONE_ANGLES: RangeInclusive<f32> = 1.0..=170.0;
 
 /// Everything that can be added without a file, by the name shown in menus.
 pub const SHAPES: [(&str, Shape); 24] = [
@@ -247,6 +251,44 @@ impl Shape {
     }
 }
 
+/// Where the light of a `Shape::Lamp` goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightType {
+    /// Everywhere.
+    #[default]
+    Point,
+    /// In a cone, forward.
+    Spot,
+    /// From the front of a flat rectangle, as wide and high as the object's scale.
+    Rectangle,
+}
+
+impl LightType {
+    pub const ALL: [(&str, Self); 3] = [
+        ("Point", Self::Point),
+        ("Spot", Self::Spot),
+        ("Rectangle", Self::Rectangle),
+    ];
+
+    /// What menus call a lamp like this.
+    pub fn lamp_name(self) -> &'static str {
+        match self {
+            Self::Point => "Lamp",
+            Self::Spot => "Spot Lamp",
+            Self::Rectangle => "Rectangular Lamp",
+        }
+    }
+
+    /// The scale that a new lamp has.
+    pub fn usual_scale(self) -> Vec3 {
+        match self {
+            Self::Rectangle => Vec3::ONE,
+            _ => Vec3::splat(0.1),
+        }
+    }
+}
+
 /// What an object does when others hit it, while the scene plays.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -317,6 +359,12 @@ pub struct Object {
     pub reach: f32,
     /// The radius of what shines in a lamp, in meters. Shadows get softer with it.
     pub light_size: f32,
+    pub light_type: LightType,
+    /// How wide the cone of a spot lamp is, in degrees, and which part of it gets darker toward the edge.
+    pub cone_angle: f32,
+    pub cone_softness: f32,
+    /// Whether the lamp itself is seen, and not only its light.
+    pub lamp_visible: bool,
     /// Where and when the scene is, for a `Shape::Sun` that stands where the real one does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daylight: Option<Daylight>,
@@ -417,6 +465,10 @@ impl Default for Object {
             power: 8.0,
             reach: 15.0,
             light_size: 0.0,
+            light_type: LightType::Point,
+            cone_angle: 60.0,
+            cone_softness: 0.3,
+            lamp_visible: true,
             daylight: None,
             sky: None,
             generation: None,
@@ -630,6 +682,9 @@ impl Object {
         if let Some(sound) = &self.sound {
             (sound.check()).map_err(|error| format!("{:?} {error}", self.name))?;
         }
+        if !CONE_ANGLES.contains(&self.cone_angle) || !(0.0..=1.0).contains(&self.cone_softness) {
+            return Err(format!("{:?} has an impossible cone", self.name));
+        }
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
@@ -741,7 +796,18 @@ impl Object {
             return;
         }
         take!(
-            material, color, roughness, metallic, glow, power, reach, light_size
+            material,
+            color,
+            roughness,
+            metallic,
+            glow,
+            power,
+            reach,
+            light_size,
+            light_type,
+            cone_angle,
+            cone_softness,
+            lamp_visible
         );
         take!(translucent, subsurface);
         if self.shape == Shape::Terrain {
@@ -775,6 +841,24 @@ impl Object {
             if before.circle[axis] != after.circle[axis] {
                 self.circle[axis] = after.circle[axis];
             }
+        }
+    }
+
+    /// If it is a lamp that shines from a flat rectangle.
+    pub fn is_rectangular_lamp(&self) -> bool {
+        self.shape == Shape::Lamp && self.light_type == LightType::Rectangle
+    }
+
+    /// Also gives it the size that is usual for that, and lets it shine down if it isn't turned yet.
+    pub fn set_light_type(&mut self, kind: LightType) {
+        if self.light_type != kind {
+            if self.light_type.usual_scale() != kind.usual_scale() {
+                self.scale = kind.usual_scale();
+            }
+            if kind != LightType::Point && self.rotation == Vec3::ZERO {
+                self.rotation.x = -90.0;
+            }
+            self.light_type = kind;
         }
     }
 
@@ -1078,6 +1162,15 @@ impl Document {
                     object.power = light.color.max_element() / material.color.max_element();
                     object.reach = light.range;
                     object.light_size = light.size;
+                    match light.beam {
+                        Beam::AllAround => {}
+                        Beam::Cone { angle, softness } => {
+                            object.light_type = LightType::Spot;
+                            (object.cone_angle, object.cone_softness) =
+                                (angle.to_degrees(), softness);
+                        }
+                        Beam::Rectangle { .. } => object.light_type = LightType::Rectangle,
+                    }
                 }
                 None => object.glow = material.emission,
             }
@@ -1611,6 +1704,8 @@ pub struct Library {
     meshes: Vec<Arc<Mesh>>,
     /// How many of them belong to shapes. The rest are from models.
     own_meshes: usize,
+    /// A rectangular lamp.
+    panel: Look,
     /// In the order of `SHAPES`.
     shapes: Vec<Look>,
     models: Vec<Loaded>,
@@ -1640,6 +1735,9 @@ pub struct Library {
     pub displaced: displacement::Cache,
 }
 
+/// The mesh of what shines in a rectangular lamp, in `Library`. Its back comes next.
+const PANEL: usize = 11;
+
 impl Library {
     pub fn new() -> Self {
         let random = &mut Random::new(7);
@@ -1648,6 +1746,7 @@ impl Library {
             1.0 + 0.18 * (d.x * 4.0 + 1.0).sin() * (d.z * 3.0).cos() + 0.07 * (d.y * 9.0).sin()
         });
         let [body, dark_parts] = mesh::camera();
+        let [panel, panel_back] = mesh::panel();
         let meshes: Vec<_> = [
             mesh::plane(),
             mesh::cube(),
@@ -1660,6 +1759,8 @@ impl Library {
             mesh::grass(random, 60),
             body,
             dark_parts,
+            panel,
+            panel_back,
         ]
         .into_iter()
         .map(|mesh| Arc::new(mesh.with_lods()))
@@ -1680,6 +1781,13 @@ impl Library {
                     look
                 })
                 .collect(),
+            panel: Look::new(
+                vec![
+                    (PANEL, None),
+                    (PANEL + 1, Some(Material::plain([0.02; 3], 0.6))),
+                ],
+                &meshes,
+            ),
             models: Vec::new(),
             assets: HashMap::new(),
             refused: HashSet::new(),
@@ -2185,6 +2293,9 @@ impl Library {
     }
 
     fn look(&self, object: &Object) -> &Look {
+        if object.is_rectangular_lamp() {
+            return &self.panel;
+        }
         if let Some(index) = SHAPES.iter().position(|(_, shape)| *shape == object.shape) {
             return &self.shapes[index];
         }
@@ -2545,7 +2656,10 @@ impl Library {
             let shared = shared.and_then(|id| maker.material(id));
             let material = scene.material(shared.unwrap_or_else(|| material(object)));
             if shared.is_none()
-                && let Some(animated) = changes(&[Property::Color, Property::Rough, Property::Glow])
+                && let Some(animated) = changes(match object.is_rectangular_lamp() {
+                    true => &[Property::Color, Property::Power, Property::Scale],
+                    false => &[Property::Color, Property::Rough, Property::Glow],
+                })
             {
                 let change = move |time| self::material(&animated.at(time));
                 scene.changing_materials.push((material, Arc::new(change)));
@@ -2708,7 +2822,8 @@ impl Library {
                 Some(moved)
             });
             let parts = displaced.as_deref().unwrap_or(parts);
-            for (index, (mesh, own)) in parts.iter().enumerate() {
+            let is_seen = object.shape != Shape::Lamp || object.lamp_visible;
+            for (index, (mesh, own)) in parts.iter().enumerate().filter(|_| is_seen) {
                 let material = match own {
                     Some(_) if shared.is_some() => material,
                     Some(own) if hair.contains(mesh) => {
@@ -2784,6 +2899,8 @@ fn glow_of(emitter: &particles::Emitter, object: &Object) -> Light {
             color: color * power * emitter.glow_at(time),
             range: (power.sqrt() * 4.0).clamp(1.0, 100.0),
             size: radius,
+            beam: Beam::AllAround,
+            turn: Quat::IDENTITY,
             motion: None,
             keys: None,
         }
@@ -2883,6 +3000,11 @@ fn material(object: &Object) -> Material {
         roughness: object.roughness,
         metallic: if object.metallic { 1.0 } else { 0.0 },
         emission: match object.shape {
+            // As bright as what it shines with, up to what is white in any picture.
+            Shape::Lamp if object.is_rectangular_lamp() => {
+                let size = object.scale.max(SMALLEST_LAMP);
+                (object.power / (size.x * size.y)).clamp(0.01, 100.0)
+            }
             Shape::Lamp => 9.0,
             _ => object.glow,
         },
@@ -2892,6 +3014,9 @@ fn material(object: &Object) -> Material {
     }
 }
 
+/// A script can give a lamp any scale.
+const SMALLEST_LAMP: Vec3 = Vec3::splat(1e-3);
+
 /// The light of a lamp.
 fn light(object: &Object) -> Light {
     Light {
@@ -2899,6 +3024,18 @@ fn light(object: &Object) -> Light {
         color: Vec3::from_array(object.color) * object.power,
         range: object.reach,
         size: object.light_size,
+        beam: match object.light_type {
+            LightType::Point => Beam::AllAround,
+            LightType::Spot => Beam::Cone {
+                angle: object.cone_angle.to_radians(),
+                softness: object.cone_softness,
+            },
+            LightType::Rectangle => Beam::Rectangle {
+                width: object.scale.x.max(SMALLEST_LAMP.x),
+                height: object.scale.y.max(SMALLEST_LAMP.y),
+            },
+        },
+        turn: object.turn(),
         motion: None,
         keys: None,
     }

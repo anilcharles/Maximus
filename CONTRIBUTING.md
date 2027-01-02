@@ -140,8 +140,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/bus.rs` | What a group does to its sounds, on the thread of the sound device |
 | `src/mixer_ui.rs` | The Mixer below the viewport, the list of what is heard, and a group in the inspector |
 | `src/mixer_tools.rs` | What AI tools can do with the Mixer |
-| `src/sound_editor.rs` | What the editor does with sounds: importing them and giving them to objects |
-| `src/sound_ui.rs` | How they look in the assets, the inspector and the scene |
+| `src/sound_editor.rs` | What the editor does with sounds: importing them and giving them to objects, and the icons of sounds and hidden lamps |
+| `src/sound_ui.rs` | How they look in the assets, the inspector and the scene, and where selected lamps shine |
 | `src/sound_tools.rs` | What AI tools can do with them |
 | `src/cues.rs` | Sound Cues as they are saved: nodes that say which sounds play, and how |
 | `src/cue_player.rs` | What a cue plays at each moment |
@@ -260,6 +260,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/processor_tracer.rs` | Path tracing on the processor, in a thread of its own |
 | `src/shaders` | What runs on the graphics card |
 | `docs/forest.py` | Building the forest in the picture at the top |
+| `docs/glossy-light.py` | Making the tables for what surfaces mirror of rectangular lamps |
 | `docs/denoise.py` | Cleaning a path-traced picture that was saved with few samples |
 | `docs/wood.py` | Building the fir wood on the website's page about procedural generation |
 | `docs/yard.py`, `docs/harbor.py` | Building the brick yard and the harbor on the website's pages about features |

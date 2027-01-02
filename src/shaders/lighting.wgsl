@@ -168,9 +168,8 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         return vec3f(0.0);
     }
     var arrives = vec3f(1.0);
-    let arriving = light.color * falloff(distance, light.range);
-    let sent = sent_on(facing_lamp(surface, light, distance), to_light / distance);
-    let color = (sent.matte + sent.glossy) * arriving;
+    let sent = lit_by(surface, light);
+    let color = sent.matte + sent.glossy;
     if uses(USE_LAMPSHADOWS) && !knows_lamp_light() && any(color > vec3f(0.0)) {
         for (var slot = 0u; slot < SHADOWED_LAMPS; slot++) {
             if frame.shadowed_lamps[slot] == index {
@@ -184,7 +183,7 @@ fn lamp_light(surface: Surface, index: u32) -> vec3f {
         }
     }
     if surface.scatter > 0.0 {
-        matte += arrives * sent.matte * arriving;
+        matte += arrives * sent.matte;
     }
     return color * arrives;
 }

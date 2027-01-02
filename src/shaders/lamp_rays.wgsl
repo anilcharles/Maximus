@@ -39,14 +39,8 @@ const LOOKS = 8u;
 const CURIOUS = 0.4;
 
 fn lamp_light(surface: Surface, index: u32) -> vec3f {
-    let light = lights[index];
-    let to_light = light.position - surface.position;
-    let distance = length(to_light);
-    if distance >= light.range {
-        return vec3f(0.0);
-    }
-    return brdf(facing_lamp(surface, light, distance), to_light / distance) * light.color
-        * falloff(distance, light.range);
+    let sent = lit_by(surface, lights[index]);
+    return sent.matte + sent.glossy;
 }
 
 // The lamps known to reach this tile.
@@ -209,7 +203,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     share *= chosen.brightness / chosen.sum;
 
     let light = lights[chosen.index];
-    let goal = place_on_lamp(light, surface.position, random2());
+    var goal = place_on_lamp(light, surface.position, random2());
+    if light.kind == SHINES_FROM_RECTANGLE && surface.translucent <= 0.0 {
+        // The light is known without what is below the surface, so the ray must not look there.
+        for (var i = 0u; i < 4u && dot(goal - surface.position, surface.normal) <= 0.0; i++) {
+            goal = place_on_lamp(light, surface.position, random2());
+        }
+    }
     let to_light = goal - surface.position;
     let far = length(to_light);
     let direction = to_light / far;

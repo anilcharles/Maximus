@@ -19,7 +19,7 @@ use crate::{
     characters::{Characters, Order},
     controllers,
     cues::{CueKind, Value as CueValue, word},
-    document::{Body, Document, Library, Object, Shape, angles_of, turn_of},
+    document::{Body, CONE_ANGLES, Document, Library, Object, Shape, angles_of, turn_of},
     editor::Level,
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
@@ -1197,8 +1197,9 @@ impl Host {
             2 => {
                 object.scale = value;
                 // What is in a hand is drawn with the size that it had when the scene was made.
-                self.changed |=
-                    Self::is_in_scene(object.shape) || self.characters.hold(index).is_some();
+                self.changed |= object.is_rectangular_lamp()
+                    || Self::is_in_scene(object.shape)
+                    || self.characters.hold(index).is_some();
                 if let Some(physics) = &mut self.physics {
                     self.changed |= physics.set_scale(index, value) == Some(true);
                 }
@@ -1216,6 +1217,17 @@ impl Host {
                 };
                 self.changed |= *own != glow;
                 *own = glow;
+            }
+            7 => {
+                let reach = value.x.clamp(0.01, 1e4);
+                self.changed |= object.reach != reach;
+                object.reach = reach;
+            }
+            8 => {
+                let angle = value.x.clamp(*CONE_ANGLES.start(), *CONE_ANGLES.end());
+                let cone = (angle, value.y.clamp(0.0, 1.0));
+                self.changed |= (object.cone_angle, object.cone_softness) != cone;
+                (object.cone_angle, object.cone_softness) = cone;
             }
             3 | 6 => {
                 if let Some(physics) = &mut self.physics {
@@ -2680,6 +2692,24 @@ impl Script for Test {{
         assert_eq!(objects[2].color, [1.0, 0.0, 1.0]);
         assert!(objects[3].hidden && !objects[2].hidden);
         assert_eq!(test.at(3), vec3(4.0, 3.0, 0.0));
+    }
+
+    #[test]
+    fn scripts_aim_and_change_lamps() {
+        let start = "me.look_along(Vec3::X); me.set_cone(500.0, 0.5); me.set_range(7.0);";
+        let mut lamp = object("Torch", Body::None, Vec3::Y);
+        lamp.shape = Shape::Lamp;
+        lamp.set_light_type(crate::document::LightType::Spot);
+        let mut test = Test::new(vec![lamp], &script(start, "", ""));
+        test.play(0.1);
+        assert!(test.game().take_changed());
+        let document = test.game().document().clone();
+        let lamp = &document.objects[1];
+        assert_eq!((lamp.cone_angle, lamp.cone_softness), (170.0, 0.5));
+        assert_eq!(lamp.reach, 7.0);
+        let scene = Library::new().scene(&document, crate::animation::Moves::Game);
+        assert!((scene.lights[0].turn * Vec3::NEG_Z).abs_diff_eq(Vec3::X, 1e-4));
+        assert_eq!(scene.lights[0].range, 7.0);
     }
 
     #[test]

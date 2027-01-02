@@ -8,7 +8,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4, vec3};
 use wgpu::{BufferUsages as Usage, TextureFormat as Format};
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     gfx, instancing,
     mesh::Mesh,
     model::{Image, decompress},
-    scene::{Images, Light, Material, Object, Scene},
+    scene::{Beam, Images, Light, Material, Object, Scene},
     settings::Settings,
     skinning::Skinning,
     streaming::{self, Geometry, Streaming},
@@ -88,6 +88,10 @@ struct LightData {
     range: f32,
     color: [f32; 3],
     size: f32,
+    direction: [f32; 3],
+    kind: u32,
+    side: [f32; 3],
+    half_height: f32,
 }
 
 /// Where a mesh is in the shared buffers.
@@ -374,11 +378,29 @@ fn light_data(scene: &Scene, time: f32) -> Vec<LightData> {
         .lights
         .iter()
         .map(|light| light.at(time))
-        .map(|light| LightData {
-            position: light.position.to_array(),
-            range: light.range,
-            color: light.color.to_array(),
-            size: light.size,
+        .map(|light| {
+            let (kind, side, half_height) = match light.beam {
+                Beam::AllAround => (0, Vec3::ZERO, 0.0),
+                Beam::Cone { angle, softness } => {
+                    let edge = (angle * 0.5).cos();
+                    let full = (angle * 0.5 * (1.0 - softness)).cos();
+                    let steep = 1.0 / (full - edge).max(1e-7);
+                    (1, vec3(steep, -edge * steep, edge), 0.0)
+                }
+                Beam::Rectangle { width, height } => {
+                    (2, light.turn * Vec3::X * (width * 0.5), height * 0.5)
+                }
+            };
+            LightData {
+                position: light.position.to_array(),
+                range: light.range,
+                color: light.color.to_array(),
+                size: light.size,
+                direction: (light.turn * Vec3::NEG_Z).to_array(),
+                kind,
+                side: side.to_array(),
+                half_height,
+            }
         })
         .collect()
 }

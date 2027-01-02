@@ -444,6 +444,15 @@ pub fn plane() -> Mesh {
     mesh
 }
 
+/// An upright square for lamps: what shines, and its back.
+pub fn panel() -> [Mesh; 2] {
+    [(0.0, Vec3::NEG_Z), (0.001, Vec3::Z)].map(|(behind, normal)| {
+        let mut mesh = Mesh::default();
+        mesh.quad(Vec3::Z * behind, normal, 0.5);
+        mesh
+    })
+}
+
 /// A ball with radius 1.
 pub fn sphere(rings: u32) -> Mesh {
     bumpy_sphere(rings, |_| 1.0)

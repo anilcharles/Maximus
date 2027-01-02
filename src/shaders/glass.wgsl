@@ -335,14 +335,8 @@ fn lamps_on(surface: Surface, uv: vec2f, opacity: f32) -> vec3f {
 }
 
 fn lamp_on(surface: Surface, index: u32, opacity: f32) -> vec3f {
-    let light = lights[index];
-    let to_light = light.position - surface.position;
-    let distance = length(to_light);
-    if distance >= light.range {
-        return vec3f(0.0);
-    }
-    return sends(facing_lamp(surface, light, distance), to_light / distance, opacity) * light.color
-        * falloff(distance, light.range);
+    let sent = lit_by(surface, lights[index]);
+    return sent.matte * opacity + sent.glossy;
 }
 
 // What it mirrors, and as much of its own color as there is of it.

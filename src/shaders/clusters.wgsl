@@ -26,6 +26,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let low = min(a * near, a * far);
     let high = max(b * near, b * far);
 
+    let middle = 0.5 * vec3f(low + high, near + far);
+    let radius = 0.5 * length(vec3f(high - low, far - near));
+
     let words = cluster_words();
     for (var word = 0u; word < words; word++) {
         var bits = 0u;
@@ -35,7 +38,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             let center = (frame.view * vec4f(lights[i].position, 1.0)).xyz * vec3f(1.0, -1.0, -1.0);
             let nearest = clamp(center, vec3f(low, near), vec3f(high, far));
             let offset = center - nearest;
-            if dot(offset, offset) < lights[i].range * lights[i].range {
+            let direction = (frame.view * vec4f(lights[i].direction, 0.0)).xyz * vec3f(1.0, -1.0, -1.0);
+            if dot(offset, offset) < lights[i].range * lights[i].range
+                && !is_beside_lamp(lights[i], direction, middle - center, radius) {
                 bits |= 1u << (i - first);
             }
         }

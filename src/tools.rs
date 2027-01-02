@@ -22,7 +22,7 @@ use crate::{
     character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
     daylight::{CITIES, Daylight, city, clock},
     demos::V8,
-    document::{Document, Object, SHAPES, Shape},
+    document::{CONE_ANGLES, Document, LightType, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View},
     file_assets::{FileAsset, FileKind},
     folders::{FolderAct, Kind as FolderKind},
@@ -79,7 +79,7 @@ can't be changed, only copies of them.
 Y is up, distances are in meters, and rotations in degrees around x, y and z. Colors are linear red, \
 green and blue from 0 to 1, so the middle gray of a picture is about 0.2. Objects are called by their \
 name. With a scale of 1, a plane and a cube are 1 wide, a sphere, a lamp and a rock about 2, a torus 2.5, \
-with their position in the middle. A post (2 wide, 1 high), a tree (5 high) and grass (0.5 high) stand on \
+with their position in the middle, and a rectangular lamp 1. A post (2 wide, 1 high), a tree (5 high) and grass (0.5 high) stand on \
 their position. get_objects gives the real size.
 
 Files: a scene only uses what is in its assets. import_model for glTF, FBX and HDRIs, then place_model. \
@@ -1099,8 +1099,31 @@ const OBJECT: &[Field] = &[
     field(
         "light_size",
         Kind::Number(0.0, 5.0),
-        "The radius of what shines in a lamp, in meters. Shadows get softer with it, with the technique \
+        "The radius of what shines in a lamp, in meters, unless it is a rectangle. Shadows get softer with it, with the technique \
          manylights and in path-traced pictures. 0 gives sharp ones.",
+    ),
+    field(
+        "light_type",
+        Kind::Choice(&["point", "spot", "rectangle"]),
+        "Where a lamp's light goes. point: everywhere. spot: in a cone. rectangle: from the front of a flat \
+         rectangle, such as a window or a screen, which is as wide as the scale's x and as high as its y, in meters. \
+         The last two shine along -z, which rotation turns: [0, 0, 0] is toward -z, [-90, 0, 0] down, which is usual for new ones, \
+         [0, 90, 0] toward -x and [0, -90, 0] toward x.",
+    ),
+    field(
+        "cone_angle",
+        Kind::Number(*CONE_ANGLES.start(), *CONE_ANGLES.end()),
+        "How wide the cone of a lamp with the light_type spot is, from side to side, in degrees.",
+    ),
+    field(
+        "cone_softness",
+        Kind::Number(0.0, 1.0),
+        "Which part of that cone gets darker toward the edge. 0 is a sharp edge.",
+    ),
+    field(
+        "lamp_visible",
+        Kind::Flag,
+        "Whether the lamp itself is seen, as a glowing ball or panel. Without it, there is only its light.",
     ),
     field(
         "filmback",
@@ -1139,7 +1162,7 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 10] = [
+const NOT_FOR_MODELS: [&str; 14] = [
     "translucent",
     "subsurface",
     "shape",
@@ -1150,6 +1173,10 @@ const NOT_FOR_MODELS: [&str; 10] = [
     "power",
     "reach",
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
 ];
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
@@ -1161,7 +1188,7 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 11] = [
+const NOT_FOR_SUNS: [&str; 15] = [
     "translucent",
     "subsurface",
     "sway",
@@ -1172,11 +1199,19 @@ const NOT_FOR_SUNS: [&str; 11] = [
     "glow",
     "reach",
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 14] = [
+const NOT_FOR_SKIES: [&str; 18] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "sway",
@@ -1216,8 +1251,12 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 10] = [
+const NOT_FOR_DECALS: [&str; 14] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "metallic",
@@ -1230,8 +1269,12 @@ const NOT_FOR_DECALS: [&str; 10] = [
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 10] = [
+const NOT_FOR_WATER: [&str; 14] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "material",
@@ -1244,8 +1287,12 @@ const NOT_FOR_WATER: [&str; 10] = [
 ];
 
 /// What does nothing for particles.
-const NOT_FOR_PARTICLES: [&str; 11] = [
+const NOT_FOR_PARTICLES: [&str; 15] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "material",
@@ -1259,7 +1306,7 @@ const NOT_FOR_PARTICLES: [&str; 11] = [
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 14] = [
+const NOT_FOR_TERRAIN: [&str; 18] = [
     "turning",
     "tumbling",
     "sway",
@@ -1273,6 +1320,10 @@ const NOT_FOR_TERRAIN: [&str; 14] = [
     "power",
     "reach",
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "subsurface",
 ];
 
@@ -1295,8 +1346,12 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 22] = [
+const NOT_FOR_CAMERAS: [&str; 26] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
+    "lamp_visible",
     "translucent",
     "subsurface",
     "shape",
@@ -3256,9 +3311,23 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     }
     only_for_far(shape, properties)?;
     only_for_decals(shape, properties)?;
-    let object = changed(&Object::new(shape), OBJECT, properties)?;
+    let mut object = changed(&Object::new(shape), OBJECT, properties)?;
+    fit_light_type(&mut object, LightType::Point, properties);
     can_have_its_material(&object)?;
     Ok(object)
+}
+
+/// A lamp that gets another type gets its usual size and direction too, unless it was given them.
+fn fit_light_type(object: &mut Object, old: LightType, set: &JsonObject) {
+    let given = (object.scale, object.rotation);
+    let new = std::mem::replace(&mut object.light_type, old);
+    object.set_light_type(new);
+    if set.contains_key("scale") {
+        object.scale = given.0;
+    }
+    if set.contains_key("rotation") {
+        object.rotation = given.1;
+    }
 }
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
@@ -3477,6 +3546,7 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             .and_then(|set| changed(old, OBJECT, &set))
             .and_then(|object| can_have_its_material(&object).map(|()| object));
         let mut object = object.map_err(|error| format!("{}: {error}", change.object))?;
+        fit_light_type(&mut object, old.light_type, &change.set);
         if object.shape != old.shape {
             // What is usual for the new shape, such as waves for water.
             let usual = Object::new(object.shape);
@@ -4415,7 +4485,7 @@ pub mod tests {
         Command::Save | Command::SaveAs => "save_scene",
         Command::Undo => "undo",
         Command::Redo => "redo",
-        Command::Add(..) => "add_objects",
+        Command::Add(..) | Command::AddLamp(_) => "add_objects",
         Command::ImportFile(_) | Command::File(FileAct::Import(_)) => "import_model",
         Command::File(FileAct::Place(..)) => "place_model",
         Command::File(FileAct::Rename(..)) => "rename_image",
@@ -4603,6 +4673,10 @@ pub mod tests {
             power: _,
             reach: _,
             light_size: _,
+            light_type: _,
+            cone_angle: _,
+            cone_softness: _,
+            lamp_visible: _,
             filmback: _,
             focal_length: _,
             f_stop: _,
@@ -4755,6 +4829,22 @@ pub mod tests {
             call(&mut editor, next.0, next.1).unwrap();
             assert!(editor.play == Play::Playing && !editor.still && editor.full_window);
         }
+    }
+
+    #[test]
+    fn lamps_keep_the_size_and_direction_that_they_are_given() {
+        let mut editor = Editor::new(None, None);
+        let new = json!({ "objects": [
+            { "name": "A", "shape": "lamp", "light_type": "rectangle" },
+            { "name": "B", "shape": "lamp", "light_type": "rectangle", "scale": [2, 1, 1] },
+            { "name": "C", "shape": "lamp", "light_type": "spot", "rotation": [0, 0, 0] },
+        ] });
+        call(&mut editor, "add_objects", new).unwrap();
+        let count = editor.document.objects.len();
+        let [a, b, c] = [3, 2, 1].map(|back| editor.document.objects[count - back].clone());
+        assert_eq!((a.scale, a.rotation.x), (glam::Vec3::ONE, -90.0));
+        assert_eq!((b.scale.x, b.rotation.x), (2.0, -90.0));
+        assert_eq!((c.scale.x, c.rotation.x), (0.1, 0.0));
     }
 
     #[test]
