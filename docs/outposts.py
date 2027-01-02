@@ -84,7 +84,7 @@ script! {
 impl Script for Blaster {
     fn update(&mut self, me: Object, dt: f32) {
         self.wait -= dt;
-        if self.wait > 0.0 || !key(Key::MouseLeft) && !key(Key::E) {
+        if self.wait > 0.0 || !key(Key::MouseLeft) && !key(Key::E) && !key(Key::PadR2) {
             return;
         }
         self.wait = self.pause;
@@ -244,7 +244,7 @@ impl Game for Ending {
     }
 
     fn update(&mut self, _dt: f32) {
-        if key_pressed(Key::R) {
+        if key_pressed(Key::R) || key_pressed(Key::PadA) {
             new_game();
         }
     }

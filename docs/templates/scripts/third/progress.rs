@@ -19,7 +19,7 @@ pub fn start_over() {
 }
 
 game! {
-    /// Goes on at the last checkpoint with L, also after the game was closed. It runs by itself, without an
+    /// Goes on at the last checkpoint with L, or Back on a controller, also after the game was closed. It runs by itself, without an
     /// object.
     pub struct Progress {
         has_begun: bool = false,
@@ -32,7 +32,7 @@ impl Game for Progress {
             self.has_begun = true;
             self.begin();
         }
-        if key_pressed(Key::L) && !load_game(NAME) {
+        if (key_pressed(Key::L) || key_pressed(Key::PadBack)) && !load_game(NAME) {
             hud::say("Nothing is saved yet.");
         }
     }
@@ -44,7 +44,8 @@ impl Progress {
             remember("has begun", true);
             if let Some(saved) = saved_games().first() {
                 hud::say(format!(
-                    "Press L to go on where you were on {}.",
+                    "Press {} to go on where you were on {}.",
+                    if uses_controller() { "Back" } else { "L" },
                     saved.when
                 ));
             }

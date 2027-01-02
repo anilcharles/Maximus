@@ -17,6 +17,7 @@ use crate::{
     attached::{Place as BonePlace, bone_in_scene, inward, outward},
     camera::Camera,
     characters::{Characters, Order},
+    controllers,
     cues::{CueKind, Value as CueValue, word},
     document::{Body, Document, Library, Object, Shape, angles_of, turn_of},
     editor::Level,
@@ -63,8 +64,9 @@ const PLACE: u32 = (1 << 20) - 1;
 
 /// What each `Key` in script_api.rs is, in the same order.
 #[rustfmt::skip]
-pub const KEYS: [(&str, &[Button]); 50] = {
-    use Button::{Key, Mouse};
+pub const KEYS: [(&str, &[Button]); 66] = {
+    use Button::{Key, Mouse, Pad};
+    use controllers as pad;
     use KeyCode::*;
     [
         ("A", &[Key(KeyA)]), ("B", &[Key(KeyB)]), ("C", &[Key(KeyC)]), ("D", &[Key(KeyD)]),
@@ -87,28 +89,60 @@ pub const KEYS: [(&str, &[Button]); 50] = {
         ("Control", &[Key(ControlLeft), Key(ControlRight)]),
         ("Alt", &[Key(AltLeft), Key(AltRight)]),
         ("MouseLeft", &[Mouse(0)]), ("MouseRight", &[Mouse(1)]), ("MouseMiddle", &[Mouse(2)]),
+        ("PadA", &[Pad(pad::Pad::A)]),
+        ("PadB", &[Pad(pad::Pad::B)]),
+        ("PadX", &[Pad(pad::Pad::X)]),
+        ("PadY", &[Pad(pad::Pad::Y)]),
+        ("PadUp", &[Pad(pad::Pad::Up)]),
+        ("PadDown", &[Pad(pad::Pad::Down)]),
+        ("PadLeft", &[Pad(pad::Pad::Left)]),
+        ("PadRight", &[Pad(pad::Pad::Right)]),
+        ("PadL1", &[Pad(pad::Pad::L1)]),
+        ("PadR1", &[Pad(pad::Pad::R1)]),
+        ("PadL2", &[Pad(pad::Pad::L2)]),
+        ("PadR2", &[Pad(pad::Pad::R2)]),
+        ("PadL3", &[Pad(pad::Pad::L3)]),
+        ("PadR3", &[Pad(pad::Pad::R3)]),
+        ("PadStart", &[Pad(pad::Pad::Start)]),
+        ("PadBack", &[Pad(pad::Pad::Back)]),
     ]
 };
 
-/// A key of the keyboard, or a button of the mouse.
+/// A key of the keyboard, or a button of the mouse or of a controller.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Button {
     Key(KeyCode),
     /// 0 is the left one, 1 the right one and 2 the middle one.
     Mouse(u8),
+    Pad(controllers::Pad),
 }
 
-/// What the person does with the keyboard and the mouse. A copy of it is in `Host` during a step.
+/// What the person does with the keyboard, the mouse and controllers. A copy of it is in `Host` during a step.
 #[derive(Clone, Default, Debug)]
 pub struct Input {
     pub held: HashSet<Button>,
     /// Since the last step. A key can be pressed and let go between two of them.
     pub pressed: HashSet<Button>,
     pub mouse: [f32; 2],
+    /// The left and the right one of a controller: to the right, and up.
+    pub sticks: [[f32; 2]; 2],
+    pub triggers: [f32; 2],
+    /// A controller was used last, and not the keyboard or the mouse.
+    pub by_controller: bool,
 }
 
 impl Input {
+    /// Everything is let go.
+    pub fn clear(&mut self) {
+        self.held.clear();
+        self.sticks = Default::default();
+        self.triggers = Default::default();
+    }
+
     pub fn set(&mut self, button: Button, is_down: bool) {
+        if is_down {
+            self.by_controller = matches!(button, Button::Pad(_));
+        }
         if !is_down {
             self.held.remove(&button);
         } else if self.held.insert(button) {
@@ -664,6 +698,9 @@ impl Game {
             held: self.input.held.clone(),
             pressed: std::mem::take(&mut self.input.pressed),
             mouse: std::mem::take(&mut self.input.mouse),
+            sticks: self.input.sticks,
+            triggers: self.input.triggers,
+            by_controller: self.input.by_controller,
         };
         let host = self.host_mut();
         host.input = input;
@@ -1985,6 +2022,16 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
     )?;
     linker.func_wrap(M, "key", |caller: Of, key: u32, pressed: u32| {
         u32::from(caller.data().is_down(key, pressed != 0))
+    })?;
+    linker.func_wrap(M, "controller", |mut caller: Of, out: u32| {
+        let Input {
+            sticks: [[x, y], [turn, tilt]],
+            triggers: [left, right],
+            by_controller,
+            ..
+        } = caller.data().input;
+        let all = [x, y, turn, tilt, left, right, f32::from(by_controller)];
+        write(&mut caller, out, &all)
     })?;
     linker.func_wrap(M, "mouse", |mut caller: Of, out: u32| {
         let host = caller.data_mut();

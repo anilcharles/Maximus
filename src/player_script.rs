@@ -2,7 +2,8 @@ use maximus::*;
 
 script! {
     /// Walks with W A S D or the arrow keys, runs with Shift and jumps with Space. The camera
-    /// follows, and the mouse turns it. A character with animations stands, walks, runs and jumps with
+    /// follows, and the mouse turns it. On a controller, the sticks walk and look, A jumps and pressing
+    /// the left stick runs. A character with animations stands, walks, runs and jumps with
     /// those that have such names.
     pub struct Player {
         /// Meters per second.
@@ -23,6 +24,7 @@ script! {
         moving: Vec3 = Vec3::ZERO,
         fall: f32 = 0.0,
         on_floor: bool = false,
+        runs: bool = false,
         in_air: f32 = 0.0,
         lies: f32 = 0.0,
         idle: String = String::new(),
@@ -71,20 +73,11 @@ impl Script for Player {
         // Where the keys point to, as the camera sees it.
         let ahead = camera::forward().with_y(0.0).normalize();
         let right = camera::right();
-        let mut way = Vec3::ZERO;
-        if key(Key::W) || key(Key::Up) {
-            way += ahead;
-        }
-        if key(Key::S) || key(Key::Down) {
-            way -= ahead;
-        }
-        if key(Key::D) || key(Key::Right) {
-            way += right;
-        }
-        if key(Key::A) || key(Key::Left) {
-            way -= right;
-        }
-        let speed = if key(Key::Shift) {
+        let (x, y) = walk_keys();
+        let way = right * x + ahead * y;
+        // Pressing the stick runs until it is let go.
+        self.runs = way != Vec3::ZERO && (self.runs || key_pressed(Key::PadL3));
+        let speed = if key(Key::Shift) || self.runs {
             self.run_speed
         } else {
             self.speed
@@ -92,9 +85,9 @@ impl Script for Player {
 
         // It takes a moment to get fast and to stop.
         let part = (12.0 * dt).min(1.0);
-        self.moving = self.moving.lerp(way.normalize() * speed, part);
+        self.moving = self.moving.lerp(way * speed, part);
 
-        if self.on_floor && key_pressed(Key::Space) {
+        if self.on_floor && (key_pressed(Key::Space) || key_pressed(Key::PadA)) {
             self.fall = (2.0 * GRAVITY * self.jump).sqrt();
         } else if self.on_floor {
             // Enough to stay on stairs and slopes on the way down.

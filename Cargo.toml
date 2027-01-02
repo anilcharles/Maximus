@@ -53,6 +53,7 @@ ureq = { version = "3.6", default-features = false, features = ["platform-verifi
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
 wgpu = "31"
 winit = "0.30"
+gilrs = "0.11.2"
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 dlss_wgpu = { version = "7.0.0", optional = true }

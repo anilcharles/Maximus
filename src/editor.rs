@@ -665,6 +665,8 @@ pub struct Editor {
     pub changed: bool,
     pub triangles: usize,
     pub preferences: Preferences,
+    /// The person used a controller last, and not the keyboard or the mouse.
+    pub by_controller: bool,
     pub preferences_file: Option<PathBuf>,
     /// The saved games of the project, and their folder.
     pub saves: RefCell<Option<(Option<PathBuf>, Shared)>>,
@@ -819,6 +821,7 @@ impl Editor {
             ),
             scenes: SceneTabs::default(),
             preferences,
+            by_controller: false,
             preferences_file,
             saves: RefCell::default(),
         };
@@ -1662,6 +1665,9 @@ impl Editor {
                 self.physics = Physics::new(played, &self.library);
                 self.changed |= self.physics.is_some() || game.is_some();
                 self.game = game;
+                if let Some(game) = &mut self.game {
+                    game.input.by_controller = self.by_controller;
+                }
             }
         }
         self.select_box = None;

@@ -7,7 +7,7 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
-const SENSITIVITY: f32 = 0.002;
+pub const SENSITIVITY: f32 = 0.002;
 /// From the bottom of the picture to the top.
 pub const FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_3;
 /// Anything closer than this is not drawn.

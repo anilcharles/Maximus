@@ -8,9 +8,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use glam::{Vec3, vec3};
+use glam::{Vec2, Vec3, vec3};
 
 use crate::{
+    camera::SENSITIVITY,
+    controllers::look_way,
     document::{Body, Document, Object, Shape},
     editor::{Below, Command, Editor, Level, Play, View},
     figures::{HALF_FIGURE, figure, person},
@@ -214,11 +216,21 @@ impl Document {
     }
 }
 
-/// The ready-made player before it had health, and before it collapsed.
-const OLD_PLAYERS: [&str; 2] = [
+/// The ready-made player before it had health, before it collapsed, and before it knew controllers.
+const OLD_PLAYERS: [&str; 3] = [
     include_str!("player_script_old.rs"),
     include_str!("player_script_health.rs"),
+    include_str!("player_script_keys.rs"),
 ];
+
+/// How far the stick turns the camera in one second, to the side and up, in radians.
+const STICK_TURNS: Vec2 = Vec2::new(3.2, 2.0);
+
+/// How far a mouse would have to move to turn the camera like the stick does in this time.
+pub fn stick_turn(stick: [f32; 2], dt: f32) -> [f32; 2] {
+    let [x, y] = look_way(stick);
+    (Vec2::new(x, -y) * STICK_TURNS * dt / SENSITIVITY).to_array()
+}
 
 impl Editor {
     pub fn code_act(&mut self, act: CodeAct) {
@@ -638,11 +650,27 @@ impl Editor {
         }
         if std::mem::take(&mut self.grabbed) {
             if let Some(game) = &mut self.game {
-                game.input.held.clear();
+                game.input.clear();
             }
             if self.full_window {
                 self.stop();
             }
+        }
+    }
+
+    /// The right stick of a controller turns the camera. In a game it does so without
+    /// a hidden mouse too.
+    pub fn turn_by_stick(&mut self, stick: [f32; 2], dt: f32) {
+        let [x, y] = match &self.player {
+            Some(player) => player.choices.stick_way(stick),
+            None => stick,
+        };
+        let [x, y] = stick_turn([x, y], dt);
+        if [x, y] == [0.0; 2] {
+        } else if self.game.is_some() {
+            self.camera.look(x, y);
+        } else {
+            self.look(x, y);
         }
     }
 
@@ -654,6 +682,9 @@ impl Editor {
         };
         if let Some(game) = self.game.as_mut().filter(|_| self.grabbed) {
             if self.play == Play::Playing {
+                // A table that shakes doesn't take the controller's place.
+                self.by_controller &= x.hypot(y) < 3.0;
+                game.input.by_controller = self.by_controller;
                 game.input.mouse[0] += x;
                 game.input.mouse[1] += y;
                 self.camera.look(x, y);

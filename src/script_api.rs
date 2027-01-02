@@ -2403,7 +2403,10 @@ pub fn ray(from: Vec3, direction: Vec3, far: f32, without: Option<Object>) -> Op
 
 // ---------------------------------------------------------------- Keys, mouse, camera
 
-/// The keys of the keyboard by where they are on an American one, and the buttons of the mouse.
+/// The keys of the keyboard by where they are on an American one, and the buttons of the mouse and of a game
+/// controller. `PadA` to `PadY` are by their place, as on an Xbox controller: on one from Sony, A is the
+/// cross, B the circle, X the square and Y the triangle. L1 and R1 are the buttons above the triggers L2 and
+/// R2, and L3 and R3 are pressing a stick.
 #[rustfmt::skip]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Key {
@@ -2411,6 +2414,8 @@ pub enum Key {
     Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
     Up, Down, Left, Right, Space, Enter, Tab, Backspace, Shift, Control, Alt,
     MouseLeft, MouseRight, MouseMiddle,
+    PadA, PadB, PadX, PadY, PadUp, PadDown, PadLeft, PadRight, PadL1, PadR1, PadL2, PadR2, PadL3, PadR3,
+    PadStart, PadBack,
 }
 
 /// True for as long as a key is held.
@@ -2428,6 +2433,58 @@ pub fn mouse() -> (f32, f32) {
     let mut out = [0.0; 2];
     unsafe { host::mouse(out.as_mut_ptr()) };
     (out[0], out[1])
+}
+
+/// One of the two sticks or triggers of a controller.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// Where a stick of the controller is: to the right and up, each from -1 to 1. Close to the middle it is 0.
+/// The right one turns a camera that follows something by itself, like the mouse.
+pub fn stick(side: Side) -> (f32, f32) {
+    let all = controller();
+    match side {
+        Side::Left => (all[0], all[1]),
+        Side::Right => (all[2], all[3]),
+    }
+}
+
+/// How far a trigger of the controller is pulled, from 0 to 1.
+pub fn trigger(side: Side) -> f32 {
+    controller()[4 + side as usize]
+}
+
+/// Where the player wants to walk: to the right and ahead. It comes from W A S D, the arrow keys or the left
+/// stick of a controller, and is never longer than 1. A stick that is only tilted a little gives less.
+///
+/// ```
+/// let (right, ahead) = walk_keys();
+/// let way = camera::right() * right + camera::forward().with_y(0.0).normalize() * ahead;
+/// me.walk(way * self.speed);
+/// ```
+pub fn walk_keys() -> (f32, f32) {
+    let on = |one, other| f32::from(key(one) || key(other));
+    let right = on(Key::D, Key::Right) - on(Key::A, Key::Left);
+    let ahead = on(Key::W, Key::Up) - on(Key::S, Key::Down);
+    let (x, y) = stick(Side::Left);
+    let (right, ahead) = (right + x, ahead + y);
+    let length = right.hypot(ahead).max(1.0);
+    (right / length, ahead / length)
+}
+
+/// If the player used a controller last, and not the keyboard or the mouse. Then a text can say which button to
+/// press.
+pub fn uses_controller() -> bool {
+    controller()[6] != 0.0
+}
+
+fn controller() -> [f32; 7] {
+    let mut out = [0.0; 7];
+    unsafe { host::controller(out.as_mut_ptr()) };
+    out
 }
 
 /// What the game is seen from.
@@ -2771,6 +2828,7 @@ mod host {
         pub fn ray(given: *const f32, without: u32, out: *mut f32) -> u32;
         pub fn key(key: u32, pressed: u32) -> u32;
         pub fn mouse(out: *mut f32);
+        pub fn controller(out: *mut f32);
         pub fn follow(object: u32, distance: f32, height: f32, side: f32);
         pub fn camera(x: f32, y: f32, z: f32, at_x: f32, at_y: f32, at_z: f32);
         pub fn seen(what: u32, out: *mut f32);

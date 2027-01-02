@@ -2,7 +2,7 @@ use maximus::*;
 
 script! {
     /// Walks through the building at the height of a person's eyes: W A S D or the arrow keys, and the mouse to
-    /// look around. Shift walks faster.
+    /// look around. Shift walks faster. A controller does the same with its sticks.
     pub struct Visitor {
         /// Meters per second.
         pub speed: f32 = 1.6,
@@ -12,6 +12,7 @@ script! {
         pub eyes: f32 = 1.65,
         moving: Vec3 = Vec3::ZERO,
         fall: f32 = 0.0,
+        runs: bool = false,
     }
 }
 
@@ -19,37 +20,29 @@ impl Script for Visitor {
     fn start(&mut self, me: Object) {
         // The middle of the visitor is half as high as they are tall.
         camera::follow(me, 0.0, self.eyes - me.scale().y * 0.5);
-        show("W A S D to walk, the mouse to look around, L for the lamps");
+        show(match uses_controller() {
+            true => "The left stick to walk, the right one to look around, Y for the lamps",
+            false => "W A S D to walk, the mouse to look around, L for the lamps",
+        });
     }
 
     fn update(&mut self, me: Object, dt: f32) {
         let ahead = camera::forward().with_y(0.0).normalize();
         let right = camera::right();
-        let mut way = Vec3::ZERO;
-        if key(Key::W) || key(Key::Up) {
-            way += ahead;
-        }
-        if key(Key::S) || key(Key::Down) {
-            way -= ahead;
-        }
-        if key(Key::D) || key(Key::Right) {
-            way += right;
-        }
-        if key(Key::A) || key(Key::Left) {
-            way -= right;
-        }
+        let (x, y) = walk_keys();
+        let way = right * x + ahead * y;
+        // Pressing the stick runs until it is let go.
+        self.runs = way != Vec3::ZERO && (self.runs || key_pressed(Key::PadL3));
         if way != Vec3::ZERO && time() > 4.0 {
             show("");
         }
-        let speed = if key(Key::Shift) {
+        let speed = if key(Key::Shift) || self.runs {
             self.fast
         } else {
             self.speed
         };
         // Slow to start and to stop, as in a film.
-        self.moving = self
-            .moving
-            .lerp(way.normalize() * speed, (6.0 * dt).min(1.0));
+        self.moving = self.moving.lerp(way * speed, (6.0 * dt).min(1.0));
         let stands = me.walk(self.moving.with_y(self.fall));
         self.fall = if stands { -2.0 } else { self.fall - 9.8 * dt };
     }

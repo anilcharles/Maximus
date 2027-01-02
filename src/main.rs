@@ -20,6 +20,7 @@ mod characters;
 mod cloth;
 mod code_editor;
 mod code_ui;
+mod controllers;
 mod crowds;
 mod cue_editor;
 mod cue_graph;
@@ -197,6 +198,7 @@ use winit::{
 };
 
 use code_editor::CodeAct;
+use controllers::{Controllers, Pad, Way};
 use editor::{Command, Editor, FrameRate, Level, Mode, Play, Request};
 use game::Button;
 use gpu::Gpu;
@@ -231,6 +233,7 @@ struct App {
     editor: Editor,
     /// The keys that are held while flying.
     keys: HashSet<KeyCode>,
+    controllers: Controllers,
     mouse_captured: bool,
     /// Where the hidden mouse pointer goes back to, on systems that can't hold it in place.
     pointer_home: Option<PhysicalPosition<f32>>,
@@ -264,6 +267,7 @@ impl App {
             input: None,
             editor,
             keys: HashSet::new(),
+            controllers: Controllers::open(),
             mouse_captured: false,
             pointer_home: None,
             title: String::new(),
@@ -426,6 +430,7 @@ impl App {
         let computed = worked.map(|worked| worked.saturating_sub(self.worked).as_secs_f32());
         self.worked = worked.unwrap_or_default();
         self.sleeps_until = None;
+        self.use_controllers(dt);
         self.editor.advance(dt);
         if self.editor.flying {
             let input = Vec3::new(
@@ -436,6 +441,8 @@ impl App {
             let fast = [KeyCode::ShiftLeft, KeyCode::ShiftRight]
                 .iter()
                 .any(|key| self.keys.contains(key));
+            let [x, ahead] = self.flying_stick();
+            let input = input + Vec3::new(x, 0.0, ahead);
             (self.editor.walk.way, self.editor.walk.fast) = (input, fast);
             self.editor.flew |= input != Vec3::ZERO;
         }
@@ -513,7 +520,9 @@ impl App {
             || self.editor.walk.is_moving()
             || self.editor.hearing.is_previewing()
             || self.editor.hearing.rings()
-            || self.editor.flying && !self.keys.is_empty();
+            || self.editor.flying && !self.keys.is_empty()
+            // They wake nobody up.
+            || (self.editor.player.is_some() || is_playing) && self.controllers.is_connected();
         if target.is_resting && shown && !is_busy {
             self.sleeps_until = Some(now + repaints_in.min(LONGEST_SLEEP));
         }
@@ -637,6 +646,85 @@ impl App {
             && (is_free || !pressed)
         {
             game.input.set(button, pressed);
+            self.editor.by_controller = game.input.by_controller;
+        }
+    }
+
+    /// The left stick, where there is only a place to walk through.
+    fn flying_stick(&self) -> [f32; 2] {
+        let is_free = self.editor.full_window && self.editor.game.is_none();
+        let stick = self.controllers.state.sticks[0];
+        if is_free { stick } else { [0.0; 2] }
+    }
+
+    /// Hands on what the controllers do: to the game, or to the menu of an exported one.
+    fn use_controllers(&mut self, dt: f32) {
+        let news = self.controllers.read();
+        let has_focus = (self.window.as_ref()).is_some_and(|window| window.has_focus());
+        if !has_focus {
+            // Another program may be using them.
+            self.controllers.state = controllers::State::default();
+        }
+        if news.is_gone && self.editor.by_controller && self.editor.is_player_busy() {
+            // Nobody can go on playing until there is another one.
+            self.stop_flying();
+        }
+        for (pad, pressed) in news.buttons {
+            let counts = pressed && has_focus;
+            if self.editor.is_player_menu_open() {
+                match pad {
+                    Pad::A if counts => self.press_menu_key(egui::Key::Enter),
+                    Pad::B | Pad::Start if counts => self.editor.player_esc(),
+                    _ => {}
+                }
+                if counts {
+                    // The game that goes on with it must not get it too.
+                    continue;
+                }
+            } else if pad == Pad::Start && self.editor.player.is_some() {
+                if counts {
+                    self.stop_flying();
+                }
+                continue;
+            }
+            if counts || !pressed {
+                self.game_button(Button::Pad(pad), pressed);
+            }
+        }
+        if self.editor.is_player_menu_open() {
+            if let Some(way) = self.controllers.lead(dt) {
+                self.press_menu_key(match way {
+                    Way::Up => egui::Key::ArrowUp,
+                    Way::Down => egui::Key::ArrowDown,
+                    Way::Left => egui::Key::ArrowLeft,
+                    Way::Right => egui::Key::ArrowRight,
+                });
+            }
+            return;
+        }
+        let state = &self.controllers.state;
+        let plays = self.editor.gives_keys_to_game();
+        if let Some(game) = self.editor.game.as_mut().filter(|_| plays) {
+            (game.input.sticks, game.input.triggers) = (state.sticks, state.triggers);
+            self.editor.by_controller |= state.is_used();
+            game.input.by_controller = self.editor.by_controller;
+        }
+        if plays || self.editor.flying && self.editor.full_window {
+            self.editor.turn_by_stick(state.sticks[1], dt);
+        }
+    }
+
+    /// The menu of an exported game knows keys.
+    fn press_menu_key(&mut self, key: egui::Key) {
+        let Some(input) = &mut self.input else { return };
+        for pressed in [true, false] {
+            input.egui_input_mut().events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
     }
 
@@ -823,7 +911,7 @@ impl ApplicationHandler for App {
                 self.editor.walk.held = [false; 4];
                 self.editor.let_go_of_mouse();
                 if let Some(game) = &mut self.editor.game {
-                    game.input.held.clear();
+                    game.input.clear();
                 }
                 // A forgotten text field would keep AI tools waiting.
                 // A terminal doesn't.
