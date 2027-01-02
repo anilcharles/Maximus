@@ -53,6 +53,8 @@ struct ScreenChange {
     opens: Option<Value>,
     /// The game waits while it is open.
     pauses: Option<bool>,
+    /// Other screens, and the text that scripts show, aren't seen while it is open.
+    hides_others: Option<bool>,
     /// How much darker the game behind it is, from 0 to 1.
     darkens: Option<f32>,
     /// Parts to add, change, move or delete, in this order.
@@ -416,6 +418,7 @@ fn whole_screen(editor: &Editor, screen: &ScreenAsset) -> Value {
         "name": screen.name,
         "opens": shown_opens(editor, &screen.opens),
         "pauses": screen.pauses,
+        "hides_others": screen.alone,
         "darkens": shown(&screen.darkens),
         "parts": list(editor, &screen.parts, &places),
     })
@@ -457,6 +460,7 @@ pub fn change_screens(editor: &mut Editor, given: ChangeScreens) -> Result<Outco
                 screen.opens = read_opens(editor, opens)?;
             }
             screen.pauses = change.pauses.unwrap_or(screen.pauses);
+            screen.alone = change.hides_others.unwrap_or(screen.alone);
             screen.darkens = change.darkens.unwrap_or(screen.darkens);
             for part in change.parts {
                 change_part(editor, &mut screen, part)?;

@@ -172,7 +172,7 @@ impl Default for Look {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Words {
-    /// `{points}` inside of it is what scripts remember as points, and `{time:1}` has one digit after
+    /// `{points}` inside of it is what scripts remember as points, or 0 before that, and `{time:1}` has one digit after
     /// the point.
     pub text: String,
     pub size: f32,
@@ -491,6 +491,9 @@ pub struct ScreenAsset {
     /// The game waits while it is open.
     #[serde(default)]
     pub pauses: bool,
+    /// Other screens, and the text that scripts show, aren't seen while it is open.
+    #[serde(default)]
+    pub alone: bool,
     /// How much darker what is behind it gets, from 0 to 1.
     #[serde(default)]
     pub darkens: f32,
@@ -569,6 +572,7 @@ impl ScreenAsset {
             folder: None,
             opens: Opens::ByCode,
             pauses: false,
+            alone: false,
             darkens: 0.0,
             parts: Vec::new(),
         };
@@ -592,6 +596,7 @@ impl ScreenAsset {
                     *padding = [96.0, 110.0];
                 }
                 screen.opens = Opens::WithScenes(vec![scene]);
+                (screen.pauses, screen.alone) = (true, true);
                 screen.parts = vec![side];
             }
             1 => {
@@ -896,9 +901,10 @@ pub fn filled(text: &str, values: &dyn Values) -> String {
             None => (inside, None),
         };
         let value = values.value(name.trim());
-        all += &value.map_or_else(String::new, |value| {
-            shown(&value, digits.map(|digits| digits.min(6)))
-        });
+        all += &value.map_or_else(
+            || "0".into(),
+            |value| shown(&value, digits.map(|digits| digits.min(6))),
+        );
         rest = &rest[start + length + 1..];
     }
     all + rest
@@ -1165,7 +1171,7 @@ pub fn next_button(buttons: &[(u32, Rect)], now: Option<u32>, way: Vec2) -> Opti
             true => (apart.x * way.x, apart.y.abs()),
             false => (apart.y * way.y, apart.x.abs()),
         };
-        (ahead * along > 1.0).then(|| ahead * along + aside * 3.0)
+        (ahead * along > 1.0).then_some(ahead * along + aside * 3.0)
     };
     let closest = |along: f32| {
         let others = buttons.iter().filter(|(id, _)| Some(*id) != now);
@@ -1294,7 +1300,7 @@ mod tests {
             _ => None,
         };
         let text = "{name}: {health} {health:2} {zero} [{none}] {open";
-        assert_eq!(filled(text, &values), "Ada: 73 72.60 0 [] {open");
+        assert_eq!(filled(text, &values), "Ada: 73 72.60 0 [0] {open");
         assert_eq!(
             names_in(text).collect::<Vec<_>>(),
             ["name", "health", "health", "zero", "none"]

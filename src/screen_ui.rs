@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// The room for the names of values in the details.
-const NAMES: f32 = 78.0;
+const NAMES: f32 = 84.0;
 /// What parts are written as when they are copied.
 const COPIED: &str = "maximus_screen_part";
 
@@ -578,7 +578,7 @@ impl Editor {
         let scene = |id: u64| {
             let places = 0..self.scenes.count();
             let mut places = places.filter(|place| self.scene_number(*place) == id);
-            places.next().map(|place| self.scene_tab(place))
+            places.next().map(|place| self.scene_called(place))
         };
         match &screen.opens {
             Opens::WithEsc => match other {
@@ -966,7 +966,7 @@ impl Editor {
                 for place in 0..self.scenes.count() {
                     let scene = self.scene_number(place);
                     let mut on = scenes.contains(&scene);
-                    let name = self.scene_tab(place);
+                    let name = self.scene_called(place);
                     ui.add_enabled_ui(!all, |ui| {
                         // The last one can't be taken away, because none means all.
                         if check(ui, &mut on, &name).changed() && (on || scenes.len() > 1) {
@@ -985,6 +985,7 @@ impl Editor {
         });
         section(ui, "The Game Behind It", |ui| {
             wide_flag(ui, "Waits", NAMES, &mut screen.pauses, false);
+            wide_flag(ui, "Hides others", NAMES, &mut screen.alone, false);
             wide_number(
                 ui,
                 "Darker",
@@ -1138,7 +1139,7 @@ impl Editor {
             }
             Act::NewGame(scene) | Act::GoToScene(scene) => {
                 let scenes = (0..self.scenes.count())
-                    .map(|place| (self.scene_number(place), self.scene_tab(place)));
+                    .map(|place| (self.scene_number(place), self.scene_called(place)));
                 let scenes: Vec<_> = scenes.collect();
                 let known = scenes.iter().find(|(id, _)| Some(*id) == *scene);
                 let text = known.map_or("The next one", |(_, name)| name).to_string();
@@ -1209,7 +1210,7 @@ impl Editor {
         let size = size * (rect.size() / size).min_elem();
         let rect = Rect::from_center_size(rect.center(), size);
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(74, 80, 86));
+        painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(74, 76, 78));
         let mut pictures = std::mem::take(&mut self.screens.pictures);
         let images = |id: u32| self.document.image(id).map(|image| image.file.clone());
         let values = |name: &str| Some(sample(screen, name));
@@ -1494,8 +1495,8 @@ fn place_rows(ui: &mut Ui, place: &mut Place, around: Option<&Part>, size: Optio
             });
             wide_property(ui, "Away by", NAMES, false, |ui| {
                 let width = (ui.available_width() - 6.0) / 2.0;
-                for axis in 0..2 {
-                    field(ui, axis, &mut place.offset[axis], width, 5000.0);
+                for (axis, offset) in place.offset.iter_mut().enumerate() {
+                    field(ui, axis, offset, width, 5000.0);
                 }
             });
         }
@@ -1566,4 +1567,141 @@ fn place_rows(ui: &mut Ui, place: &mut Place, around: Option<&Part>, size: Optio
 /// How long the sides of the picture are for a window of this shape.
 pub fn room_of(shape: usize) -> Vec2 {
     Plan::room(SHAPES[shape].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::Pos2;
+
+    use super::*;
+    use crate::editor_ui::tests::{click, draw};
+
+    fn opened() -> (Editor, egui::Context) {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::Screen(ScreenAct::New(3)));
+        // It is made without opening it, as materials are.
+        assert!(editor.is_scene_seen() && editor.materials.asset == Some(Asset::Screen(1)));
+        editor.run_now(Command::Screen(ScreenAct::Open(1)));
+        assert!(!editor.is_scene_seen());
+        let context = egui::Context::default();
+        apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        draw(&mut editor, &context, Vec::new());
+        (editor, context)
+    }
+
+    fn names(editor: &Editor) -> Vec<String> {
+        let screen = editor.document.screen(1).unwrap();
+        let all = screen.all_parts();
+        all.iter().map(|part| part.name.clone()).collect()
+    }
+
+    fn drag(editor: &mut Editor, context: &egui::Context, from: Pos2, to: Pos2) {
+        let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        draw(editor, context, vec![Event::PointerMoved(from)]);
+        draw(editor, context, vec![button(from, true)]);
+        for step in 1..=4 {
+            let at = from + (to - from) * step as f32 / 4.0;
+            draw(editor, context, vec![Event::PointerMoved(at)]);
+        }
+        draw(editor, context, vec![button(to, false)]);
+        editor.finish_frame(false);
+    }
+
+    #[test]
+    fn parts_are_added_moved_copied_and_deleted() {
+        let (mut editor, context) = opened();
+        let mut button = Part::new(4);
+        button.place.offset = [400.0, 300.0];
+        editor.screens.snaps = false;
+        editor.add_part(button);
+        editor.finish_frame(false);
+        draw(&mut editor, &context, Vec::new());
+        let texts = draw(&mut editor, &context, Vec::new());
+        let at = texts.iter().filter(|(text, _)| text == "Button");
+        // Not the one in the tree, which is at the left.
+        let at = at
+            .map(|(_, at)| *at)
+            .find(|at| at.x > 260.0 && at.x < 960.0);
+        let at = at.unwrap();
+        editor.screens.select(None);
+        click(&mut editor, &context, at, egui::PointerButton::Primary);
+        assert!(editor.screens.part.is_some());
+        let zoom = editor.screens.zoom;
+        drag(&mut editor, &context, at, at + vec2(50.0, 20.0));
+        let offset = |editor: &Editor| editor.document.screen(1).unwrap().parts[0].place.offset;
+        let moved = offset(&editor);
+        let wanted = [400.0 + 50.0 / zoom, 300.0 + 20.0 / zoom];
+        assert!((moved[0] - wanted[0]).abs() <= 1.0 && (moved[1] - wanted[1]).abs() <= 1.0);
+        // The whole way is one step.
+        editor.run_now(Command::Undo);
+        assert_eq!(offset(&editor), [400.0, 300.0]);
+        editor.run_now(Command::Redo);
+
+        editor.run_now(Command::Duplicate);
+        assert_eq!(names(&editor), ["Button", "Button"]);
+        let copied = editor.copy_part().unwrap();
+        editor.run_now(Command::Delete);
+        editor.run_now(Command::Delete);
+        assert!(names(&editor).is_empty());
+        editor.paste_part(&copied);
+        assert_eq!(names(&editor), ["Button"]);
+        editor.nudge_part(vec2(-1.0, 0.0));
+        editor.paste_part("something else");
+        assert!(editor.screens.note.as_ref().unwrap().is_error);
+        assert_eq!(names(&editor), ["Button"]);
+    }
+
+    #[test]
+    fn the_tree_puts_parts_into_panels() {
+        let (mut editor, context) = opened();
+        for kind in [1, 0] {
+            editor.screens.select(None);
+            editor.add_part(Part::new(kind));
+        }
+        draw(&mut editor, &context, Vec::new());
+        let texts = draw(&mut editor, &context, Vec::new());
+        let row = |name: &str| {
+            let found = texts.iter().find(|(text, at)| text == name && at.x < 120.0);
+            found.unwrap().1
+        };
+        drag(&mut editor, &context, row("Text"), row("Panel"));
+        let screen = editor.document.screen(1).unwrap();
+        assert_eq!(screen.parts.len(), 1);
+        assert_eq!(screen.parts[0].parts[0].name, "Text");
+        // And a panel never gets into itself.
+        let mut screen = (**screen).clone();
+        let (panel, text) = (screen.parts[0].id, screen.parts[0].parts[0].id);
+        move_part(&mut screen, panel, Some(panel), 0);
+        move_part(&mut screen, text, None, 0);
+        assert_eq!(screen.parts.len(), 2);
+    }
+
+    #[test]
+    fn a_screen_that_a_button_opens_stays() {
+        let mut editor = Editor::new(None, None);
+        editor.run_now(Command::Screen(ScreenAct::New(3)));
+        editor.run_now(Command::Screen(ScreenAct::New(0)));
+        let mut menu = (**editor.document.screen(2).unwrap()).clone();
+        let id = menu
+            .all_parts()
+            .iter()
+            .find(|part| part.is_button())
+            .unwrap()
+            .id;
+        if let Kind::Button(button) = &mut menu.part_mut(id).unwrap().kind {
+            button.act = Act::OpenScreen(1);
+        }
+        editor.run_now(Command::Screen(ScreenAct::Change(menu.into())));
+        editor.run_now(Command::Screen(ScreenAct::Delete(1)));
+        assert_eq!(editor.document.screens.len(), 2);
+        editor.run_now(Command::Screen(ScreenAct::Delete(2)));
+        editor.run_now(Command::Screen(ScreenAct::Delete(1)));
+        assert!(editor.document.screens.is_empty());
+    }
 }

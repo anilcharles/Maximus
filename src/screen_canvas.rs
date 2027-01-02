@@ -620,7 +620,7 @@ impl Editor {
         let scene = |scene: &Option<u64>| {
             let places = 0..self.scenes.count();
             let mut places = places.filter(|place| Some(self.scene_number(*place)) == *scene);
-            let known = places.next().map(|place| self.scene_tab(place));
+            let known = places.next().map(|place| self.scene_called(place));
             known.unwrap_or_else(|| "the next scene".into())
         };
         let text = match &button.act {

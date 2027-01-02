@@ -204,7 +204,7 @@ pub fn play_ahead(
         let screen = screens.clone().find(|screen| screen.name == press.screen);
         let parts = screen.map(|screen| screen.all_parts()).unwrap_or_default();
         let is_it = |part: &&crate::screens::Part| part.is_button() && part.name == press.button;
-        if !parts.iter().any(|part| is_it(part)) {
+        if !parts.iter().any(is_it) {
             let Press { screen, button, .. } = press;
             return Err(format!(
                 "There is no button {button:?} in a screen called {screen:?}."

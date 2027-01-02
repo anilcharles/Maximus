@@ -1111,7 +1111,7 @@ impl Editor {
         let Some(text) = self.game.as_ref().map(|game| game.shown()) else {
             return;
         };
-        if text.is_empty() {
+        if text.is_empty() || self.overlay.hides_text() {
             return;
         }
         let width = rect.width() - 80.0;

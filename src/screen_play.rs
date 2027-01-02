@@ -85,6 +85,16 @@ impl Overlay {
         self.open.iter().any(|open| open.screen.pauses)
     }
 
+    /// The last one that hides the others.
+    fn alone(&self) -> Option<usize> {
+        self.open.iter().rposition(|open| open.screen.alone)
+    }
+
+    /// If the text that scripts show would be in the way.
+    pub fn hides_text(&self) -> bool {
+        self.alone().is_some()
+    }
+
     pub fn has_any(&self) -> bool {
         !self.open.is_empty()
     }
@@ -370,7 +380,7 @@ fn saved_games_screen(names: &[(String, String)], model: &Button) -> ScreenAsset
         }
     }
     let menu = screen.all_parts().into_iter();
-    let menu = menu.filter(|part| {
+    let mut menu = menu.filter(|part| {
         matches!(
             part.kind,
             Kind::Panel {
@@ -379,7 +389,7 @@ fn saved_games_screen(names: &[(String, String)], model: &Button) -> ScreenAsset
             }
         )
     });
-    let menu = menu.last().map(|part| part.id);
+    let menu = menu.next_back().map(|part| part.id);
     for row in rows {
         screen.put(row, menu, usize::MAX);
     }
@@ -402,10 +412,15 @@ impl Editor {
             return;
         }
         let scene = self.scene_number(self.scenes.place());
-        for screen in &self.document.screens {
-            if screen.opens_with(scene) && !(skips && screen.has_buttons()) {
-                self.overlay.show(screen.clone());
-            }
+        // Menus are in front of health bars.
+        let (menus, others): (Vec<_>, Vec<_>) = (self.document.screens.iter())
+            .filter(|screen| screen.opens_with(scene))
+            .partition(|screen| screen.has_buttons());
+        for screen in others
+            .into_iter()
+            .chain(menus.into_iter().filter(|_| !skips))
+        {
+            self.overlay.show(screen.clone());
         }
         self.share_input();
     }
@@ -682,7 +697,9 @@ impl Editor {
             (pointer.delta() != Vec2::ZERO, pointer.primary_down())
         });
         let mut clicked = None;
-        for (index, open) in overlay.open.iter_mut().enumerate() {
+        // What was opened over it, such as the saved games, is still seen.
+        let first = overlay.alone().unwrap_or(0);
+        for (index, open) in overlay.open.iter_mut().enumerate().skip(first) {
             let asks = asks && front == Some(index);
             let off = |act: &Act| self.is_act_off(act, has_saved);
             let values = |name: &str| self.remembered(name);
@@ -738,5 +755,103 @@ impl Editor {
         if let Some(part) = clicked {
             self.act_in_screen(part);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{PointerButton, Pos2};
+    use winit::keyboard::KeyCode;
+
+    use super::*;
+    use crate::{
+        controllers::Pad,
+        editor::Command,
+        editor_ui::tests::{Texts, click, draw},
+        screen_ui::ScreenAct,
+    };
+
+    /// A scene with a main menu, a pause menu and a health bar.
+    fn with_screens() -> Editor {
+        let mut editor = Editor::new(None, None);
+        for kind in 0..3 {
+            editor.run_now(Command::Screen(ScreenAct::New(kind)));
+        }
+        editor
+    }
+
+    fn find(texts: &Texts, text: &str) -> Option<Pos2> {
+        // Only over the scene: the assets and the inspector have small pictures of the screens.
+        let scene = Rect::from_min_max(pos2(246.0, 120.0), pos2(960.0, 510.0));
+        let mut all = texts.iter();
+        let found = all.rfind(|(known, at)| known == text && scene.contains(*at));
+        found.map(|(_, at)| *at)
+    }
+
+    fn key(editor: &mut Editor, key: KeyCode) {
+        editor.screen_key(Key::Key(key));
+    }
+
+    #[test]
+    fn menus_open_pause_and_close() {
+        let mut editor = with_screens();
+        let context = egui::Context::default();
+        crate::widgets::apply_style(&context);
+        draw(&mut editor, &context, Vec::new());
+        editor.run_now(Command::Play);
+        assert_eq!(editor.overlay.names(), ["Health and Points", "Main Menu"]);
+        assert!(editor.overlay.pauses() && editor.is_screen_asking());
+        draw(&mut editor, &context, Vec::new());
+        let texts = draw(&mut editor, &context, Vec::new());
+        // The health bar would be in the way.
+        assert!(find(&texts, "New Game").is_some() && find(&texts, "Points").is_none());
+        // Nothing was saved, so the first button that can be pressed is the second one.
+        let chosen = |editor: &Editor| {
+            let open = &editor.overlay.open[editor.overlay.front().unwrap()];
+            open.screen.part(open.chosen.unwrap()).unwrap().name.clone()
+        };
+        assert_eq!(chosen(&editor), "New Game");
+        key(&mut editor, KeyCode::ArrowDown);
+        assert_eq!(chosen(&editor), "Settings");
+        // It is there from the start, so Esc doesn't close it.
+        assert!(!editor.leave_screen());
+
+        click(
+            &mut editor,
+            &context,
+            find(&texts, "New Game").unwrap(),
+            PointerButton::Primary,
+        );
+        assert_eq!(editor.overlay.names(), ["Health and Points"]);
+        assert!(!editor.is_screen_asking() && !editor.overlay.pauses());
+        let texts = draw(&mut editor, &context, Vec::new());
+        assert!(find(&texts, "Points").is_some() && find(&texts, "New Game").is_none());
+
+        assert!(editor.open_pause_screen() && !editor.open_pause_screen());
+        assert!(editor.overlay.pauses());
+        draw(&mut editor, &context, Vec::new());
+        draw(&mut editor, &context, Vec::new());
+        assert_eq!(chosen(&editor), "Continue");
+        editor.screen_key(Key::Pad(Pad::A));
+        assert!(!editor.overlay.pauses());
+        // Start and B close it too.
+        assert!(editor.open_pause_screen());
+        editor.screen_key(Key::Pad(Pad::B));
+        assert!(!editor.overlay.pauses());
+        editor.run_now(Command::Stop);
+        assert!(!editor.overlay.has_any() && !editor.overlay.takes_input());
+    }
+
+    #[test]
+    fn saved_games_are_listed_over_the_menu() {
+        let games = [("Slot {1}".to_string(), "today".to_string())];
+        let screen = saved_games_screen(&games, &Button::default());
+        screen.check().unwrap();
+        let buttons = screen
+            .all_parts()
+            .into_iter()
+            .filter(|part| part.is_button());
+        let texts = buttons.filter_map(|part| Some(part.kind.words()?.text.clone()));
+        assert_eq!(texts.collect::<Vec<_>>(), ["Slot 1   today", "Back"]);
     }
 }
