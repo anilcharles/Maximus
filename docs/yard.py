@@ -206,13 +206,8 @@ def main():
         {"name": "Smoke", "shape": "smoke", "position": [-2.0, 0.55, 0.4], "scale": [0.5, 0.3, 0.5],
          "color": [0.55, 0.53, 0.5], "power": 0.3, "reach": 2.6, "sway": 0.4, "folder": "Fire"},
         {"name": "Sparks", "shape": "sparks", "position": [-2.0, 0.3, 0.4], "scale": [0.5, 0.2, 0.5],
-         "color": [1, 0.45, 0.12], "power": 0.6, "reach": 1.3, "folder": "Fire",
-         "particles": {"weight": 0.35, "drag": 0.8, "swirl": 0.3, "on_hit": "bounce", "lifetime": 1.5},
+         "color": [1, 0.45, 0.12], "power": 1.5, "reach": 1.3, "folder": "Fire",
          "sound": {"sound": 1, **attached}},
-        {"name": "Flames", "shape": "fire", "position": [-2.0, 0.32, 0.4], "scale": [0.45, 0.1, 0.45],
-         "color": [1, 0.28, 0.04], "power": 1, "reach": 0.9, "sway": 0.3, "folder": "Fire",
-         # Firelight does that.
-         "particles": {"spread": 0.1, "drag": 1.5, "swirl": 0.15, "light": 0}},
         {"name": "Firelight", "shape": "lamp", "position": [-2.0, 0.45, 0.4], "scale": [0.03] * 3,
          "color": [1, 0.45, 0.14], "power": 12, "reach": 9, "folder": "Fire"},
         {"name": "Wind", "shape": "sound", "position": [0, 3, 0], "folder": "Sounds",
@@ -259,11 +254,14 @@ def main():
             thing.update(power=0.12, color=[0.55, 0.7, 1], rotation=[-35, 48, 0])
         elif thing["name"] == "Sky":
             thing["sky"]["strength"] = 0.035
-        elif thing["name"] == "Flames":
-            # Here the fire itself lights the yard, with no lamp in it.
-            thing.update(power=0.8, color=[1, 0.2, 0.02])
-            thing["particles"]["light"] = 12
+        elif thing["name"] == "Sparks":
+            thing.update(power=0.6, particles={"weight": 0.35, "drag": 0.8, "swirl": 0.3, "on_hit": "bounce",
+                                               "lifetime": 1.5})
     objects[:] = [thing for thing in objects if thing["name"] not in ("Smoke", "Camera", "Bucket", "Firelight")]
+    # The fire itself lights the yard, with no lamp in it.
+    objects.append({"name": "Flames", "shape": "fire", "position": [-2.0, 0.32, 0.4], "scale": [0.4, 0.1, 0.4],
+                    "color": [1, 0.25, 0.03], "power": 0.8, "reach": 1, "sway": 0.3,
+                    "particles": {"spread": 0.1, "drag": 1.5, "swirl": 0.15, "light": 12}})
     objects.append({"name": "Street Light", "shape": "lamp", "position": [-3.1, 3.0, -2.85], "scale": [0.02] * 3,
                     "color": [1, 0.7, 0.38], "power": 8, "reach": 12})
     scene["name"] = "Yard by Night"

@@ -857,8 +857,8 @@ const OBJECT: &[Field] = &[
         "What it is. A decal puts its material on every surface inside its box that faces its own \
          y axis, such as dirt, cracks or a sign. Where its color image is transparent, nothing \
          changes. Without an image it is a round stain. Terrain is hills with a valley, changed with \
-         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water is a level surface with waves. Smoke and sparks \
-         come out of the object's box, and dust fills it. Path tracing shows none of these.",
+         change_terrain, and a volume changes the fog, exposure and look around the camera: see change_volume. A sound is a place that a sound comes from: see change_sounds. Water is a level surface with waves. Smoke, fire and \
+         sparks come out of the object's box, and dust, rain and snow fill it: see change_particles. Path tracing shows no water and no decals.",
     ),
     field(
         "position",
@@ -988,7 +988,7 @@ const OBJECT: &[Field] = &[
     field(
         "reach",
         Kind::Number(0.1, 200.0),
-        "How far a lamp's light goes, how high smoke, sparks and fire get (dust, rain and snow stay in their box), or how far one can see into water, in \
+        "How far a lamp's light goes, how high smoke, sparks and fire get (dust, rain and snow don't use it), or how far one can see into water, in \
          meters.",
     ),
     field(

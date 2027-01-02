@@ -70,14 +70,14 @@ fn look_at_puff(item: Item, color: vec3f, offset: vec3f) -> Look {
         let round = sqrt(max(1.0 - dot(tongue, tongue), 0.0));
         // Flames are worn away from their edges, the older the more.
         look.wisps = wisps_at(item, offset * vec3f(1.0, 0.5, 1.0), 2.4);
-        let worn = 0.34 + 0.5 * item.part;
-        let heat = smoothstep(worn, worn + 0.4, look.wisps * 0.95 + round * 0.3) * round * item.alpha;
+        let worn = 0.44 + 0.45 * item.part;
+        let heat = smoothstep(worn, worn + 0.28, look.wisps * 0.95 + round * 0.3) * round * item.alpha;
         // Like all that is hot, it turns from red to yellow the brighter it is. It hides what is behind it, so
         // that many flames together don't get brighter without end.
         let hot = heat * (1.0 - 0.8 * item.part);
         let brightest = max(color.r, max(color.g, max(color.b, 1e-4)));
         look.glow = brightest * pow(color / brightest, vec3f(1.5 - 0.75 * hot))
-            * (0.25 + 1.5 * hot * hot * hot) * heat;
+            * (0.15 + 2.5 * hot * hot * hot) * heat;
         look.alpha = heat * 0.5;
     } else if kind == SPLASH {
         // A crown of droplets
@@ -100,7 +100,7 @@ fn spark_glow(item: Item, color: vec3f) -> vec3f {
 // How bright the line of a spark is: brightest in its middle and at its front, and round at both ends.
 // `along` goes from -1 at its end to 1 at its front.
 fn spark_shape(item: Item, across: f32, along: f32) -> f32 {
-    let wide = 1.0 - across * across;
+    let wide = max(1.0 - across * across, 0.0);
     if item.seed > 0.0 {
         return wide;
     }

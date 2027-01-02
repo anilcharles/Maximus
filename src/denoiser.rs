@@ -30,7 +30,7 @@ pub struct Work {
     pub padding: [u32; 3],
 }
 
-/// Where the path tracer leaves matte and glossy light.
+/// Where the path tracer leaves matte and glossy light, and particles, which are put on top without any noise.
 pub type Samples = [wgpu::TextureView; 3];
 
 /// `size` is a single pixel if there is no denoiser.

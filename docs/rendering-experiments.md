@@ -847,7 +847,7 @@ and `reflections`.
 ### Particles: smoke, fire, sparks, dust, rain and snow
 
 Add them from the Add menu. Smoke, fire and sparks come out of the object's box, and dust, rain and snow fill it. **Amount** is
-how much there is, where 1 is usual, **Range** how high they get, and **In Wind** how much the wind of the World tab
+how much there is, where 1 is usual, **Range** how high smoke, fire and sparks get, and **In Wind** how much the wind of the World tab
 takes them along. What an object that moves gives off stays behind it as a trail. The Inspector's sections Particles, Timing,
 Movement and Collision have the rest: bursts, a line behind each, size, color and opacity in the end, whirls, and what happens
 where they meet something. **Preview** lets them move in the viewport without the game. Scripts call `burst()`,
@@ -859,12 +859,12 @@ only thing that no formula knows is what is in the way, so rays find that, and o
 whole way with up to six bounces is followed and kept. That has three effects:
 
 - The same moment always looks the same, also when an animation is played backwards, in the Render Queue and in Path Traced.
-- Collisions work with every mesh of the scene, also behind the camera and out of the picture, and nobody has to place
+- Collisions work with the meshes of the scene as they are, also behind the camera and out of the picture, and nobody has to place
   shapes for them. Rain and snow need one ray for each fall, from 100 meters above, so none falls under a roof.
 - A new ray is only needed for new particles, after changes to what stands in the way, and about four times a second while something in the scene moves.
 
 The processor only says which particles there are, as a few lines for each object. The graphics card places them, lights
-them, sorts them by distance and draws them: up to 100,000 for each object and 262,144 in all. When there is no room for
+them, sorts them by distance and draws them: up to 100,000 for each object and 262,144 in all, where one with a trail counts as eight. When there is no room for
 more, every second one is left out where there are most of them and far from the camera first; the others stay as they are.
 They are lit by the sun with its shadows, by the sky and by the 64 nearest lamps, and are drawn after the fog. Fire and sparks have
 a lamp of their own, which flickers and lights what is around them (**Light**). Smoke and fire have no hard edge where they meet
@@ -877,7 +877,7 @@ without any noise: each particle is lit once with rays, and each pixel puts the 
 
 Not in it: in Realtime they cast no shadows, lamps shine on them through walls, and mirrors and water don't show them. Depth of
 field and motion blur take them for a part of what is behind them, and so does upscaling, which can smear them a little. Leaves
-and everything else with holes don't stop them, and without a graphics card that follows rays, nothing does. There are no
+and everything else with holes don't stop them, nor does what glows, and without a graphics card that follows rays, nothing does. There are no
 images or meshes as particles yet. Rain doesn't make surfaces wet, and snow doesn't pile up.
 **The speed on the M1 Max is not known.**
 

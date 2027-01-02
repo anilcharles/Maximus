@@ -39,6 +39,8 @@ const TRAIL_PIECES: u32 = 8;
 const MOST_BURSTS: i64 = 64;
 /// How many lamps light particles.
 const LAMPS: usize = 64;
+/// How many changes of an amount stay known at least.
+const MOST_AMOUNTS: usize = 4096;
 /// The size of the noise for whirls and smoke, in texels.
 const NOISE: u32 = 64;
 /// Must match `Item` in particle_look.wgsl and `SLICES` in particle_sort.wgsl.
@@ -211,8 +213,8 @@ impl Emitter {
         let mut since = if start > 0.0 { start } else { f64::MIN };
         let mut from = (start, 0.0);
         let mut amount = self.amount;
-        if let Some((when, known, sum)) = said.before {
-            (since, from, amount) = (when, (when, sum * self.rate_of_one()), known);
+        if let Some((when, known, number)) = said.before {
+            (since, from, amount) = (when, (when, number), known);
         }
         let mut flows = Vec::new();
         for &(when, next) in &said.amounts {
@@ -236,6 +238,25 @@ impl Emitter {
             rate: rate(amount),
         });
         flows
+    }
+
+    /// Keeps only the newest changes of the amount, if there are very many.
+    fn forget(&self) {
+        if self.said().amounts.len() < 2 * MOST_AMOUNTS {
+            return;
+        }
+        let flows = self.flows();
+        let mut said = self
+            .said
+            .write()
+            .unwrap_or_else(|broken| broken.into_inner());
+        let Some(&(when, amount)) = said.amounts.get(MOST_AMOUNTS - 1) else {
+            return;
+        };
+        if let Some(flow) = flows.iter().find(|flow| flow.since == when) {
+            said.before = Some((when, amount, flow.number_at(when)));
+            said.amounts.drain(..MOST_AMOUNTS);
+        }
     }
 
     /// The bursts that are seen at a time.
@@ -263,7 +284,7 @@ impl Emitter {
                 let when = start + number as f64 * f64::from(settings.every.max(0.01));
                 let changed = said.amounts.iter().rev().find(|(since, _)| *since <= when);
                 (when < stop).then_some(Burst {
-                    number: 2 * (number + round as i64 * 997),
+                    number: 2 * (number + round as i64 * 5003),
                     age: time - when,
                     amount: changed.map_or(self.amount, |(_, amount)| *amount),
                     place: None,
@@ -296,11 +317,7 @@ impl Emitter {
                 _ => 5.0,
             };
             let said = self.said();
-            let changed = said
-                .amounts
-                .iter()
-                .rev()
-                .find(|(since, _)| *since <= time);
+            let changed = said.amounts.iter().rev().find(|(since, _)| *since <= time);
             let amount = changed.map_or(self.amount, |(_, amount)| *amount).max(0.0);
             let count = f64::from(in_a_meter * amount * sides.abs().element_product()).min(most);
             return vec![Known {
@@ -416,6 +433,7 @@ fn shared_waves(scene: &Scene, moment: Moment) -> Vec<Vec<Known>> {
     let time = f64::from(moment.time);
     let mut all: Vec<_> = (scene.emitters.iter())
         .map(|emitter| {
+            emitter.forget();
             let place = emitter.source.transform_at(moment.time).w_axis.truncate();
             let away = match emitter.settings.around_camera && emitter.kind.falls() {
                 true => 0.0,
@@ -436,7 +454,8 @@ fn shared_waves(scene: &Scene, moment: Moment) -> Vec<Vec<Known>> {
             break;
         }
         let weight = |index: &usize| each[*index] as f32 * (10.0 + all[*index].1);
-        let next = (0..all.len()).max_by(|a, b| weight(a).total_cmp(&weight(b)));
+        let can = (0..all.len()).filter(|index| all[*index].0 < BURST_NUMBERS);
+        let next = can.max_by(|a, b| weight(a).total_cmp(&weight(b)));
         let Some(next) = next else { break };
         let (stride, _, waves) = &mut all[next];
         *stride *= 2;
@@ -469,6 +488,10 @@ fn obstacles(scene: &Scene) -> u32 {
     for object in scene.objects.iter().filter(|one| one.motion.is_none()) {
         Arc::as_ptr(&scene.meshes[object.mesh]).hash(&mut hasher);
         bytemuck::bytes_of(&object.transform).hash(&mut hasher);
+        let material = &scene.materials[object.material];
+        // Only some of them stop particles.
+        let stops = (material.emission > 0.0, material.see_through);
+        (stops, material.is_cut_out()).hash(&mut hasher);
     }
     hasher.finish() as u32
 }
@@ -485,6 +508,11 @@ fn version_of(emitter: &Emitter, data: &EmitterData, place: Mat4, version: u32) 
         first_place: 0,
         moved: Vec3::ZERO,
         moved_boxes: [0; 3],
+        // Turning changes its last digits, and then only what fills it has to know.
+        size_of_box: match emitter.kind.fills() {
+            true => data.size_of_box,
+            false => Vec3::ZERO,
+        },
         ..*data
     };
     let mut hasher = std::hash::DefaultHasher::new();
@@ -582,7 +610,8 @@ fn plan(
             data.moved = (moved - moved.floor()).as_vec3();
             data.moved_boxes = moved.floor().as_ivec3().to_array();
             data.has_center = f32::from(u8::from(around_camera));
-            steady_paths = count;
+            // Rarely another number, so that the paths of others stay where they are.
+            steady_paths = count.next_power_of_two();
             plan.places.push(rows(place));
         } else {
             // Particles come from where the box was then, so what moves leaves a trail.
@@ -625,12 +654,19 @@ fn plan(
             .max()
             .unwrap_or(0);
         let first_path = plan.paths;
+        // One large burst among many small ones would waste a lot. Then they only lie behind each other.
+        let all_bursts: u32 = (waves.iter().filter(|wave| wave.burst.is_some()))
+            .map(|wave| wave.count)
+            .sum();
+        let has_rooms = u64::from(rooms) * u64::from(each) <= 8 * u64::from(all_bursts);
         if hits {
-            plan.paths += steady_paths + rooms * each;
+            plan.paths += steady_paths + if has_rooms { rooms * each } else { all_bursts };
         }
+        let mut next_burst = first_path + steady_paths;
         let mut taken = Vec::new();
         for wave in waves {
-            if wave.count == 0 {
+            let pieces = wave.count * data.pieces;
+            if wave.count == 0 || (plan.pieces + pieces) as usize > MOST {
                 continue;
             }
             let Known {
@@ -644,6 +680,10 @@ fn plan(
             let (first_path, path_count) = match burst {
                 _ if !hits => (NO_PATH, 1),
                 None => (first_path, steady_paths),
+                Some(_) if !has_rooms => {
+                    next_burst += count;
+                    (next_burst - count, 0)
+                }
                 Some(burst) => {
                     // The same one in each picture, if it isn't taken by chance.
                     let wanted = burst.number.rem_euclid(i64::from(rooms)) as u32;
@@ -813,6 +853,7 @@ pub struct Crowd {
     /// Changes whenever what is in `paths` may not be true any more.
     version: u32,
     obstacles: Option<u32>,
+    last_time: f32,
     lamps: Room,
     knew_rays: bool,
     plan: Plan,
@@ -831,6 +872,7 @@ impl Crowd {
             pasts: HashMap::new(),
             version: 1,
             obstacles: None,
+            last_time: 0.0,
             lamps: room("lamps for particles"),
             knew_rays: false,
             plan: Plan::default(),
@@ -886,6 +928,12 @@ impl Crowd {
             self.knew_rays = world.is_some();
             self.version = self.version.wrapping_add(1);
         }
+        // While time stands still, nothing is looked at again. A game that starts again goes back in time, and
+        // has other bursts with the same numbers.
+        if self.obstacles.is_none() && moment.time <= self.last_time {
+            self.version = self.version.wrapping_add(1);
+        }
+        self.last_time = moment.time;
         let obstacles = *self.obstacles.get_or_insert_with(|| obstacles(scene));
         self.plan = plan(
             scene,
@@ -1644,6 +1692,43 @@ mod tests {
             }
         }
         assert!(same > before.len() / 2);
+    }
+
+    #[test]
+    fn numbers_stay_when_old_amounts_are_forgotten() {
+        let fire = one(Shape::Fire, |all| all.start = 5.0);
+        for step in 0..9000 {
+            // Some are more than there can be.
+            let amount = 2000.0 * (step % 7) as f32;
+            let time = 6.0 + f64::from(step) / 60.0;
+            (fire.said.write().unwrap()).set_amount(time, amount, fire.amount);
+        }
+        let before = fire.waves(160.0, 1);
+        fire.forget();
+        assert!(fire.said().amounts.len() < 9000);
+        let after = fire.waves(160.0, 1);
+        let count = |waves: &[Known]| waves.iter().map(|wave| i64::from(wave.count)).sum::<i64>();
+        assert_eq!(before[0].first, after[0].first);
+        assert!((count(&before) - count(&after)).abs() <= 1);
+    }
+
+    #[test]
+    fn one_large_burst_needs_no_room_for_many() {
+        let scene = scene(|objects| {
+            let mut sparks = document::Object::new(Shape::Sparks);
+            let all = sparks.particles.as_mut().unwrap();
+            (all.timing, all.burst) = (Timing::Script, 100.0);
+            objects.push(sparks);
+        });
+        {
+            let mut said = scene.emitters[0].said.write().unwrap();
+            said.set_amount(1.0, 1000.0, 1.0);
+            said.burst(1.0, Mat4::IDENTITY);
+            said.set_amount(1.0, 0.1, 1.0);
+            (0..32).for_each(|_| said.burst(1.01, Mat4::IDENTITY));
+        }
+        let plan = at(&scene, 1.1);
+        assert!(plan.count > 50_000 && plan.paths <= 8 * plan.count);
     }
 
     #[test]

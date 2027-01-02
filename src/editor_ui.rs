@@ -2939,7 +2939,7 @@ pub const EXPLAINED: [Technique; 31] = [
         about: "Sharp shadows of the sun, close to the camera and far away.",
         more: "Only draws the parts of the shadow that the picture needs, and keeps them until \
                something moves. Replaces the usual shadow map of Sun Shadows, which has to be on, except \
-               on water, smoke and dust, and in fog that light shines through. \
+               on water and particles, and in fog that light shines through. \
                Needs a graphics card with clip distances.",
     },
     Technique {

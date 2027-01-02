@@ -86,7 +86,7 @@ pub enum Shape {
     /// A level surface with waves, which mirrors, and shows what is below it. `sway` is how high its
     /// waves are, and `reach` how far one can see into it.
     Water,
-    /// These come out of the object's box, or fill it for dust. `power` is how much there is of them,
+    /// These come out of the object's box, or fill it for dust, rain and snow. `power` is how much there is of them,
     /// `reach` how far they get, and `sway` how much the wind takes them along.
     Smoke,
     Dust,
@@ -310,8 +310,8 @@ pub struct Object {
     /// For sounds that come back from it.
     #[serde(skip_serializing_if = "SoundsLike::is_automatic")]
     pub sounds_like: SoundsLike,
-    /// How strong a lamp is, and how far its light reaches. Also how much smoke, dust or sparks
-    /// there are and how high they get, and how far one can see into water.
+    /// How strong a lamp is, and how far its light reaches. Also how much smoke, fire, rain and the like
+    /// there is and how high they get, and how far one can see into water.
     pub power: f32,
     pub reach: f32,
     /// The radius of what shines in a lamp, in meters. Shadows get softer with it.

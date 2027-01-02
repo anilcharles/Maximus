@@ -449,7 +449,7 @@ impl Editor {
                     false => (icons::PLAY, "Preview"),
                 };
                 let button = wide_button(ui, icon, text, false, width)
-                    .on_hover_text("Lets all characters move in the viewport, without the game")
+                    .on_hover_text("Lets all particles and characters move in the viewport, without the game")
                     .on_disabled_hover_text(match follows {
                         true => "Characters move with the clip in the Animation tab while it is open",
                         false => "There is nothing to preview now",

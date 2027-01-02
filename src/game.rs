@@ -23,7 +23,7 @@ use crate::{
     hearing::{At, MOMENTS, OWN, Order as SoundOrder},
     music::SECTION,
     music_player::{Place, is_in},
-    particle_settings::Said,
+    particle_settings::{Kind, Said},
     physics::{Physics, STEP},
     routes::Route,
     saves,
@@ -1921,6 +1921,11 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let now = f64::from(host.time);
             let place = host.transform_of(index, host.physics.as_ref());
             let usual = host.document.objects[index].power;
+            // What fills its box has no bursts.
+            let kind = host.document.objects[index].shape.particles();
+            if what == 0 && kind.is_some_and(Kind::fills) {
+                return 0;
+            }
             u32::from(host.characters.say_of_particles(index, |said| match what {
                 0 => said.burst(now, place),
                 1 => said.stop(now, usual),
@@ -1939,7 +1944,8 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             let Some(index) = host.changeable(object) else {
                 return 0;
             };
-            if !position.is_finite() || !way.is_finite() {
+            let kind = host.document.objects[index].shape.particles();
+            if !position.is_finite() || !way.is_finite() || kind.is_some_and(Kind::fills) {
                 return 0;
             }
             let now = f64::from(host.time);

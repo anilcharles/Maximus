@@ -2213,7 +2213,7 @@ impl Object {
     }
 
     /// Lets as many particles as Burst in the Inspector says come out of it at once. Returns false if it has no
-    /// particles.
+    /// particles, or only dust, rain or snow, which have no bursts.
     ///
     /// For an explosion, make a copy where it should be: `spawn("Explosion", place)`. What comes Once starts
     /// when the copy is made.
@@ -2226,20 +2226,21 @@ impl Object {
     ///
     /// ```
     /// if let Some(hit) = ray(from, to) {
-    ///     find("Hit Sparks").unwrap().burst_at(hit.position, hit.normal);
+    ///     Object::find("Hit Sparks").unwrap().burst_at(hit.position, hit.normal);
     /// }
     /// ```
     pub fn burst_at(self, place: Vec3, way: Vec3) -> bool {
         unsafe { host::burst_at(self.0, place.x, place.y, place.z, way.x, way.y, way.z) != 0 }
     }
 
-    /// Changes the Amount of its particles, such as rain that gets heavier or an engine that smokes more. Those
-    /// that are there stay.
+    /// Changes the Amount of its particles, such as rain that gets heavier or an engine that smokes more. Smoke,
+    /// fire and sparks that are there stay. Of dust, rain and snow, there are more or fewer at once.
     pub fn set_amount(self, amount: f32) {
         unsafe { host::particles(self.0, 3, amount) };
     }
 
-    /// No new particles come out of it. Those that are there stay until they are gone by themselves.
+    /// No new particles come out of it. Smoke, fire and sparks that are there stay until they are gone by
+    /// themselves. Dust, rain and snow are gone at once.
     pub fn stop_particles(self) {
         unsafe { host::particles(self.0, 1, 0.0) };
     }

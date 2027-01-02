@@ -1,5 +1,5 @@
 // Smoke, fire, rain and the like for path_trace.wgsl, which is put together with this if there are any.
-// See path_particles.rs.
+// See particles.rs.
 
 const HAS_PARTICLES = true;
 

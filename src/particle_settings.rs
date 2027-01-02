@@ -234,8 +234,8 @@ pub struct Said {
     pub amounts: Vec<(f64, f32)>,
     /// The amount that a script wants.
     pub amount: Option<f32>,
-    /// The amount at a time before the first of `amounts`, and the sum of all amounts until then, each times
-    /// its seconds.
+    /// A time before the first of `amounts`, the amount since then, and the number of the particle that came
+    /// then.
     pub before: Option<(f64, f32, f64)>,
     pub calls: Vec<Call>,
     /// How many of them nobody knows any more.
@@ -245,7 +245,6 @@ pub struct Said {
 impl Said {
     /// How many bursts stay known. Older ones are long over.
     const MOST: usize = 256;
-    const MOST_AMOUNTS: usize = 4096;
 
     pub fn burst(&mut self, time: f64, place: Mat4) {
         if self.calls.len() >= 2 * Self::MOST {
@@ -296,14 +295,6 @@ impl Said {
         {
             *known = amount;
             return;
-        }
-        if self.amounts.len() >= 2 * Self::MOST_AMOUNTS {
-            let (mut from, mut amount, mut sum) = self.before.unwrap_or((self.began, usual, 0.0));
-            for (when, next) in self.amounts.drain(..Self::MOST_AMOUNTS) {
-                sum += (when - from) * f64::from(amount);
-                (from, amount) = (when, next);
-            }
-            self.before = Some((from, amount, sum));
         }
         self.amounts.push((time, amount));
     }
