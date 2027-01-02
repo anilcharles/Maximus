@@ -68,6 +68,9 @@ impl Filmback {
 impl Object {
     /// The width of a camera's picture for each unit of its height.
     pub fn aspect(&self) -> f32 {
+        if self.panorama {
+            return 2.0;
+        }
         let [width, height] = self.filmback.size();
         width / height
     }
@@ -89,6 +92,15 @@ impl Object {
         Camera::turned(self.position, self.turn())
             .with_slope(height / 2.0 / self.focal_length)
             .with_lens(self.focal_length / self.f_stop / 1000.0, self.focus)
+            .with_straight_lines(self.straight)
+    }
+
+    /// The same for its finished picture, which can show everything around it.
+    pub fn as_picture(&self) -> Camera {
+        match self.panorama {
+            true => self.as_camera().with_lens(0.0, 0.0).with_panorama(true),
+            false => self.as_camera(),
+        }
     }
 
     /// Puts an object where a camera is, looking the same way.
@@ -448,15 +460,38 @@ impl Editor {
         painter.add(mesh);
     }
 
+    /// Three rings around a camera that sees everything.
+    fn paint_around(&self, painter: &Painter, center: Vec3, color: Color32) {
+        const STEPS: usize = 48;
+        let radius = REACH * 0.5;
+        for (one, other) in [(Vec3::X, Vec3::Z), (Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z)] {
+            let place = |step: usize| {
+                let (sin, cos) = (step as f32 / STEPS as f32 * std::f32::consts::TAU).sin_cos();
+                center + (one * cos + other * sin) * radius
+            };
+            let lines = (0..STEPS).filter_map(|i| self.viewport.line(place(i), place(i + 1)));
+            for line in lines {
+                painter.line_segment(line, Stroke::new(1.7, color));
+            }
+        }
+    }
+
     /// Lines around what a camera sees, and a mark for the top of its picture.
     fn paint_frustum(&self, painter: &Painter, transform: &Mat4, camera: &Object, color: Color32) {
-        let slopes = camera.as_camera().slopes(camera.aspect());
+        let start = transform.w_axis.truncate();
+        if camera.panorama {
+            return self.paint_around(painter, start, color);
+        }
+        let lens = camera.as_camera();
+        let slopes = lens.slopes(camera.aspect());
         let depth = REACH / slopes.extend(1.0).length();
         let place = |x: f32, y: f32| {
+            if camera.straight {
+                return start + lens.ray(glam::Vec2::new(x, y), camera.aspect()) * depth;
+            }
             let corner = Vec3::new(x * slopes.x, y * slopes.y, -1.0) * depth;
             transform.transform_point3(corner)
         };
-        let start = transform.w_axis.truncate();
         let corners =
             [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| place(x, y));
         let sides = (0..4).map(|side| (corners[side], corners[(side + 1) % 4]));
