@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.2.0](https://github.com/anilcharles/Maximus/compare/v0.1.0...v0.2.0) (2027-01-02)
+
+
+### Features
+
+* a sci-fi city for architecture, glowing imports and pictures from a named camera ([#243](https://github.com/anilcharles/Maximus/issues/243)) ([6d05c8e](https://github.com/anilcharles/Maximus/commit/6d05c8e22f5d6ddab3565a806d16b3ed12960221))
+* download Maximus from the website itself ([#234](https://github.com/anilcharles/Maximus/issues/234)) ([4fc95d3](https://github.com/anilcharles/Maximus/commit/4fc95d31341baeeffa4cfa6a495d6f516e9bebf1))
+* draw distant leaves as voxels, for faster forests ([#235](https://github.com/anilcharles/Maximus/issues/235)) ([546910e](https://github.com/anilcharles/Maximus/commit/546910e51f901ccc3faa676d1887a7aab2557800))
+* encrypt the files of exported games ([#300](https://github.com/anilcharles/Maximus/issues/300)) ([289f109](https://github.com/anilcharles/Maximus/commit/289f109d9b4f33f1c68bc5e9c9ffc37ef27e0c32))
+* enemies find their way around walls ([#229](https://github.com/anilcharles/Maximus/issues/229)) ([e12aa01](https://github.com/anilcharles/Maximus/commit/e12aa019945f441535b83a3d3c33af95fc6524e4))
+* export a finished game that runs without Maximus ([#258](https://github.com/anilcharles/Maximus/issues/258)) ([12f3b20](https://github.com/anilcharles/Maximus/commit/12f3b201fa08723ff020937cdeffc2591b330f71))
+* faces that smile, blink and talk ([#297](https://github.com/anilcharles/Maximus/issues/297)) ([9bd96f3](https://github.com/anilcharles/Maximus/commit/9bd96f3a342caa4bce599e5ed25e4efa30c4c645))
+* feet on slopes, root motion and bodies that collapse ([#239](https://github.com/anilcharles/Maximus/issues/239)) ([ba3d4b5](https://github.com/anilcharles/Maximus/commit/ba3d4b56426577bc342b143470f45d61b320bf44))
+* ground that feet and things are pressed into ([#281](https://github.com/anilcharles/Maximus/issues/281)) ([25e341b](https://github.com/anilcharles/Maximus/commit/25e341b3f2acd9afb1798248055a69ceb7bf6c92))
+* import many files at once ([#237](https://github.com/anilcharles/Maximus/issues/237)) ([b3fb9a1](https://github.com/anilcharles/Maximus/commit/b3fb9a1356fb73ede0c4a8fc0eaa8b58b002bac7))
+* keep large crowds moving, and lean distant plants with the wind ([#238](https://github.com/anilcharles/Maximus/issues/238)) ([f365a4b](https://github.com/anilcharles/Maximus/commit/f365a4bf42496818947eeaa5af9f204bbbbfd48a))
+* keep the twigs that a tree repeats only once, with Hierarchical Instancing ([#256](https://github.com/anilcharles/Maximus/issues/256)) ([ff9520c](https://github.com/anilcharles/Maximus/commit/ff9520c6c8103942dcee664d5352bfdb910fc669))
+* let AI tools see, test and do more of what a person can ([#271](https://github.com/anilcharles/Maximus/issues/271)) ([4dfef06](https://github.com/anilcharles/Maximus/commit/4dfef06fed7620199e93f37ad190313de9530358))
+* light bounces 390 m far, and off simple leaves in forests ([#269](https://github.com/anilcharles/Maximus/issues/269)) ([0297322](https://github.com/anilcharles/Maximus/commit/02973229d646c47e6870a95f8a22ba29a44eb98e))
+* made-up frames by NVIDIA DLSS Frame Generation ([#261](https://github.com/anilcharles/Maximus/issues/261)) ([9e31089](https://github.com/anilcharles/Maximus/commit/9e3108994f5194679cbbc32b97cbb5d85cc1a11a))
+* make menus and health bars for games ([#275](https://github.com/anilcharles/Maximus/issues/275)) ([199d2cf](https://github.com/anilcharles/Maximus/commit/199d2cf8433865076e0e8a9cca77efd2721eafcc))
+* milliseconds for every render setting ([#290](https://github.com/anilcharles/Maximus/issues/290)) ([f96c9ee](https://github.com/anilcharles/Maximus/commit/f96c9ee3b59b22c28b99b446de7c4b5f9ac2fd45))
+* mirror what is not in the picture with rays ([#295](https://github.com/anilcharles/Maximus/issues/295)) ([e840404](https://github.com/anilcharles/Maximus/commit/e840404f8620e13a191709e089505d18420e2036))
+* models share equal images, so more different models fit into a scene ([#265](https://github.com/anilcharles/Maximus/issues/265)) ([5f306b7](https://github.com/anilcharles/Maximus/commit/5f306b720d1379cac3c8b24b5da77a26eb435e83))
+* open projects with a double click ([#242](https://github.com/anilcharles/Maximus/issues/242)) ([0b53bbc](https://github.com/anilcharles/Maximus/commit/0b53bbc80e1c49b563c7d2e0ca5a7a5b4e5e31c6))
+* particles on the graphics card, with fire, rain, snow, collisions and bursts ([#273](https://github.com/anilcharles/Maximus/issues/273)) ([b8cd3cc](https://github.com/anilcharles/Maximus/commit/b8cd3cc334cf365058daaa0c64443db49ddaf223))
+* play games with a controller ([#267](https://github.com/anilcharles/Maximus/issues/267)) ([0f7614f](https://github.com/anilcharles/Maximus/commit/0f7614ff38f3337eacf322661e27e03c418798ee))
+* run Claude Code, Codex and OpenCode in the editor ([#236](https://github.com/anilcharles/Maximus/issues/236)) ([75511b2](https://github.com/anilcharles/Maximus/commit/75511b2157dcd71c69efdec53cd9b385c6f62f3c))
+* save games, and go on with them later ([#264](https://github.com/anilcharles/Maximus/issues/264)) ([aadd47e](https://github.com/anilcharles/Maximus/commit/aadd47e1c9317977820d25c33dc8db773fdaf615))
+* shape terrain by hand ([#283](https://github.com/anilcharles/Maximus/issues/283)) ([caa4b74](https://github.com/anilcharles/Maximus/commit/caa4b7459fd97f1e3cfc544b59b0ebca2b48d2a8))
+* show lamps and the sun brighter than white on HDR screens ([#279](https://github.com/anilcharles/Maximus/issues/279)) ([c986117](https://github.com/anilcharles/Maximus/commit/c9861177149a9de2f3ae8c7f0da285bbffa1ea62))
+* show the processor's time next to the graphics card's ([#247](https://github.com/anilcharles/Maximus/issues/247)) ([096ffe4](https://github.com/anilcharles/Maximus/commit/096ffe42644bb3610c841ec485aee383e0819015))
+* smoke and fire that flow as volumes ([#285](https://github.com/anilcharles/Maximus/issues/285)) ([d27b6ce](https://github.com/anilcharles/Maximus/commit/d27b6ce16252272f237e9d7d60129cbb047cfa32))
+* spot and rectangular lamps ([#277](https://github.com/anilcharles/Maximus/issues/277)) ([55e4f93](https://github.com/anilcharles/Maximus/commit/55e4f932c8baf360bb94059a199e482ac9b9c708))
+* tools for architects: the real sun, straight verticals, 360° pictures and measuring ([#217](https://github.com/anilcharles/Maximus/issues/217)) ([c2e0dee](https://github.com/anilcharles/Maximus/commit/c2e0dee4cbb08df82b55a859facae36848e88e7d))
+* upscaling by NVIDIA DLSS for those who build it themselves ([#252](https://github.com/anilcharles/Maximus/issues/252)) ([211d089](https://github.com/anilcharles/Maximus/commit/211d0894c00288b718a938e04afb2ea23fd8c575))
+* water that flows, makes rings and lets things float ([#302](https://github.com/anilcharles/Maximus/issues/302)) ([8549abd](https://github.com/anilcharles/Maximus/commit/8549abdea26c905c560779b3a67b36aeef6b9700))
+* wet ground in rain, and snow that settles ([#293](https://github.com/anilcharles/Maximus/issues/293)) ([bf5cd21](https://github.com/anilcharles/Maximus/commit/bf5cd21773ce6159153bcf7cc6e10be977b83a2d))
+
+
+### Bug Fixes
+
+* AI tools get the whole guide of Maximus in Claude Code ([#227](https://github.com/anilcharles/Maximus/issues/227)) ([27ec069](https://github.com/anilcharles/Maximus/commit/27ec069d73176667794055fb7a9ed3f6b55f1293))
+* crowds and maximizing the window are faster with light rays ([#248](https://github.com/anilcharles/Maximus/issues/248)) ([1c22255](https://github.com/anilcharles/Maximus/commit/1c22255e86f2a392521e6228ea4250ba5d3ac30a))
+* keep the button to measure settings in every mode ([#303](https://github.com/anilcharles/Maximus/issues/303)) ([4593417](https://github.com/anilcharles/Maximus/commit/4593417a7b5b2a0f1490cfc15f23fb50f90b266d))
+* keep the red of materials with many images on a Mac ([#287](https://github.com/anilcharles/Maximus/issues/287)) ([4c38eca](https://github.com/anilcharles/Maximus/commit/4c38ecad9a090db937b842d27ce1f74ae66bbb03))
+* shadows are not black where probes still wait for their turn ([#291](https://github.com/anilcharles/Maximus/issues/291)) ([d9bf660](https://github.com/anilcharles/Maximus/commit/d9bf6605c9938671e34b228c20b208b025c78d9b))
+* surfaces with a World Aligned Texture are no longer green on a Mac ([#233](https://github.com/anilcharles/Maximus/issues/233)) ([effd28b](https://github.com/anilcharles/Maximus/commit/effd28b13237d6bc7141d14033908aa67de7fbd9))
+* tell scripts where the camera is in test plays of the AI tools ([#244](https://github.com/anilcharles/Maximus/issues/244)) ([298d6ab](https://github.com/anilcharles/Maximus/commit/298d6abbb284af329f22500b2f21f7f660fff934))
+* wait for the last text before a terminal counts as ended ([#254](https://github.com/anilcharles/Maximus/issues/254)) ([b5b9596](https://github.com/anilcharles/Maximus/commit/b5b9596befe1cc6f3031d4cbb14b16c492035b7f))
+
+
+### Performance Improvements
+
+* crowds no longer wait for the processor ([#289](https://github.com/anilcharles/Maximus/issues/289)) ([55a29d4](https://github.com/anilcharles/Maximus/commit/55a29d4e362d90a98a283e09b5352a25e189a50b))
+* look at lamps in fog from half as many places ([#298](https://github.com/anilcharles/Maximus/issues/298)) ([5a9fc83](https://github.com/anilcharles/Maximus/commit/5a9fc839967e56c7a8fc5ea422c05305ab2c75c0))
+
 ## 0.1.0 (2027-01-01)
 
 
