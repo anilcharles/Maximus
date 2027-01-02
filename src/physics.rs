@@ -32,6 +32,7 @@ use rapier3d::{
 
 use crate::{
     animation::{Animated, Moves, Property},
+    destruction::{self, Breaking},
     document::{Body, Document, Library, Object, Shape},
     game::Game,
     limbs::Limbs,
@@ -63,6 +64,9 @@ const GAP: f32 = 0.02;
 /// How high and how deep a step is that it can go up, in meters.
 const STEP_HEIGHT: f32 = 0.35;
 const STEP_WIDTH: f32 = 0.2;
+
+/// From this number on, what is placed in the scene is no object but a piece of one.
+const PIECES: usize = 1 << 32;
 
 /// Something that falls, or that a script moves.
 struct Falling {
@@ -117,6 +121,8 @@ pub struct Physics {
     routes: Routes,
     /// The bodies that nothing holds up, by the object that they belong to.
     lying: BTreeMap<usize, Ragdoll>,
+    /// What can break or explode, if anything can.
+    breaking: Option<Box<Breaking>>,
 }
 
 /// How much higher the step is that something would stand on a little further ahead, if there is one and
@@ -213,7 +219,14 @@ impl Physics {
             .objects
             .iter()
             .any(|object| object.softness() > 0.0);
-        let scripted = soft || document.has_running_scripts() || document.objects.iter().any(heard);
+        let breaks = |object: &Object| {
+            object.body != Body::None
+                && (object.explodes > 0.0
+                    || object.breaks.is_some() && destruction::can_break(object))
+        };
+        let scripted = soft
+            || document.has_running_scripts()
+            || (document.objects.iter()).any(|object| heard(object) || breaks(object));
         if !scripted && !document.objects.iter().any(falls) {
             return None;
         }
@@ -319,6 +332,10 @@ impl Physics {
             world.step();
             world.integration_parameters.dt = STEP;
         }
+        let breaking = match document.objects.iter().any(breaks) {
+            true => Breaking::new(document, library, &mut world, &bodies).map(Box::new),
+            false => None,
+        };
         let is_needed = scripted || falling.iter().any(Option::is_some);
         is_needed.then_some(Self {
             world,
@@ -336,6 +353,7 @@ impl Physics {
             surfaces,
             routes: Routes::default(),
             lying: BTreeMap::new(),
+            breaking,
         })
     }
 
@@ -347,6 +365,7 @@ impl Physics {
         };
         if is_held {
             self.take_over(index);
+            self.leave(index);
         }
         let falls = body == Body::Moving && !is_held;
         let own = &mut self.world.bodies[handle];
@@ -374,6 +393,9 @@ impl Physics {
         for falling in self.falling.iter_mut().flatten() {
             falling.before = place_of(&self.world.bodies, falling.handle);
         }
+        if let Some(breaking) = &mut self.breaking {
+            breaking.start_step(&self.world);
+        }
         // What an animation moves, or what turns or circles all the time, is no wall.
         let moving = self.pushing.iter().map(|pushing| pushing.handle);
         self.routes.step(&self.world, &self.bodies, moving);
@@ -390,6 +412,12 @@ impl Physics {
             body.settle(&mut self.world);
         }
         self.time += STEP;
+        if let Some(breaking) = &mut self.breaking {
+            breaking.end_step(&mut self.world, self.time);
+            for around in breaking.take_changed() {
+                self.routes.forget_around(around);
+            }
+        }
         let took = start.elapsed();
         self.cost = match self.cost {
             Duration::ZERO => took,
@@ -397,17 +425,26 @@ impl Physics {
         };
     }
 
+    #[cfg(test)]
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
     /// How long one step takes.
     pub fn cost(&self) -> Duration {
         self.cost
+    }
+
+    /// How far a moment is between the last two steps, so that things move evenly at every frame rate.
+    fn part(&self, time: f32) -> f32 {
+        1.0 - ((self.time - time) / STEP).clamp(0.0, 1.0)
     }
 
     /// Where an object is at a moment that `advance` has reached, if it falls.
     fn place_at(&self, index: usize, time: f32) -> Option<(Vec3, Quat)> {
         let falling = self.falling.get(index)?.as_ref()?;
         let (position, turn) = place_of(&self.world.bodies, falling.handle);
-        // Between the last two steps, so that it moves evenly at every frame rate.
-        let part = 1.0 - ((self.time - time) / STEP).clamp(0.0, 1.0);
+        let part = self.part(time);
         let (last, last_turn) = falling.before;
         if falling.before == (position, turn) {
             // Without rounding, so that something at rest doesn't seem to move.
@@ -428,10 +465,65 @@ impl Physics {
 
     /// Where an object is at the start, if it falls. `place` moves it on from there.
     pub fn placed(&self, index: usize) -> Option<Box<Placed>> {
+        if let Some(breaking) = &self.breaking
+            && (breaking.look(index).is_some() || breaking.is_explosive(index))
+        {
+            let (start, _) = self.place_now(index)?;
+            return Some(Box::new(Placed::new(index, start, self.shown(index, 0.0)?)));
+        }
         let (position, turn) = self.place_at(index, 0.0)?;
         let scale = self.falling[index].as_ref()?.scale;
         let place = Mat4::from_scale_rotation_translation(scale, turn, position);
         Some(Box::new(Placed::new(index, position, place)))
+    }
+
+    /// Where an object is that physics moves, at its size. Nearly nothing is left of its size once it broke.
+    fn shown(&self, index: usize, time: f32) -> Option<Mat4> {
+        let scale = self.scale(index);
+        if let Some(breaking) = &self.breaking
+            && let Some(place) = breaking.object_place(&self.world, index, scale, self.part(time))
+        {
+            return Some(place);
+        }
+        let still = || self.place_now(index);
+        let (position, turn) = self.place_at(index, time).or_else(still)?;
+        Some(Mat4::from_scale_rotation_translation(scale, turn, position))
+    }
+
+    /// What can break, if anything can.
+    pub fn breaking(&self) -> Option<&Breaking> {
+        self.breaking.as_deref()
+    }
+
+    /// Where a piece of something breakable is, for the scene. Before it broke, it is too small to be seen.
+    pub fn placed_piece(&self, piece: u32) -> Option<Box<Placed>> {
+        let breaking = self.breaking.as_ref()?;
+        let place = breaking.piece_place(&self.world, piece, self.part(0.0));
+        let start = place.w_axis.truncate();
+        Some(Box::new(Placed::new(PIECES + piece as usize, start, place)))
+    }
+
+    /// An explosion that breaks and pushes away what is as near as `radius`, at the end of this step.
+    pub fn explode(&mut self, at: Vec3, radius: f32) {
+        let breaking = self.breaking.get_or_insert_default();
+        breaking.explode(at, radius);
+    }
+
+    /// Lets something explosive go off. False if it isn't, or if it did before.
+    pub fn set_off(&mut self, index: usize) -> bool {
+        let world = &mut self.world;
+        (self.breaking.as_mut()).is_some_and(|breaking| breaking.set_off(world, index))
+    }
+
+    pub fn is_broken(&self, index: usize) -> bool {
+        (self.breaking.as_ref()).is_some_and(|breaking| breaking.is_broken(index))
+    }
+
+    /// From now on it can't break, unless it did already.
+    fn leave(&mut self, index: usize) {
+        if let Some(breaking) = &mut self.breaking {
+            breaking.leave(&mut self.world, index);
+        }
     }
 
     /// Where things that fall lie on others, or roll over them, after the last step. Not for what rests.
@@ -522,6 +614,10 @@ impl Physics {
 
     /// Where an object is after the last step, or where a script just put it.
     pub fn place_now(&self, index: usize) -> Option<(Vec3, Quat)> {
+        let breaking = self.breaking.as_ref();
+        if let Some(place) = breaking.and_then(|one| one.place_now(&self.world, index)) {
+            return Some(place);
+        }
         let body = &self.world.bodies[self.handle(index)?];
         let pose = match body.is_kinematic() {
             true => body.next_position(),
@@ -537,6 +633,7 @@ impl Physics {
         if self.falling[index].is_some() {
             return Some(false);
         }
+        self.leave(index);
         self.pushing.retain(|pushing| pushing.handle != handle);
         let body = &mut self.world.bodies[handle];
         if body.is_fixed() {
@@ -899,6 +996,7 @@ impl Physics {
     /// Makes something larger or smaller while the game runs. Returns what `take_over` does.
     pub fn set_scale(&mut self, index: usize, scale: Vec3) -> Option<bool> {
         let is_new = self.take_over(index)?;
+        self.leave(index);
         // Nothing can grow back from nothing.
         let scale = scale.map(|side| side.abs().max(1e-3));
         let by = scale / self.scales[index].map(|side| side.abs().max(1e-3));
@@ -922,6 +1020,9 @@ impl Physics {
 
     /// Nothing touches it then, and it stays where it is.
     pub fn set_hidden(&mut self, index: usize, hidden: bool) {
+        if let Some(breaking) = self.breaking.as_mut().filter(|_| hidden) {
+            breaking.take_away(&mut self.world, index);
+        }
         if let Some(handle) = self.handle(index) {
             self.world.bodies[handle].set_enabled(!hidden);
             self.touching.retain(|(a, b), _| *a != index && *b != index);
@@ -934,6 +1035,9 @@ impl Physics {
     }
 
     pub fn remove(&mut self, index: usize) {
+        if let Some(breaking) = &mut self.breaking {
+            breaking.take_away(&mut self.world, index);
+        }
         if let Some(handle) = self.bodies.get_mut(index).and_then(Option::take) {
             self.world.remove_body_with_colliders(handle, true);
             self.routes.forget(handle);
@@ -963,6 +1067,9 @@ impl Physics {
         let body = &self.world.bodies[from];
         let colliders = body.colliders().iter();
         let colliders = colliders.map(|&collider| self.world.colliders[collider].clone());
+        // One that broke is whole again as a copy.
+        let is_broken = self.is_broken(index);
+        let colliders = colliders.filter(|one| one.user_data == destruction::mark(index, None));
         let colliders: Vec<_> = colliders.collect();
         // The copy of someone who lies stands.
         let lies = self.lying.get(&index);
@@ -978,7 +1085,7 @@ impl Physics {
         let handle = self.world.bodies.insert(copy);
         for mut collider in colliders {
             collider.user_data = to as u128 + 1;
-            if lies.is_some() {
+            if lies.is_some() || is_broken {
                 collider.set_enabled(true);
             }
             self.world.insert_collider(collider, Some(handle));
@@ -995,6 +1102,9 @@ impl Physics {
         let pushing = self.pushing.iter().find(|pushing| pushing.handle == from);
         if let Some(pushing) = pushing.cloned() {
             self.pushing.push(Pushing { handle, ..pushing });
+        }
+        if let Some(breaking) = &mut self.breaking {
+            breaking.copy(&mut self.world, index, to, handle);
         }
     }
 
@@ -1050,11 +1160,21 @@ impl Physics {
             if !body.is_enabled() || Some(handle) == without {
                 continue;
             }
-            let like = self.surfaces.get(&handle).copied().unwrap_or_default();
+            // Pieces sound like the object that they are from.
+            let like = |collider: &Collider| {
+                let index = (collider.user_data as usize).checked_sub(1);
+                let own = index.and_then(|index| self.bodies.get(index).copied().flatten());
+                let own = own.and_then(|own| self.surfaces.get(&own));
+                own.or(self.surfaces.get(&handle))
+                    .copied()
+                    .unwrap_or_default()
+            };
             let colliders = body.colliders().iter();
             let colliders = colliders.map(|&collider| &self.world.colliders[collider]);
             let pieces = colliders
-                .filter(|collider| !collider.is_sensor() && !is_limb(collider))
+                .filter(|collider| {
+                    !collider.is_sensor() && collider.is_enabled() && !is_limb(collider)
+                })
                 .map(|collider| Piece {
                     shape: collider.shared_shape().clone(),
                     pose: match body.is_fixed() {
@@ -1064,7 +1184,7 @@ impl Physics {
                             .copied()
                             .unwrap_or(Pose::IDENTITY),
                     },
-                    surface: like.surface(),
+                    surface: like(collider).surface(),
                 });
             if body.is_fixed() {
                 solids.still.extend(pieces);
@@ -1117,14 +1237,15 @@ impl Physics {
             let Some(placed) = motion.as_mut().and_then(Motion::placed_mut) else {
                 continue;
             };
-            let (Some((position, turn)), Some(falling)) = (
-                self.place_at(placed.object, time),
-                &self.falling[placed.object],
-            ) else {
-                continue;
+            let place = match placed.object.checked_sub(PIECES) {
+                Some(piece) => (self.breaking.as_ref()).map(|breaking| {
+                    breaking.piece_place(&self.world, piece as u32, self.part(time))
+                }),
+                None => self.shown(placed.object, time),
             };
-            let place = Mat4::from_scale_rotation_translation(falling.scale, turn, position);
-            placed.add(time, place);
+            if let Some(place) = place {
+                placed.add(time, place);
+            }
         }
     }
 }

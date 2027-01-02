@@ -2256,6 +2256,16 @@ impl Object {
         unsafe { host::hide(self.0, 0) }
     }
 
+    /// Lets it explode now, if it has an Explosion in its Physics. False if it hasn't, or did before.
+    pub fn explode(self) -> bool {
+        unsafe { host::explode(self.0, 0.0, 0.0, 0.0, 0.0) != 0 }
+    }
+
+    /// If pieces of it came off, or it exploded.
+    pub fn is_broken(self) -> bool {
+        unsafe { host::is_broken(self.0) != 0 }
+    }
+
     /// Lets its particles come out at once, as many as Burst says. False for dust, rain, snow and others
     /// without bursts.
     pub fn burst(self) -> bool {
@@ -2451,6 +2461,13 @@ pub struct Hit {
     /// The way that the surface looks.
     pub normal: Vec3,
     pub distance: f32,
+}
+
+/// Something explodes there, such as a shell or a grenade. It reaches `radius` meters, pushes away what is loose
+/// and sets off what is Explosive. What is Breakable breaks up to about half of that. 0.5 is a bullet, 3 a grenade,
+/// and 6 brings a column down. It hurts nobody: that is up to you.
+pub fn explosion(place: Vec3, radius: f32) {
+    unsafe { host::explode(NOTHING, place.x, place.y, place.z, radius) };
 }
 
 /// The first thing from a place in one direction, up to `far` meters away. `without` is not hit,
@@ -2938,6 +2955,8 @@ mod host {
         pub fn hide(object: u32, hidden: u32);
         /// `what` is 0 to collapse, 1 to get up, 2 to ask if it lies and 3 to leave the body behind.
         pub fn body(object: u32, what: u32) -> u32;
+        pub fn explode(object: u32, x: f32, y: f32, z: f32, radius: f32) -> u32;
+        pub fn is_broken(object: u32) -> u32;
         pub fn particles(object: u32, what: u32, amount: f32) -> u32;
         pub fn burst_at(
             object: u32,

@@ -50,7 +50,10 @@ fn graphs_mut(material: &mut MaterialAsset) -> impl Iterator<Item = &mut Graph> 
 fn with_placed(object: &mut Object) -> impl Iterator<Item = &mut Option<u32>> {
     let placed = object.generation.iter_mut();
     let placed = placed.flat_map(Generation::objects_mut);
-    std::iter::once(&mut object.material).chain(placed.map(|placed| &mut placed.material))
+    let inside = object.breaks.iter_mut().map(|breaks| &mut breaks.inside);
+    std::iter::once(&mut object.material)
+        .chain(inside)
+        .chain(placed.map(|placed| &mut placed.material))
 }
 
 impl Document {
@@ -60,7 +63,11 @@ impl Document {
         let used = self
             .reusables
             .iter()
-            .filter_map(|known| known.object.material);
+            .flat_map(|known| {
+                let inside = known.object.breaks.and_then(|breaks| breaks.inside);
+                [known.object.material, inside]
+            })
+            .flatten();
         let mut waiting: Vec<u32> = chosen.map(|known| known.id).chain(used).collect();
         let mut shared = Shared::default();
         while let Some(id) = waiting.pop() {

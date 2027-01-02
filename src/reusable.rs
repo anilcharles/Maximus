@@ -97,6 +97,8 @@ parts! {
     "body" "Body" body;
     "mass" "Mass" mass;
     "bounce" "Bounce" bounce;
+    "breaks" "Breakable" breaks;
+    "explodes" "Explosive" explodes;
     "sounds_like" "Sounds Like" sounds_like;
     "power" "Intensity" power;
     "reach" "Range" reach;

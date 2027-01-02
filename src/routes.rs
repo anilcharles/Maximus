@@ -241,6 +241,16 @@ impl Routes {
                 moved.known = now;
             }
         }
+        self.forget_boxes(&changed);
+    }
+
+    /// Something else changed in a box with these corners.
+    pub fn forget_around(&mut self, [low, high]: [Vec3; 2]) {
+        let corners = [low, high].map(|corner| Vector::from_array(corner.to_array()));
+        self.forget_boxes(&[Aabb::new(corners[0], corners[1])]);
+    }
+
+    fn forget_boxes(&mut self, changed: &[Aabb]) {
         if changed.is_empty() {
             return;
         }

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::{
     animation::{Clip, Easing, Key, LONGEST, Moves, Property, snapped_time},
+    breaking_tools::{ChangeBreaking, change_breaking, shown_breaks},
     camera::Camera,
     cameras::{F_STOPS, FILMBACKS, FOCUS, Filmback, LENSES},
     character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
@@ -358,6 +359,17 @@ const TOOLS: &[Tool] = &[
         "Changes an object with the shape volume: a box with its own fog, exposure, look and echo while the \
          camera is in it. Its place and size are changed with change_objects. What isn't named stays as \
          it is. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "change_breaking",
+        "Change what breaks",
+        Changes,
+        ChangeBreaking,
+        change_breaking,
+        "Makes objects break into pieces or explode in the game, and tries explosions on a building to see how much of it \
+         falls. What isn't named stays as it is. In the game, things break when something hits them hard, when \
+         something explodes near them, or when they have to carry too much, so a house with too few columns left falls. \
+         Scripts call explosion(place, radius) and explode(). If anything is wrong, nothing is changed."
     ),
     tool!(
         "change_particles",
@@ -2885,6 +2897,9 @@ fn get_objects(editor: &mut Editor, given: Objects) -> Result<Outcome, String> {
             for name in ["terrain", "volume"] {
                 value.remove(name);
             }
+            if let Some(breaks) = shown_breaks(&editor.document, object) {
+                value.insert("breaks".into(), breaks);
+            }
             if let Some(particles) = shown_particles(object) {
                 value.insert("particles".into(), particles);
             }
@@ -4755,6 +4770,9 @@ pub mod tests {
             attached: _,
             // For change_sounds.
             sound: _,
+            // For change_breaking.
+            breaks: _,
+            explodes: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));

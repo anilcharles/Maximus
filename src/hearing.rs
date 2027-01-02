@@ -422,6 +422,8 @@ pub struct Hearing {
     /// What scripts said about the sounds of objects, and if they play. It stays while the object is
     /// hidden.
     own: HashMap<u32, (Option<bool>, Said)>,
+    /// The objects that broke, and were heard.
+    broken: HashSet<usize>,
     last: u64,
     time: f32,
     /// The same as in `Around`.
@@ -465,6 +467,7 @@ impl Hearing {
     pub fn clear(&mut self) {
         self.live.clear();
         self.own.clear();
+        self.broken.clear();
         self.news.clear();
         self.groups.clear();
         self.brought.clear();
@@ -698,6 +701,29 @@ impl Hearing {
         }
     }
 
+    /// What waits for something to start it, starts when its object breaks or explodes.
+    fn hear_breaking(&mut self, around: &Around) {
+        let Some(physics) = around
+            .physics
+            .filter(|physics| physics.breaking().is_some())
+        else {
+            return;
+        };
+        for (index, object) in around.document.objects.iter().enumerate() {
+            let waits = object.sound.as_ref().is_some_and(|own| !own.starts);
+            if waits && physics.is_broken(index) {
+                if self.broken.insert(index) {
+                    let (plays, _) =
+                        (self.own.entry(OWN + index as u32)).or_insert((None, Said::NOTHING));
+                    *plays = Some(true);
+                }
+            } else {
+                // A copy can be at the same place in the list later.
+                self.broken.remove(&index);
+            }
+        }
+    }
+
     /// Starts and stops the sounds that objects have in the inspector.
     fn follow_objects(&mut self, document: &Document) {
         let known = self.live.iter().enumerate();
@@ -835,6 +861,7 @@ impl Hearing {
             self.follow_order(document, order);
         }
         if !around.is_shown {
+            self.hear_breaking(around);
             self.follow_objects(document);
         }
         // The viewport can go back to the start of a clip.

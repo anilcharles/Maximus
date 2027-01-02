@@ -2061,6 +2061,31 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             host.hide(index, hidden != 0);
         }
     })?;
+    // Without an object, something explodes at a place. Otherwise the object does.
+    linker.func_wrap(
+        M,
+        "explode",
+        |mut caller: Of, object: u32, x: f32, y: f32, z: f32, radius: f32| {
+            let host = caller.data_mut();
+            let (at, index) = (vec3(x, y, z), host.changeable(object));
+            let Some(physics) = &mut host.physics else {
+                return 0;
+            };
+            if object != NOTHING {
+                return u32::from(index.is_some_and(|index| physics.set_off(index)));
+            }
+            // The scene has no flash and no dust yet.
+            let is_first = physics.breaking().is_none();
+            physics.explode(at, radius);
+            host.changed |= is_first;
+            1
+        },
+    )?;
+    linker.func_wrap(M, "is_broken", |caller: Of, object: u32| {
+        let host = caller.data();
+        let physics = host.physics.as_ref().zip(host.object(object));
+        u32::from(physics.is_some_and(|(physics, index)| physics.is_broken(index)))
+    })?;
     linker.func_wrap(
         M,
         "particles",

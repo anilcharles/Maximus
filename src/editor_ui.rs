@@ -10,10 +10,12 @@ use egui::{
 
 use crate::{
     animation::Property,
+    breaking_ui::breaking_settings,
     camera_ui::note_at,
     code_editor::CodeAct,
     demo_ui::{demo_command, demo_hint, demo_state},
     demos::V8,
+    destruction::can_break,
     document::{Body, CONE_ANGLES, LightType, Object, SHAPES, Shape, World},
     editor::{
         Below, Command, Editor, Handle, Level, Mode, Page, Play, Request, Tab, Tool, View,
@@ -1780,6 +1782,8 @@ impl Editor {
         let is_still = object.body != Body::Moving
             && object.bounce == 0.0
             && object.soft == 0.0
+            && object.breaks.is_none()
+            && object.explodes == 0.0
             && object.sounds_like.is_automatic();
         // For these, sway means something else, or nothing.
         let is_loose =
@@ -1789,6 +1793,8 @@ impl Editor {
         let physics_summary = match object.body {
             _ if !has_body => "None",
             Body::None => "None",
+            _ if object.breaks.is_some() => "Breakable",
+            _ if object.explodes > 0.0 => "Explosive",
             Body::Fixed if object.soft > 0.0 => "Soft ground",
             Body::Fixed => "Fixed in place",
             Body::Moving => "Moving",
@@ -1808,6 +1814,15 @@ impl Editor {
             [] => NO_MOTION.to_string(),
             _ => motions.join(", "),
         };
+        let materials = match object.breaks {
+            Some(_) => self.material_choices(false),
+            None => Vec::new(),
+        };
+        // While something is dragged, each picture would have to be cut again.
+        let can_cut = can_break(object) && !ui.input(|input| input.pointer.any_down());
+        let cut = object.breaks.filter(|_| can_cut);
+        let cut = cut.and_then(|breaks| self.library.cut(object, &breaks));
+        let pieces = cut.map(|cut| (cut.fragments.len(), !cut.is_closed));
         let physics = |ui: &mut Ui| {
             if object.shape == Shape::Decal {
                 ui.label(soft("Nothing can touch a decal."));
@@ -1871,6 +1886,7 @@ impl Editor {
                     object.soft = 0.0;
                 }
             }
+            breaking_settings(ui, object, pieces, &materials);
             if object.body != Body::None {
                 number(ui, "Bounce", &mut object.bounce, 0.0, 0.0..=1.0, false);
                 let like = &mut object.sounds_like;

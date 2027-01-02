@@ -93,14 +93,15 @@ fn color_and_parts(ui: &mut Ui, value: &mut [f32; 3]) {
 }
 
 /// What a list to choose from offers.
-struct Choice {
-    id: u32,
-    name: String,
-    picture: Option<TextureId>,
+#[derive(Clone)]
+pub struct Choice {
+    pub id: u32,
+    pub name: String,
+    pub picture: Option<TextureId>,
 }
 
 /// A list with pictures that opens below or next to a button. Returns what was chosen.
-fn pick(ui: &Ui, button: &Response, choices: &[Choice], chosen: Option<u32>) -> Option<u32> {
+pub fn pick(ui: &Ui, button: &Response, choices: &[Choice], chosen: Option<u32>) -> Option<u32> {
     let search_id = button.id.with("search");
     let popup = Popup::menu(button).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     let picked = popup.show(|ui| {
@@ -752,7 +753,7 @@ impl Editor {
     }
 
     /// `parents` leaves out instances.
-    fn material_choices(&self, parents: bool) -> Vec<Choice> {
+    pub fn material_choices(&self, parents: bool) -> Vec<Choice> {
         let materials = self.document.materials.iter();
         let materials = materials.filter(|known| !parents || !known.is_instance());
         let choices = materials.map(|material| Choice {

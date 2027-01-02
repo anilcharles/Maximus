@@ -204,6 +204,9 @@ pub struct Placed {
     since: f32,
 }
 
+/// What is smaller than this, squared, is there but not meant to be seen.
+const NOTHING: f32 = 1e-7;
+
 impl Placed {
     pub fn new(object: usize, start: Vec3, place: Mat4) -> Self {
         Self {
@@ -222,6 +225,11 @@ impl Placed {
         }
         if last.1 != place {
             self.since = time;
+        }
+        // Something that wasn't there before didn't come from anywhere.
+        if last.1.x_axis.length_squared() < NOTHING && place.x_axis.length_squared() >= NOTHING {
+            self.frames = [(time, place); 8];
+            return;
         }
         self.frames.rotate_left(1);
         self.frames[7] = (time, place);

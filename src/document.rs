@@ -19,10 +19,11 @@ use crate::{
     cloth::{Kind, Loose},
     crowds,
     daylight::Daylight,
-    displacement,
+    destruction, displacement,
     environment::Environment,
     export::ExportSettings,
     file_assets::{FileAsset, FileKind, full_path},
+    fracture::{self, Breaks},
     material_graph::{Blend, Graph, Kind as NodeKind, Shading, Value},
     materials::{ImageAsset, Maker, MaterialAsset, Source},
     mesh::{self, Mesh, Vertex},
@@ -353,6 +354,12 @@ pub struct Object {
     pub mass: f32,
     /// How much of its speed is left after it hits something, from 0 to 1.
     pub bounce: f32,
+    /// How it breaks into pieces, if it can. See destruction.rs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<Breaks>,
+    /// How far its explosion reaches when something hits it, in meters. 0 if it doesn't explode.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub explodes: f32,
     /// For sounds that come back from it.
     #[serde(skip_serializing_if = "SoundsLike::is_automatic")]
     pub sounds_like: SoundsLike,
@@ -469,6 +476,8 @@ impl Default for Object {
             body: Body::Fixed,
             mass: 1.0,
             bounce: 0.0,
+            breaks: None,
+            explodes: 0.0,
             sounds_like: SoundsLike::Automatic,
             power: 8.0,
             reach: 15.0,
@@ -642,7 +651,9 @@ impl Object {
     /// Whether it has a material, or places something that does.
     pub fn uses(&self, material: u32) -> bool {
         let mut placed = self.generation.iter().flat_map(Generation::objects);
-        self.material == Some(material) || placed.any(|object| object.material == Some(material))
+        let inside = self.breaks.and_then(|breaks| breaks.inside);
+        [self.material, inside].contains(&Some(material))
+            || placed.any(|object| object.material == Some(material))
     }
 
     /// If there is something of it that a point can be on.
@@ -665,6 +676,12 @@ impl Object {
         }
         if !(0.001..=1e6).contains(&self.mass) || !(0.0..=1.0).contains(&self.bounce) {
             return Err(format!("{:?} has an impossible mass or bounce", self.name));
+        }
+        if let Some(breaks) = &self.breaks {
+            (breaks.check()).map_err(|error| format!("{:?} {error}", self.name))?;
+        }
+        if !destruction::RADII.contains(&self.explodes) {
+            return Err(format!("{:?} has an impossible explosion", self.name));
         }
         if let Some(daylight) = &self.daylight {
             (daylight.check()).map_err(|error| format!("{:?} {error}", self.name))?;
@@ -841,8 +858,15 @@ impl Object {
             body,
             mass,
             bounce,
+            explodes,
             sounds_like
         );
+        match (&mut self.breaks, &before.breaks, &after.breaks) {
+            (Some(own), Some(before), Some(after)) => own.take_changes(before, after),
+            (own, None, Some(_)) => *own = after.breaks,
+            (own, Some(_), None) => *own = None,
+            _ => {}
+        }
         if before.shape != after.shape || before.mesh != after.mesh {
             // Otherwise it would keep its mesh, or an imported model its file.
             self.shape = after.shape;
@@ -1757,6 +1781,8 @@ pub struct Library {
     pub made: procedural::Cache,
     /// What materials moved.
     pub displaced: displacement::Cache,
+    /// The pieces of what can break.
+    pub cuts: fracture::Cuts,
 }
 
 /// The mesh of what shines in a rectangular lamp, in `Library`. Its back comes next.
@@ -1833,6 +1859,7 @@ impl Library {
             meshes,
             made: procedural::Cache::default(),
             displaced: displacement::Cache::default(),
+            cuts: fracture::Cuts::default(),
         }
     }
 
@@ -2165,6 +2192,7 @@ impl Library {
     /// Lets go of what was kept for scenes that aren't open.
     pub fn forget_others(&mut self) {
         self.displaced.clear();
+        self.cuts.clear();
         self.files.forget_others();
     }
 
@@ -2522,6 +2550,20 @@ impl Library {
         scene.finish()
     }
 
+    /// The pieces that an object breaks into.
+    pub fn cut(&self, object: &Object, breaks: &Breaks) -> Option<Arc<fracture::Cut>> {
+        let own = own_meshes(object);
+        let parts: Vec<_> = match object.mesh.is_some() {
+            true => own.iter().cloned().enumerate().collect(),
+            false => {
+                let meshes = self.look(object).meshes.iter();
+                let meshes = meshes.map(|(mesh, _)| self.meshes[*mesh].clone());
+                meshes.enumerate().collect()
+            }
+        };
+        self.cuts.get(&parts, object.scale, breaks)
+    }
+
     /// Before anything moves. `moves` says what does when time passes.
     pub fn scene(&self, document: &Document, moves: Moves) -> Scene {
         self.scene_in_play(document, moves, None, None)
@@ -2669,6 +2711,8 @@ impl Library {
         room = room.saturating_sub(taken);
         // The meshes of each copy that many characters share, once it is there.
         let mut crowd: HashMap<Shared, Vec<usize>> = HashMap::new();
+        // The meshes of pieces are many, and copies of an object share them.
+        let mut pieces: HashMap<*const Mesh, usize> = HashMap::new();
         for (place, (number, object)) in objects {
             let is_own = place < document.objects.len();
             let falls = physics.and_then(|physics| physics.placed(place));
@@ -2870,6 +2914,49 @@ impl Library {
                 part.sway = object.sway;
                 part.clear = object.softness();
             }
+            // What it breaks into. Too small to be seen until then, but there from the start, because the
+            // graphics card takes a while for everything that comes later.
+            let breaking = physics.and_then(|physics| Some((physics, physics.breaking()?)));
+            if let Some((physics, look)) =
+                breaking.and_then(|(physics, breaking)| Some((physics, breaking.look(place)?)))
+            {
+                let inside = look.breaks.inside.and_then(|id| maker.material(id));
+                let inside = inside.unwrap_or_else(|| {
+                    Material::plain(look.breaks.substance.traits().inside, 0.95)
+                });
+                let inside = scene.material(inside);
+                let materials = parts.iter().enumerate().map(|(index, (_, own))| match own {
+                    Some(_) if shared.is_some() => material,
+                    Some(own) => scene.material(*own),
+                    None if is_bark(index, own) => bark,
+                    None => material,
+                });
+                let materials: Vec<_> = materials.collect();
+                for (piece, fragment) in (look.first..).zip(&look.cut.fragments) {
+                    let outside = fragment.outside.iter();
+                    let outside =
+                        outside.filter_map(|(part, mesh)| Some((materials.get(*part)?, mesh)));
+                    let all = outside.chain(fragment.inside.iter().map(|mesh| (&inside, mesh)));
+                    let all: Vec<_> = all
+                        .map(|(material, mesh)| (*material, mesh.clone()))
+                        .collect();
+                    for (material, mesh) in all {
+                        if mesh.indices.is_empty() {
+                            continue;
+                        }
+                        let Some(placed) = physics.placed_piece(piece) else {
+                            continue;
+                        };
+                        let mesh = pieces.entry(Arc::as_ptr(&mesh)).or_insert_with(|| {
+                            scene.meshes.push(mesh.clone());
+                            scene.meshes.len() - 1
+                        });
+                        let part = scene.add(*mesh, material, object.transform());
+                        part.random = crate::scene::random_of(number);
+                        part.motion = Some(Motion::Placed(placed));
+                    }
+                }
+            }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);
                 let start = (held.is_some()).then_some(object.position);
@@ -2884,6 +2971,33 @@ impl Library {
                     }) as LightKeys
                 });
                 scene.lights.push(lamp);
+            }
+        }
+        if let Some(breaking) = physics.and_then(Physics::breaking) {
+            for (object, said) in breaking.clouds() {
+                let kind = object.shape.particles().expect("made of particles");
+                let material = scene.material(self::material(&object));
+                let emitter = particles::Emitter {
+                    kind,
+                    source: crate::scene::Object {
+                        mesh: 0,
+                        material,
+                        transform: object.transform(),
+                        motion: None,
+                        sway: 0.5,
+                        clear: 0.0,
+                        random: 0.5,
+                    },
+                    amount: object.power,
+                    reach: object.reach,
+                    settings: object.particle_settings().unwrap_or_default(),
+                    seed: seed_of(&object.name, 0),
+                    said,
+                };
+                if emitter.settings.light > 0.0 {
+                    scene.lights.push(glow_of(&emitter, &object));
+                }
+                scene.emitters.push(emitter);
             }
         }
         scene.volumes = document.volumes();
