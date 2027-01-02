@@ -216,7 +216,8 @@ Do these by hand:
    Open `docs/outposts.json`, save a copy and choose Game > Export Game: type a name with an umlaut, choose an icon, export and press
    Play there. The game starts in full screen with its name and icon, and with the first level, whichever was open. Press Esc, change
    the quality, the volume, HDR (it says "Not on this screen" on others) and Full Screen with the keys and with the mouse, go on playing, switch to another window and back, quit
-   and start it again: what was chosen is still there. Move the folder somewhere else, where it has to start too. Export again over
+   and start it again: what was chosen is still there. Move the folder somewhere else, where it has to start too. Next to `game.json`, `GameFiles` only has `game.pack`
+   and the icon, and no image opens from the folder `images` where the game keeps compressed ones. Export again over
    it, and once more without an icon. Do this on each system that the change is about.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    Add each other ready-made object and play: a character walks around and looks at the player, a pickup is taken, a door opens, and a

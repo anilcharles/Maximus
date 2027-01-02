@@ -3,7 +3,7 @@
 //! Kira can do this by itself, but it waits forever for the end of a file that has less in it than
 //! it says, such as an MP3 that was not downloaded completely. Here, silence follows.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 use kira::{
     Frame,
@@ -16,6 +16,8 @@ use symphonia::core::{
     io::MediaSourceStream,
     units::Timestamp,
 };
+
+use crate::packed;
 
 /// How much silence comes at once.
 const SILENCE: usize = 4096;
@@ -30,7 +32,7 @@ pub struct SoundFile {
 
 impl SoundFile {
     pub fn open(path: &Path) -> Result<Self, FromFileError> {
-        let source = MediaSourceStream::new(Box::new(fs::File::open(path)?), Default::default());
+        let source = MediaSourceStream::new(Box::new(packed::open(path)?), Default::default());
         let probe = symphonia::default::get_probe();
         let usual = (Default::default(), Default::default());
         let reader = probe.probe(&Hint::default(), source, usual.0, usual.1)?;

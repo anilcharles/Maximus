@@ -18,8 +18,9 @@ use crate::{
     camera_ui::{HDR_LIMITS, hdr_limit_text},
     editor::{Command, Editor, Play},
     editor_ui::label_at,
-    export::{CODE, FILES, FORMAT, GAME, Game, ICON, PROJECT},
+    export::{CODE, FILES, FORMAT, GAME, Game, ICON, PACK, PROJECT},
     game::Memories,
+    packed,
     pictures::clean,
     scripts::Built,
     settings::{PRESETS, Settings},
@@ -438,13 +439,21 @@ impl Editor {
             return Ok(());
         };
         let (files, name) = (player.files.clone(), player.game.name.clone());
-        let missing = self.show_file(&files.join(PROJECT), None, &name)?;
+        let broken = |error: &dyn std::fmt::Display| {
+            format!(
+                "The files of the game can't be read, so it has to be downloaded or copied again.\n{error}"
+            )
+        };
+        let pack = files.join(PACK);
+        packed::mount(&pack).map_err(|error| broken(&format!("{}: {error}", pack.display())))?;
+        let missing = self.show_file(&files.join(PROJECT), None, &name);
+        let missing = missing.map_err(|error| broken(&error))?;
         if !missing.is_empty() {
-            return Err(missing.join("\n"));
+            return Err(broken(&missing.join("\n")));
         }
         let code = files.join(CODE);
-        if code.is_file() {
-            let code = std::fs::read(&code).map_err(|error| error.to_string())?;
+        if packed::is_file(&code) {
+            let code = packed::read(&code).map_err(|error| broken(&error))?;
             let built = Built::read(&self.document.scripts, &code)?;
             self.builds.take(built);
         }

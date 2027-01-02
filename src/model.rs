@@ -9,12 +9,13 @@ use std::{
 
 use glam::{Affine2, Mat3, Mat4, Quat, Vec3};
 use gltf::{image::Format, material::AlphaMode, mesh::Mode};
-use image::{RgbaImage, imageops};
+use image::{DynamicImage, ImageFormat, RgbaImage, imageops};
 use intel_tex_2::{RgbaSurface, bc7};
 
 use crate::{
     faces::{self, Face, Shape},
     mesh::Mesh,
+    packed,
     read_files::Stamp,
     scene::{Images, Material},
     skeleton::{Animation, BoneTrack, Keys, Place, Rig, SkinVertex, upright},
@@ -111,7 +112,7 @@ impl Image {
     /// Reads a PNG or JPEG file. All its channels are kept as they are.
     pub fn open(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
         let failed = |error: String| format!("Could not read {}: {error}", path.display());
-        let image = image::ImageReader::open(path)
+        let image = packed::image(path)
             .and_then(|reader| reader.with_guessed_format())
             .map_err(|error| failed(error.to_string()))?
             .decode()
@@ -547,7 +548,7 @@ impl Model {
     }
 
     fn read_gltf(path: &Path, cache: Option<&TextureCache>) -> Result<Self, String> {
-        let (document, buffers, data) = gltf::import(path).map_err(|error| error.to_string())?;
+        let (document, buffers, data) = import(path)?;
         let files = files_beside(path, &document);
         let scene = document
             .default_scene()
@@ -1041,12 +1042,100 @@ fn files_beside(path: &Path, document: &gltf::Document) -> Vec<Stamp> {
     let uris = buffers
         .chain(images)
         .filter(|uri| !uri.starts_with("data:"));
-    uris.map(|uri| match uri.strip_prefix("file:") {
-        // Read as it is by the glTF reader.
-        Some(whole) => Stamp::of(whole.strip_prefix("//").unwrap_or(whole)),
-        None => Stamp::of(folder.join(without_percents(uri))),
+    uris.map(|uri| Stamp::of(place_of(folder, uri))).collect()
+}
+
+/// The file that a glTF file in this folder means.
+fn place_of(folder: &Path, uri: &str) -> PathBuf {
+    match uri.strip_prefix("file:") {
+        Some(whole) => whole.strip_prefix("//").unwrap_or(whole).into(),
+        None => folder.join(without_percents(uri)),
+    }
+}
+
+/// What a glTF file is made of.
+type Imported = (
+    gltf::Document,
+    Vec<gltf::buffer::Data>,
+    Vec<gltf::image::Data>,
+);
+
+/// Like `gltf::import`, which can't read the files of an exported game.
+fn import(path: &Path) -> Result<Imported, String> {
+    let failed = |error: gltf::Error| error.to_string();
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let source = packed::open(path).map_err(|error| error.to_string())?;
+    let model = gltf::Gltf::from_reader(std::io::BufReader::new(source)).map_err(failed)?;
+    let (document, mut blob) = (model.document, model.blob);
+    let read = |uri: &str| {
+        let place = place_of(folder, uri);
+        packed::read(&place).map_err(|error| format!("{}: {error}", place.display()))
+    };
+    let mut buffers = Vec::new();
+    for buffer in document.buffers() {
+        let data = match buffer.source() {
+            gltf::buffer::Source::Uri(uri) if !uri.starts_with("data:") => {
+                let mut bytes = read(uri)?;
+                bytes.resize(bytes.len().next_multiple_of(4), 0);
+                gltf::buffer::Data(bytes)
+            }
+            inside => {
+                gltf::buffer::Data::from_source_and_blob(inside, None, &mut blob).map_err(failed)?
+            }
+        };
+        if data.len() < buffer.length() {
+            return Err("its file with points is too short".into());
+        }
+        buffers.push(data);
+    }
+    let mut images = Vec::new();
+    for image in document.images() {
+        images.push(match image.source() {
+            gltf::image::Source::Uri { uri, mime_type } if !uri.starts_with("data:") => {
+                picture(&read(uri)?, uri, mime_type)?
+            }
+            inside => {
+                gltf::image::Data::from_source(inside, Some(folder), &buffers).map_err(failed)?
+            }
+        });
+    }
+    Ok((document, buffers, images))
+}
+
+/// The pixels of an image that a glTF file names. Only PNG and JPEG files are allowed there.
+fn picture(bytes: &[u8], uri: &str, kind: Option<&str>) -> Result<gltf::image::Data, String> {
+    let kind = kind.or(match uri.rsplit('.').next() {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        _ => None,
+    });
+    let kind = match kind {
+        Some("image/png") => Some(ImageFormat::Png),
+        Some("image/jpeg") => Some(ImageFormat::Jpeg),
+        _ => image::guess_format(bytes).ok(),
+    };
+    let kind = kind.filter(|kind| [ImageFormat::Png, ImageFormat::Jpeg].contains(kind));
+    let kind = kind.ok_or_else(|| format!("{uri} is neither a PNG nor a JPEG file"))?;
+    let image = image::load_from_memory_with_format(bytes, kind);
+    let image = image.map_err(|error| format!("{uri}: {error}"))?;
+    let (width, height) = (image.width(), image.height());
+    let format = match &image {
+        DynamicImage::ImageLuma8(_) => Format::R8,
+        DynamicImage::ImageLumaA8(_) => Format::R8G8,
+        DynamicImage::ImageRgb8(_) => Format::R8G8B8,
+        DynamicImage::ImageRgba8(_) => Format::R8G8B8A8,
+        DynamicImage::ImageLuma16(_) => Format::R16,
+        DynamicImage::ImageLumaA16(_) => Format::R16G16,
+        DynamicImage::ImageRgb16(_) => Format::R16G16B16,
+        DynamicImage::ImageRgba16(_) => Format::R16G16B16A16,
+        _ => return Err(format!("{uri} is an image of a kind that can't be read")),
+    };
+    Ok(gltf::image::Data {
+        pixels: image.into_bytes(),
+        format,
+        width,
+        height,
     })
-    .collect()
 }
 
 /// Puts back what a URI has as numbers, such as `%20` for a space.
@@ -1159,6 +1248,7 @@ fn mesh(
 
 #[cfg(test)]
 pub mod tests {
+    pub use super::fbx::tests::SQUARE as FBX_SQUARE;
     use super::*;
     use std::{fs, path::PathBuf};
 
