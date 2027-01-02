@@ -190,7 +190,6 @@ mod tests {
             // These are only read as a part of the others.
             if [
                 "common.wgsl",
-                "finished_ground.wgsl",
                 "graph.wgsl",
                 "rays.wgsl",
                 "probes.wgsl",

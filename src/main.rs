@@ -27,7 +27,6 @@ mod feature_test;
 mod file_window;
 mod film;
 mod find_ui;
-mod finished_ground;
 mod folder_ui;
 mod folders;
 mod foliage;
