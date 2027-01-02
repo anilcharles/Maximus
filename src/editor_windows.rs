@@ -145,7 +145,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Give the mouse back, then stop. In the full window, stop at once",
+                "Give the mouse back, then stop. In the full window, stop at once. With a pause menu, open that first",
             ),
             (
                 "Other keys",
@@ -192,6 +192,32 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ("Double click a file in Assets", "Open it"),
             ("⌘ Z / ⇧ ⌘ Z", "Undo / redo what was typed"),
             ("Tab", "Move to the right"),
+        ],
+    ),
+    (
+        "Screens",
+        &[
+            ("Double click a screen in Assets", "Open it"),
+            ("Alt + click a part", "Select the panel around it"),
+            ("Esc", "The same, and then nothing"),
+            ("Arrow keys / with Shift", "Move the part by 1 / by 10"),
+            ("Alt while resizing", "Change both sides"),
+            (
+                "⌘ C / ⌘ X / ⌘ V / ⌘ D",
+                "Copy / cut / paste / duplicate a part",
+            ),
+            ("Arrow keys and Enter, in Try", "Choose and press buttons"),
+        ],
+    ),
+    (
+        "Menus in a game",
+        &[
+            (
+                "Arrow keys or W A S D",
+                "Choose a button, or change a slider",
+            ),
+            ("Enter or Space", "Press it"),
+            ("Esc", "Open the pause menu, or close a screen"),
         ],
     ),
     (

@@ -46,6 +46,8 @@ pub const ONE_EAR: f32 = 0.8;
 pub const MOMENTS: u32 = 1 << 30;
 /// The sound that an object has in the inspector, for scripts. Its index is added to this.
 pub const OWN: u32 = 1 << 31;
+/// The sounds of buttons and menus over the game, which are also heard while it waits.
+pub const INTERFACE: u32 = OWN - 1;
 
 /// Where a script lets a sound play.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -847,10 +849,14 @@ impl Hearing {
             false => passed,
         };
         self.clock = around.clock;
-        let passed_for = |asset: &crate::sounds::SoundAsset| match asset.plays_in_pause {
-            true => in_pause,
-            false => passed,
+        let goes_on = |asset: &crate::sounds::SoundAsset, script: u32| {
+            asset.plays_in_pause || script == INTERFACE
         };
+        let passed_for =
+            |asset: &crate::sounds::SoundAsset, script: u32| match goes_on(asset, script) {
+                true => in_pause,
+                false => passed,
+            };
         // Also while it doesn't play, for when it starts.
         for (_, said) in self.own.values_mut() {
             said.go_on(passed);
@@ -872,7 +878,7 @@ impl Hearing {
             live.said.go_on(
                 document
                     .sound(live.sound)
-                    .map_or(passed, |asset| passed_for(asset)),
+                    .map_or(passed, |asset| passed_for(asset, live.script)),
             );
             let stays = !live.said.ends || live.said.volume > 0.0;
             let is_there = document.sound(live.sound).is_some();
@@ -1001,7 +1007,7 @@ impl Hearing {
                     * live.said.pitch
                     * own.map_or(1.0, |own| own.pitch)
                     * doppler_of,
-                paused: paused && !asset.plays_in_pause,
+                paused: paused && !goes_on(asset, live.script),
                 place: placed,
                 cut: WHOLE,
                 script: Some(live.told_as()),
@@ -1039,7 +1045,8 @@ impl Hearing {
             let asset = document.sound(told.sound);
             // Others have its place until then, and it goes on from where it would be.
             if told.repeats && (full.is_some() || playing.fate == Fate::TooFar) {
-                let passed = asset.map_or(passed, |asset| passed_for(asset)) * told.pitch;
+                let passed =
+                    asset.map_or(passed, |asset| passed_for(asset, live.script)) * told.pitch;
                 live.played += passed;
                 if let Some(asset) = asset
                     && let Some(music) = &asset.music
@@ -1077,7 +1084,11 @@ impl Hearing {
                 runs: 0,
                 again: false,
                 document,
-                passed: if told.paused { 0.0 } else { passed_for(asset) },
+                passed: if told.paused {
+                    0.0
+                } else {
+                    passed_for(asset, live.script)
+                },
                 distance: playing.distance.unwrap_or(0.0),
                 values: self.values.get(&live.told_as()).unwrap_or(&nothing),
                 is_over: &|number| speakers.is_over(number),
@@ -1628,8 +1639,9 @@ impl Editor {
             clock: clock(),
             following: self.game.as_ref().and_then(Game::following),
         });
-        let paused = self.play == Play::Paused;
+        let paused = self.play == Play::Paused || plays && self.overlay.pauses();
         let mut orders = orders.unwrap_or_default();
+        orders.extend(self.overlay.take_sounds());
         if let Some(around) = around.as_ref().filter(|_| plays || shows) {
             orders.extend(match &self.game {
                 Some(game) => moments.orders(around, game.characters()),
@@ -2069,6 +2081,17 @@ mod tests {
         assert!(test.one(0.1).paused);
         Arc::make_mut(&mut test.document.sounds[0]).plays_in_pause = true;
         assert!(!test.one(0.1).paused);
+    }
+
+    #[test]
+    fn buttons_are_heard_in_a_pause() {
+        let mut test = Test::new(vec![sound(AHEAD)]);
+        test.paused = true;
+        let click = test.document.sounds[0].id;
+        test.orders = vec![Order::Play(INTERFACE, click, At::Everywhere)];
+        let (told, _) = test.after(0.1);
+        let waits: Vec<_> = told.iter().map(|told| told.paused).collect();
+        assert_eq!(waits, [false, true]);
     }
 
     /// Sounds in the same group, each further away, where the group has room for two.

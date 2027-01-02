@@ -101,6 +101,11 @@ pub struct TryGame {
     /// How the sticks of a game controller are held, and when.
     #[serde(default)]
     sticks: Vec<HeldStick>,
+    /// Buttons of screens that are pressed, and sliders and switches that are set, and when. Scripts are told
+    /// with game.pressed. What a button does by itself,
+    /// such as opening another screen, doesn't happen here.
+    #[serde(default)]
+    presses: Vec<Press>,
     /// The names of objects whose places at the end are wanted.
     #[serde(default)]
     objects: Vec<String>,
@@ -136,6 +141,18 @@ pub struct Held {
     until: Option<f32>,
     /// How far PadL2 or PadR2 is pulled, from 0 to 1. All the way if left out. From about 0.4 on, it counts as pressed.
     pulled: Option<f32>,
+}
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Press {
+    screen: String,
+    /// The name of the part, not its text.
+    button: String,
+    /// What a slider or a switch is set to. A switch is 1 or 0.
+    value: Option<String>,
+    /// In seconds since the start of the game.
+    at: f32,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -197,6 +214,8 @@ pub struct Ahead {
     pub time: f32,
     /// The names of the scenes that it went on to.
     went_to: Vec<String>,
+    /// The screens that scripts opened and closed, in order.
+    screens: Vec<String>,
     /// What scripts saved in this time.
     saves: Shared,
     said: Vec<String>,
@@ -255,6 +274,7 @@ pub struct Hands<'a> {
     pub keys: &'a [Held],
     pub mouse: &'a [MouseMove],
     pub sticks: &'a [HeldStick],
+    pub presses: &'a [Press],
 }
 
 impl Hands<'_> {
@@ -274,6 +294,7 @@ pub fn play_ahead(
         keys,
         mouse,
         sticks,
+        presses,
     } = hands;
     let keys = keys.iter().map(|held| {
         let known = KEYS.iter().find(|(name, _)| *name == held.key);
@@ -287,6 +308,27 @@ pub fn play_ahead(
         Ok((buttons[0], held.from..until, pulled))
     });
     let keys: Vec<(Button, _, f32)> = keys.collect::<Result<_, _>>()?;
+    for press in presses {
+        let screens = editor.document.screens.iter();
+        let screen = screens.clone().find(|screen| screen.name == press.screen);
+        let parts = screen.map(|screen| screen.all_parts()).unwrap_or_default();
+        let is_it = |part: &&crate::screens::Part| part.is_control() && part.name == press.button;
+        if !parts.iter().any(is_it) {
+            let Press { screen, button, .. } = press;
+            return Err(format!(
+                "There is no button {button:?} in a screen called {screen:?}."
+            ));
+        }
+        let sets = parts
+            .iter()
+            .any(|part| is_it(part) && part.sets().is_some());
+        if sets != press.value.is_some() {
+            return Err(format!(
+                "{:?} needs a value if it is a slider or a switch, and only then.",
+                press.button
+            ));
+        }
+    }
     if let Some(wrong) = mouse
         .iter()
         .find(|moved| !moved.right.is_finite() || !moved.down.is_finite())
@@ -333,6 +375,7 @@ pub fn play_ahead(
         elsewhere: None,
         time,
         went_to: Vec::new(),
+        screens: Vec::new(),
         saves: saves.clone(),
         said: Vec::new(),
         path: Vec::new(),
@@ -390,6 +433,22 @@ pub fn play_ahead(
                 game.input.sticks != [[0.0; 2]; 2] || game.input.triggers != [0.0; 2];
         }
         let own = now - began + STEP * 0.5;
+        if let Some(game) = &mut ahead.game {
+            for press in presses {
+                if (now..now + STEP).contains(&press.at) {
+                    let screens = editor.document.screens.iter();
+                    let screen = screens.clone().find(|screen| screen.name == press.screen);
+                    let parts = screen.map(|screen| screen.all_parts()).unwrap_or_default();
+                    let part = parts.iter().find(|part| part.name == press.button);
+                    if let Some((name, _)) = part.and_then(|part| part.sets())
+                        && let Some(value) = &press.value
+                    {
+                        game.set_memory(name, value.clone(), false);
+                    }
+                    game.press(&mut ahead.physics, &press.screen, &press.button);
+                }
+            }
+        }
         let moved = mouse.iter().map(|moved| moved.between(now, now + STEP));
         let [right, down] = moved.fold([0.0; 2], |[x, y], [right, down]| [x + right, y + down]);
         if let Some(game) = &mut ahead.game {
@@ -407,6 +466,12 @@ pub fn play_ahead(
         }
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
         if let Some(game) = &mut ahead.game {
+            for (opens, name) in game.take_screen_orders() {
+                let did = if opens { "opened" } else { "closed" };
+                if ahead.screens.len() < 100 {
+                    ahead.screens.push(format!("{did} {name}"));
+                }
+            }
             let here = now - began;
             for order in game.take_sound_orders() {
                 unheard.follow(game.document(), order, here);
@@ -569,6 +634,10 @@ fn list_items(lines: &[&str], indent: &str, guide: &mut String) {
         rest.is_some_and(|rest| !rest.starts_with([' ', ')', '}', ']']) && !rest.is_empty())
     };
     let add = |guide: &mut String, line: &str| {
+        // These only keep the compiler quiet.
+        if line.trim_start().starts_with("#[allow(") {
+            return;
+        }
         guide.push_str(line);
         guide.push('\n');
     };
@@ -824,6 +893,7 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         keys: &given.keys,
         mouse: &given.mouse,
         sticks: &given.sticks,
+        presses: &given.presses,
     };
     let mut ahead = play_ahead(editor, given.seconds, hands, &watch)?;
     let mut answer = json!({});
@@ -874,6 +944,9 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     drop(saves);
     if !ahead.went_to.is_empty() {
         answer["went_on_to"] = ahead.went_to.clone().into();
+    }
+    if !ahead.screens.is_empty() {
+        answer["screens"] = ahead.screens.clone().into();
     }
     Ok(Outcome::Tell(answer))
 }

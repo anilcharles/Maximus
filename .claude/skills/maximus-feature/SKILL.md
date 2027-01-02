@@ -32,7 +32,7 @@ description: What the owner of Maximus wants from its features and interface. Us
 
 - A person can do it in the editor, without writing Rust or using the command line.
 - It can be undone, and it is saved in the scene file. Scenes saved earlier still open.
-- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`, generators: `src/procedural_tools.rs`, terrain and volumes: `src/scenery_tools.rs`, smoke, fire and rain: `src/particle_tools.rs`, sounds: `src/sound_tools.rs`, `src/made_tools.rs` and `src/mixer_tools.rs`, code: `src/script_tools.rs`), by numbers and
+- An AI tool can do it too: add it to `src/tools.rs` (modelling: `src/mesh_tools.rs`, materials: `src/material_tools.rs`, generators: `src/procedural_tools.rs`, terrain and volumes: `src/scenery_tools.rs`, smoke, fire and rain: `src/particle_tools.rs`, sounds: `src/sound_tools.rs`, `src/made_tools.rs` and `src/mixer_tools.rs`, screens: `src/screen_tools.rs`, code: `src/script_tools.rs`), by numbers and
   names instead of the mouse. Tests stop working when a new `Command`, property or part of a scene has no tool.
 - It has a menu entry. If it has a key, the menu shows it and `CONTROLS` lists it.
 - Follow their conventions, but don't copy their icons, logos or code.
@@ -68,6 +68,8 @@ mockup. Refined with the owner's approval on 31 December 2026. Keep to it.
 - **Sound Cues** open in a tab of their own, like materials, with the same nodes: preview and details at
   the left, the list of nodes at the right. Synths have the same. Music has a grid there, with sections
   as columns and layers as rows, and no list.
+- **Screens** (menus, health bars) open in a tab too: the tree of their parts at the left, the picture in
+  the middle, where parts are dragged, and the details at the right. Try lets buttons be pressed there.
 - **Keys:** Q W E R for select, move, rotate and scale; T to measure; F to focus; Cmd or Ctrl D to duplicate; hold
   W A S D to move, also with the right mouse button to fly (a short tap on W is the Move tool, and the
   wheel sets the speed while flying); drag to turn around.

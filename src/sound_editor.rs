@@ -198,6 +198,10 @@ impl Editor {
                     let name = &known.name;
                     return Err(format!("{name} can't be deleted: {cue} plays it."));
                 }
+                if let Some(screen) = self.document.screens_with_sound(id).next() {
+                    let name = &known.name;
+                    return Err(format!("{name} can't be deleted: {screen} plays it."));
+                }
                 let uses = |scene: &Document| {
                     let mut sounds = scene.objects.iter().flat_map(Object::sounds);
                     sounds.any(|sound| sound == id)

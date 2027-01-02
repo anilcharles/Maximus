@@ -216,11 +216,13 @@ impl Document {
     }
 }
 
-/// The ready-made player before it had health, before it collapsed, and before it knew controllers.
-const OLD_PLAYERS: [&str; 3] = [
+/// The ready-made player before it had health, before it collapsed, before it knew controllers, and before
+/// health bars could show its health.
+const OLD_PLAYERS: [&str; 4] = [
     include_str!("player_script_old.rs"),
     include_str!("player_script_health.rs"),
     include_str!("player_script_keys.rs"),
+    include_str!("player_script_controllers.rs"),
 ];
 
 /// How far the stick turns the camera in one second, to the side and up, in radians.
@@ -372,6 +374,7 @@ impl Editor {
         self.editing = None;
         self.materials.shown = None;
         self.cues.shown = None;
+        self.screens.shown = None;
         self.codes.shown = Some(id);
         self.end_drag(false);
         self.timeline.select_nothing();
@@ -506,6 +509,8 @@ impl Editor {
         }
         let (restarts, quits, error) = (game.restarts(), game.quits(), game.take_error());
         let goes_to = game.goes_to();
+        let loads = game.loads();
+        let game_goes_on = !restarts && !quits && error.is_none() && goes_to.is_none();
         let written = game.stage().saves.get().write_values(false);
         for (level, text) in game.take_said() {
             self.say(level, text);
@@ -521,20 +526,31 @@ impl Editor {
         } else if quits {
             self.game_quits();
         } else if let Some((place, memories)) = goes_to {
-            match &mut self.player {
-                Some(player) => {
-                    player.go_to(place, memories);
-                    self.play = Play::Paused;
-                }
-                None => self.play_on(place, memories),
-            }
+            self.overlay.skips_menus = loads;
+            self.go_to_scene(place, memories);
         } else if restarts {
+            // Nobody wants the main menu each time they die.
+            self.overlay.skips_menus = true;
             self.restart_game();
+        }
+        if game_goes_on {
+            self.follow_screen_orders();
+        }
+    }
+
+    /// The game goes on in another scene. Players see that it is being loaded.
+    pub fn go_to_scene(&mut self, place: usize, memories: Memories) {
+        match &mut self.player {
+            Some(player) => {
+                player.go_to(place, memories);
+                self.play = Play::Paused;
+            }
+            None => self.play_on(place, memories),
         }
     }
 
     /// A script ended the game.
-    fn game_quits(&mut self) {
+    pub fn game_quits(&mut self) {
         if self.player.is_some() {
             self.play = Play::Paused;
             self.commands.push(Command::Quit);
@@ -589,10 +605,12 @@ impl Editor {
         let first = self.played_from.unwrap_or(self.scenes.place());
         let held = self.game.as_mut();
         let held = held.map(|game| std::mem::take(&mut game.input.held));
-        let (full_window, grabbed) = (self.full_window, self.grabbed);
+        let (full_window, grabbed) = (self.full_window, self.would_grab());
         let was_paused = self.play == Play::Paused;
         let orders = self.game.as_mut().map(Game::take_sound_orders);
         let groups = self.hearing.take_groups(orders.unwrap_or_default());
+        // Without scripts, nobody else has what was set in screens.
+        let values = memories.clone();
         self.end_play();
         self.open_scene(place);
         self.played_from = Some(first).filter(|first| *first != self.scenes.place());
@@ -602,11 +620,14 @@ impl Editor {
             self.go_back_to_first();
             return;
         }
+        if self.game.is_none() {
+            self.overlay.values = values;
+        }
         self.hearing.keep_groups(groups);
         if was_paused {
             self.play = Play::Paused;
         }
-        self.grabbed = grabbed && self.game.is_some();
+        self.grab_after_screens(grabbed);
         if let (Some(game), Some(held)) = (&mut self.game, held) {
             game.input.held = held;
         }
@@ -633,6 +654,9 @@ impl Editor {
                 self.game = Some(game);
                 self.time = 0.0;
                 self.changed = true;
+                let grabbed = self.would_grab();
+                self.begin_screens();
+                self.grab_after_screens(grabbed);
             }
             Err(error) => self.fail(error),
         }
@@ -640,11 +664,17 @@ impl Editor {
 
     /// If the keys are for the scripts. Those that the editor needs all the same are kept from them.
     pub fn gives_keys_to_game(&self) -> bool {
-        self.game.is_some() && self.play == Play::Playing && !self.flying && !self.is_asking()
+        (self.game.is_some() || self.overlay.takes_input())
+            && self.play == Play::Playing
+            && !self.flying
+            && !self.is_asking()
     }
 
     /// Esc in the game. In the full window, there is nothing else to do with the mouse.
     pub fn let_go_of_mouse(&mut self) {
+        if self.player.is_none() && self.open_pause_screen() {
+            return;
+        }
         if self.player.is_some() {
             return self.open_player_menu();
         }

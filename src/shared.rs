@@ -1,10 +1,10 @@
-//! What all scenes of a project have together: code files, sounds, attenuations, the Mixer, how the game is exported, reusable objects with the
+//! What all scenes of a project have together: code files, sounds, attenuations, screens, the Mixer, how the game is exported, reusable objects with the
 //! models they are made of, and the materials and images that those need or that were chosen for it.
 //!
 //! Every scene has its own copy of these lists, so that undo and everything else can go on working with
 //! one scene. The open scene is right, and `Document::take_shared` brings another one up to date: when it
 //! is opened, and when the project is saved. In files, only the first scene has the code, the
-//! sounds, the attenuations, the Mixer and the reusable objects.
+//! sounds, the attenuations, the screens, the Mixer and the reusable objects.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -77,6 +77,11 @@ impl Document {
             shared.images.extend(graphs(material).flat_map(own_images));
             shared.images.extend(self.chosen_images(material));
         }
+        let screens = self.screens.iter();
+        (shared.images).extend(screens.flat_map(|screen| screen.images()));
+        if self.screens.iter().any(|screen| screen.names_images()) {
+            (shared.images).extend(self.images.iter().map(|image| image.id));
+        }
         shared.images.remove(&0);
         shared
     }
@@ -92,6 +97,7 @@ impl Document {
         self.scripts.clone_from(&from.scripts);
         self.sounds.clone_from(&from.sounds);
         self.attenuations.clone_from(&from.attenuations);
+        self.screens.clone_from(&from.screens);
         self.mixer.clone_from(&from.mixer);
         self.export.clone_from(&from.export);
         let is_known = |id: u32| from.scripts.iter().any(|script| script.id == id);
@@ -121,6 +127,7 @@ impl Document {
             && is_same(&self.reusables, &other.reusables)
             && is_same(&self.sounds, &other.sounds)
             && is_same(&self.attenuations, &other.attenuations)
+            && is_same(&self.screens, &other.screens)
             && self.mixer == other.mixer
             && self.export == other.export;
         same_lists
@@ -238,7 +245,8 @@ impl Document {
         let named = named.chain(reusables).chain(files);
         let sounds = self.sounds.iter().map(|known| &known.folder);
         let attenuations = self.attenuations.iter().map(|known| &known.folder);
-        let named = named.chain(sounds).chain(attenuations);
+        let screens = self.screens.iter().map(|known| &known.folder);
+        let named = named.chain(sounds).chain(attenuations).chain(screens);
         let mut missing: Vec<String> = Vec::new();
         for name in named.flatten() {
             if !self.asset_folders.contains(name) && !missing.contains(name) {
@@ -355,6 +363,7 @@ impl Document {
             other.reusables.clone_from(&self.reusables);
             other.sounds.clone_from(&self.sounds);
             other.attenuations.clone_from(&self.attenuations);
+            other.screens.clone_from(&self.screens);
             other.mixer.clone_from(&self.mixer);
             other.export.clone_from(&self.export);
         }
@@ -368,6 +377,7 @@ impl Document {
             other.reusables.clear();
             other.sounds.clear();
             other.attenuations.clear();
+            other.screens.clear();
             other.mixer = Default::default();
             other.export = Default::default();
         }
