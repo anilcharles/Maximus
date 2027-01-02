@@ -1203,6 +1203,8 @@ struct Arguments {
     settle: u32,
     timed: u32,
     keep: bool,
+    /// Only these of the frames that have pictures.
+    frames: Option<Vec<u32>>,
 }
 
 impl Arguments {
@@ -1224,6 +1226,7 @@ impl Arguments {
             settle: 12,
             timed: 20,
             keep: false,
+            frames: None,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -1243,6 +1246,11 @@ impl Arguments {
                 }
                 "--settle" => parsed.settle = value()?.parse().map_err(|_| "not a number")?,
                 "--timed" => parsed.timed = value()?.parse().map_err(|_| "not a number")?,
+                "--frames" => {
+                    let numbers = value()?;
+                    let numbers = numbers.split(',').map(str::parse).collect::<Result<_, _>>();
+                    parsed.frames = Some(numbers.map_err(|_| "not a list of frames")?);
+                }
                 "--keep" => parsed.keep = true,
                 "--open" => parsed.file = Some(value()?),
                 "--camera" => parsed.camera = Some(value()?),
@@ -1411,6 +1419,7 @@ impl Arguments {
                 self.settle,
                 self.timed,
                 self.keep,
+                self.frames.as_deref(),
             )?,
             Some("--reference") => {
                 let gpu = match self.device {

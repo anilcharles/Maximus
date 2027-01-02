@@ -571,6 +571,7 @@ pub fn budget(
     settle: u32,
     timed: u32,
     keep: bool,
+    frames: Option<&[u32]>,
 ) -> Result<(), Box<dyn Error>> {
     use std::io::Write as _;
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
@@ -623,6 +624,9 @@ pub fn budget(
                 gpu: &gpu,
             };
             for number in PICTURE_FRAMES {
+                if frames.is_some_and(|frames| !frames.contains(&number)) {
+                    continue;
+                }
                 let mut wanted: Vec<Choice> = Vec::new();
                 if size == best.shadows {
                     wanted.push(best);
@@ -649,7 +653,7 @@ pub fn budget(
                     let settings = choice.settings();
                     // Light gathers over many frames, so it needs longer after a jump or another amount.
                     let longer = last.is_none_or(|last| last.probes != choice.probes);
-                    let settle = if longer { settle * 4 } else { settle };
+                    let settle = if longer { LEAD_IN.max(settle) } else { settle };
                     last = Some(choice);
                     let first = (number + 1).saturating_sub(settle + timed);
                     let mut cpu = Vec::new();
