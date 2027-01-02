@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but lamps, sky, simple leaves, show clusters and hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -949,7 +949,7 @@ light. They are left out as if they were switched off, and the Render tab says *
 something to do stays until the scene is edited, so that nothing starts anew each time fog comes and goes.
 
 While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
-For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs".
+For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs", or **Not timed yet**.
 Red is the time that a technique takes, and green is the time that it saves.
 
 **Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and

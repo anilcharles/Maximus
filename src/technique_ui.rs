@@ -80,7 +80,7 @@ pub const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "fil
 /// it, in the scenes of docs/rendering-experiments.md, which has every number. Shown until it is
 /// measured in the open scene.
 pub fn cost(name: &str) -> (&'static str, Color32, String) {
-    let measured = "Measured on a Mac with an M1 Max at 2560 × 1440, not in this scene";
+    let measured = "Measured on a Mac with an M1 Max, not in this scene";
     let text = |text: &str| format!("{measured}: {text}");
     let more = |tag: &'static str| (tag, HALT, text("how much longer a frame takes with it."));
     let less = |tag: &'static str| (tag, GO, text("how much sooner a frame is ready with it."));
@@ -171,7 +171,7 @@ pub fn cost(name: &str) -> (&'static str, Color32, String) {
             "up to 8 ms",
             GO,
             text(
-                "that was in a large landscape. In small scenes, a frame takes up to 1.3 ms longer. It also needs clearly more graphics memory.",
+                "that was in a large landscape while the camera stood still. While it moved, it saved nothing, and in small scenes, a frame takes up to 1.3 ms longer. It also needs clearly more graphics memory.",
             ),
         ),
         _ => (
@@ -353,7 +353,8 @@ impl Editor {
         self.shows_costs() && self.mode() == Mode::Realtime
     }
 
-    /// What a technique adds to a frame, if that was measured as the scene is drawn now.
+    /// What a technique adds to a frame, if that was measured with this scene and size of the picture.
+    /// The camera and other techniques can have changed since.
     pub fn gain(&self, name: &str) -> Option<f32> {
         let (gains, seen) = self.gains.as_ref()?;
         let fits = *seen == self.comparable();
@@ -456,14 +457,17 @@ impl Editor {
         }
         if let Some(time) = self.gain(name) {
             let (tag, color) = difference(time);
-            let why = "Measured in this scene when you chose Measure. Red is how much longer the graphics \
-                       card works on a frame with it, and green is how much time it saves.";
+            let why = "Measured in this scene with Measure Every Setting, as you saw it then. Red is how much longer the graphics \
+                       card works on a frame with it, and green is how much time it saves. \
+                       Small differences can be chance.";
             return (tag, color, why.into());
         }
         if let Some(time) = self
             .costs
             .of(name)
             .filter(|_| self.has(name) && !self.is_path_tracing())
+            // Its passes take time, but save more than that elsewhere.
+            .filter(|_| name != "demandprobes")
         {
             let why = "How long the graphics card works on it in this scene, measured now. It works \
                        on several things at once, so a frame can get less faster than that without it.";
