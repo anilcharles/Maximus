@@ -658,17 +658,28 @@ impl Editor {
         }
     }
 
+    /// The right stick with the speed and the direction that the player chose.
+    pub fn chosen_look(&self, stick: [f32; 2]) -> [f32; 2] {
+        let player = self.player.as_ref();
+        player.map_or(stick, |player| player.choices.stick_way(stick))
+    }
+
+    /// Tells the game what the person plays with.
+    pub fn uses_controller(&mut self, by_controller: bool) {
+        (self.by_controller, self.mouse_went) = (by_controller, 0.0);
+        if let Some(game) = &mut self.game {
+            game.input.by_controller = by_controller;
+        }
+    }
+
     /// The right stick of a controller turns the camera. In a game it does so without
     /// a hidden mouse too.
     pub fn turn_by_stick(&mut self, stick: [f32; 2], dt: f32) {
-        let [x, y] = match &self.player {
-            Some(player) => player.choices.stick_way(stick),
-            None => stick,
-        };
-        let [x, y] = stick_turn([x, y], dt);
+        let [x, y] = stick_turn(stick, dt);
         if [x, y] == [0.0; 2] {
-        } else if self.game.is_some() {
-            self.camera.look(x, y);
+        } else if let Some(game) = &self.game {
+            let speed = game.look_speed();
+            self.camera.look(x * speed, y * speed);
         } else {
             self.look(x, y);
         }
@@ -683,11 +694,13 @@ impl Editor {
         if let Some(game) = self.game.as_mut().filter(|_| self.grabbed) {
             if self.play == Play::Playing {
                 // A table that shakes doesn't take the controller's place.
-                self.by_controller &= x.hypot(y) < 3.0;
+                self.mouse_went += x.hypot(y);
+                self.by_controller &= self.mouse_went < 20.0;
                 game.input.by_controller = self.by_controller;
                 game.input.mouse[0] += x;
                 game.input.mouse[1] += y;
-                self.camera.look(x, y);
+                let speed = game.look_speed();
+                self.camera.look(x * speed, y * speed);
             }
         } else {
             self.look(x, y);

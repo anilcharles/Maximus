@@ -21,8 +21,11 @@ impl Script for Visitor {
         // The middle of the visitor is half as high as they are tall.
         camera::follow(me, 0.0, self.eyes - me.scale().y * 0.5);
         show(match uses_controller() {
-            true => "The left stick to walk, the right one to look around, Y for the lamps",
-            false => "W A S D to walk, the mouse to look around, L for the lamps",
+            true => format!(
+                "The left stick to walk, the right one to look around, {} for the lamps",
+                button_name(Key::PadY)
+            ),
+            false => "W A S D to walk, the mouse to look around, L for the lamps".into(),
         });
     }
 

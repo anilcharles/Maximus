@@ -45,7 +45,11 @@ impl Progress {
             if let Some(saved) = saved_games().first() {
                 hud::say(format!(
                     "Press {} to go on where you were on {}.",
-                    if uses_controller() { "Back" } else { "L" },
+                    button_name(if uses_controller() {
+                        Key::PadBack
+                    } else {
+                        Key::L
+                    }),
                     saved.when
                 ));
             }

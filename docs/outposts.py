@@ -73,7 +73,8 @@ impl Game for Hud {
     "blaster": '''use maximus::*;
 
 script! {
-    /// Shoots at what is in the middle of the picture, with the left mouse button or E.
+    /// Shoots at what is in the middle of the picture, with the left mouse button or E, or the
+    /// right trigger of a controller.
     pub struct Blaster {
         /// Seconds between two shots while it is held.
         pub pause: f32 = 0.2,
@@ -240,7 +241,8 @@ game! {
 impl Game for Ending {
     fn start(&mut self) {
         let (coins, beaten) = (recall::<i32>("coins"), recall::<i32>("beaten"));
-        show(format!("You made it out!\\nCoins: {coins}   Beaten: {beaten}\\nPress R to play again."));
+        let again = if uses_controller() { Key::PadA } else { Key::R };
+        show(format!("You made it out!\\nCoins: {coins}   Beaten: {beaten}\\nPress {} to play again.", button_name(again)));
     }
 
     fn update(&mut self, _dt: f32) {
@@ -562,7 +564,7 @@ def main():
         ("Command", 7, 7, [1.0, 0.72, 0.55], -24.0, 4),
     ]
     hints = [
-        "Follow the small blue lights. Shoot with the left mouse button.",
+        "Follow the small blue lights. Shoot with the left mouse button or the right trigger.",
         "The drones shoot slowly. Walk to the side!",
         "White boxes make you healthy again.",
         "Some rooms send more and more of them. It ends at some point.",

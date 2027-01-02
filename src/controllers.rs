@@ -49,11 +49,34 @@ const BUTTONS: [(gilrs::Button, Pad); 16] = {
     ]
 };
 
+/// Who made the controller, since each calls its buttons something else. Scripts get it as a number.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Maker {
+    /// Most others name them as Microsoft does.
+    #[default]
+    Microsoft,
+    Sony,
+    Nintendo,
+}
+
+impl Maker {
+    /// By the number that each maker has for everything with a USB plug.
+    fn of(number: Option<u16>) -> Self {
+        match number {
+            Some(0x054c) => Self::Sony,
+            Some(0x057e) => Self::Nintendo,
+            _ => Self::Microsoft,
+        }
+    }
+}
+
 /// A stick that is let go is never exactly in the middle, and never quite reaches its edge.
 const REST: f32 = 0.15;
 const EDGE: f32 = 0.95;
+/// A trigger that is let go may not say exactly 0 either.
+const TRIGGER_REST: f32 = 0.05;
 /// A trigger counts as a button from here on, until it is clearly back.
-const PULLED: f32 = 0.4;
+pub const PULLED: f32 = 0.4;
 const LET_GO: f32 = 0.25;
 /// How far a stick has to be for the menu to go one row on, and how long until it does so again.
 const TILTED: f32 = 0.6;
@@ -71,16 +94,25 @@ pub struct State {
 }
 
 impl State {
+    fn new(held: impl Iterator<Item = Pad>, sticks: [[f32; 2]; 2], triggers: [f32; 2]) -> Self {
+        let pulled = |value: f32| ((value - TRIGGER_REST) / (1.0 - TRIGGER_REST)).clamp(0.0, 1.0);
+        Self {
+            held: held.collect(),
+            sticks: sticks.map(steady),
+            triggers: triggers.map(pulled),
+        }
+    }
+
     /// Adds another controller, so that it doesn't matter which one is used.
-    fn join(&mut self, held: impl Iterator<Item = Pad>, sticks: [[f32; 2]; 2], triggers: [f32; 2]) {
-        self.held.extend(held);
+    fn add(&mut self, other: State) {
         let length = |[x, y]: [f32; 2]| x.hypot(y);
-        for (known, given) in self.sticks.iter_mut().zip(sticks.map(steady)) {
+        self.held.extend(other.held);
+        for (known, given) in self.sticks.iter_mut().zip(other.sticks) {
             if length(given) > length(*known) {
                 *known = given;
             }
         }
-        for (known, given) in self.triggers.iter_mut().zip(triggers) {
+        for (known, given) in self.triggers.iter_mut().zip(other.triggers) {
             *known = known.max(given);
         }
     }
@@ -129,6 +161,10 @@ pub struct Controllers {
     /// Nothing if this system can't tell. The mouse and the keyboard still work then.
     gilrs: Option<Gilrs>,
     pub state: State,
+    /// Of the one that was used last.
+    pub maker: Maker,
+    /// The menu is closed, or what was held when it opened still is.
+    waits: bool,
     /// Where a menu is led to, and when it goes on by itself.
     way: Option<(Way, f32)>,
 }
@@ -159,8 +195,6 @@ impl Controllers {
         };
         let (mut tapped, mut is_gone) = (Vec::new(), false);
         while let Some(event) = gilrs.next_event() {
-            // With no filters, this is not done by itself.
-            gilrs.update(&event);
             match event.event {
                 EventType::ButtonPressed(button, _) => {
                     tapped.extend(BUTTONS.iter().find(|known| known.0 == button));
@@ -178,7 +212,17 @@ impl Controllers {
         let mut now = State::default();
         for (_, pad) in gilrs.gamepads() {
             let held = BUTTONS.iter().filter(|(button, _)| pad.is_pressed(*button));
-            let held = held.map(|(_, pad)| *pad);
+            // The cross of many controllers is no buttons, but two axes.
+            let value = |axis| pad.value(axis);
+            let [x, y] = [Axis::DPadX, Axis::DPadY].map(value);
+            let cross = [
+                (Pad::Left, x < -0.5),
+                (Pad::Right, x > 0.5),
+                (Pad::Down, y < -0.5),
+                (Pad::Up, y > 0.5),
+            ];
+            let cross = cross.into_iter().filter(|(_, held)| *held);
+            let held = held.map(|(_, pad)| *pad).chain(cross.map(|(pad, _)| pad));
             let held = held.filter(|pad| ![Pad::L2, Pad::R2].contains(pad));
             let at = |axis| pad.value(axis);
             let sticks = [
@@ -194,7 +238,11 @@ impl Controllers {
                 pulled(gilrs::Button::LeftTrigger2),
                 pulled(gilrs::Button::RightTrigger2),
             ];
-            now.join(held, sticks, triggers);
+            let own = State::new(held, sticks, triggers);
+            if own.is_used() {
+                self.maker = Maker::of(pad.vendor_id());
+            }
+            now.add(own);
         }
         let tapped = tapped.into_iter().map(|(_, pad)| pad);
         News {
@@ -231,6 +279,11 @@ impl Controllers {
         changes
     }
 
+    /// No menu is open. What is held when one opens, such as the stick for walking, doesn't lead through it.
+    pub fn lead_nowhere(&mut self) {
+        self.waits = true;
+    }
+
     /// Where a menu goes now: once when the left stick or the cross is pressed, and again and again while it
     /// is held.
     pub fn lead(&mut self, dt: f32) -> Option<Way> {
@@ -246,9 +299,12 @@ impl Controllers {
         } else if held(Pad::Right) || !upright && x > TILTED {
             Way::Right
         } else {
-            self.way = None;
+            (self.way, self.waits) = (None, false);
             return None;
         };
+        if self.waits {
+            return None;
+        }
         match &mut self.way {
             Some((known, left)) if *known == way => {
                 *left -= dt;
@@ -268,9 +324,7 @@ mod tests {
     use super::*;
 
     fn state(held: &[Pad], left: [f32; 2], triggers: [f32; 2]) -> State {
-        let mut state = State::default();
-        state.join(held.iter().copied(), [left, [0.0; 2]], triggers);
-        state
+        State::new(held.iter().copied(), [left, [0.0; 2]], triggers)
     }
 
     #[test]
@@ -324,5 +378,14 @@ mod tests {
         assert_eq!(all.lead(0.1), None);
         all.state = state(&[Pad::Left], [0.0; 2], [0.0; 2]);
         assert_eq!(all.lead(0.1), Some(Way::Left));
+
+        // Whoever still walks when the menu opens stays in its first row.
+        all.state = state(&[], [0.0, 1.0], [0.0; 2]);
+        all.lead_nowhere();
+        assert!((0..60).all(|_| all.lead(0.1).is_none()));
+        all.state = State::default();
+        assert_eq!(all.lead(0.1), None);
+        all.state = state(&[], [0.0, 1.0], [0.0; 2]);
+        assert_eq!(all.lead(0.1), Some(Way::Up));
     }
 }

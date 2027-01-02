@@ -127,6 +127,9 @@ pub struct Input {
     /// The left and the right one of a controller: to the right, and up.
     pub sticks: [[f32; 2]; 2],
     pub triggers: [f32; 2],
+    /// The right stick with the speed and the direction that the player chose.
+    pub look: [f32; 2],
+    pub maker: controllers::Maker,
     /// A controller was used last, and not the keyboard or the mouse.
     pub by_controller: bool,
 }
@@ -135,8 +138,13 @@ impl Input {
     /// Everything is let go.
     pub fn clear(&mut self) {
         self.held.clear();
+        self.let_go_of_sticks();
+    }
+
+    pub fn let_go_of_sticks(&mut self) {
         self.sticks = Default::default();
         self.triggers = Default::default();
+        self.look = Default::default();
     }
 
     pub fn set(&mut self, button: Button, is_down: bool) {
@@ -293,6 +301,8 @@ struct Host {
     uses_mouse: bool,
     camera: Camera,
     placed_camera: bool,
+    /// How fast the mouse and the stick turn the camera. 1 is as the player chose.
+    look_speed: f32,
     following: Option<Following>,
     said: Vec<(Level, String)>,
     /// Lines of this step, and those that weren't kept.
@@ -379,6 +389,7 @@ impl Module {
             uses_mouse: false,
             camera,
             placed_camera: false,
+            look_speed: 1.0,
             following: None,
             said: Vec::new(),
             lines: 0,
@@ -700,6 +711,8 @@ impl Game {
             mouse: std::mem::take(&mut self.input.mouse),
             sticks: self.input.sticks,
             triggers: self.input.triggers,
+            look: self.input.look,
+            maker: self.input.maker,
             by_controller: self.input.by_controller,
         };
         let host = self.host_mut();
@@ -766,6 +779,10 @@ impl Game {
         if !host.placed_camera || host.following.is_some() {
             host.camera = camera;
         }
+    }
+
+    pub fn look_speed(&self) -> f32 {
+        self.host().look_speed
     }
 
     /// Where the camera is at a moment, after the steps until then.
@@ -2028,9 +2045,13 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             sticks: [[x, y], [turn, tilt]],
             triggers: [left, right],
             by_controller,
+            look: [look_x, look_y],
+            maker,
             ..
         } = caller.data().input;
-        let all = [x, y, turn, tilt, left, right, f32::from(by_controller)];
+        let used = f32::from(by_controller);
+        let maker = maker as u8 as f32;
+        let all = [x, y, turn, tilt, left, right, used, maker, look_x, look_y];
         write(&mut caller, out, &all)
     })?;
     linker.func_wrap(M, "mouse", |mut caller: Of, out: u32| {
@@ -2077,6 +2098,11 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             }
         },
     )?;
+    linker.func_wrap(M, "look_speed", |mut caller: Of, speed: f32| {
+        if speed.is_finite() {
+            caller.data_mut().look_speed = speed.clamp(0.0, 10.0);
+        }
+    })?;
     linker.func_wrap(M, "seen", |mut caller: Of, what: u32, out: u32| {
         let camera = &caller.data().camera;
         let value = match what {

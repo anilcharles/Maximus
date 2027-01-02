@@ -19,7 +19,14 @@ const MOST: usize = 6;
 impl Game for Waves {
     fn start(&mut self) {
         remember("points", 0);
-        hud::goal("Left mouse button shoots, R loads. The first drones are on their way.");
+        let (shoot, load) = match uses_controller() {
+            true => (Key::PadR2, Key::PadX),
+            false => (Key::MouseLeft, Key::R),
+        };
+        let (shoot, load) = (button_name(shoot), button_name(load));
+        hud::goal(format!(
+            "{shoot} shoots, {load} loads. The first drones are on their way."
+        ));
     }
 
     fn update(&mut self, dt: f32) {

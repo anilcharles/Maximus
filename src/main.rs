@@ -663,7 +663,8 @@ impl App {
             && (is_free || !pressed)
         {
             game.input.set(button, pressed);
-            self.editor.by_controller = game.input.by_controller;
+            let by_controller = game.input.by_controller;
+            self.editor.uses_controller(by_controller);
         }
     }
 
@@ -719,15 +720,25 @@ impl App {
             }
             return;
         }
+        self.controllers.lead_nowhere();
+        let maker = self.controllers.maker;
         let state = &self.controllers.state;
         let plays = self.editor.gives_keys_to_game();
-        if let Some(game) = self.editor.game.as_mut().filter(|_| plays) {
-            (game.input.sticks, game.input.triggers) = (state.sticks, state.triggers);
-            self.editor.by_controller |= state.is_used();
-            game.input.by_controller = self.editor.by_controller;
+        let look = self.editor.chosen_look(state.sticks[1]);
+        if plays && state.is_used() {
+            self.editor.uses_controller(true);
+        }
+        if let Some(game) = &mut self.editor.game {
+            let input = &mut game.input;
+            if plays {
+                (input.sticks, input.triggers, input.look) = (state.sticks, state.triggers, look);
+                input.maker = maker;
+            } else {
+                input.let_go_of_sticks();
+            }
         }
         if plays || self.editor.flying && self.editor.full_window {
-            self.editor.turn_by_stick(state.sticks[1], dt);
+            self.editor.turn_by_stick(look, dt);
         }
     }
 

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::{
     animation::Moves,
     code_editor::{CodeAct, stick_turn},
+    controllers::{PULLED, Pad},
     document::{Body, Document, Library, Object, Shape},
     editor::{Command, Editor},
     game::{Button, Game, KEYS, Memories},
@@ -110,6 +111,8 @@ pub struct Held {
     from: f32,
     /// To the end if left out.
     until: Option<f32>,
+    /// How far PadL2 or PadR2 is pulled, from 0 to 1. All the way if left out. From about 0.4 on, it counts as pressed.
+    pulled: Option<f32>,
 }
 
 #[derive(Clone, Deserialize, JsonSchema)]
@@ -159,6 +162,8 @@ impl Ahead {
 }
 
 /// Plays the scene from its start.
+const TRIGGERS: [Button; 2] = [Button::Pad(Pad::L2), Button::Pad(Pad::R2)];
+
 pub fn play_ahead(
     editor: &mut Editor,
     time: f32,
@@ -169,9 +174,14 @@ pub fn play_ahead(
         let known = KEYS.iter().find(|(name, _)| *name == held.key);
         let (_, buttons) = known.ok_or_else(|| format!("There is no key {:?}.", held.key))?;
         let until = held.until.unwrap_or(f32::INFINITY);
-        Ok::<_, String>((buttons[0], held.from..until))
+        let pulled = held.pulled.unwrap_or(1.0).clamp(0.0, 1.0);
+        let is_trigger = TRIGGERS.contains(&buttons[0]);
+        if held.pulled.is_some() && !is_trigger {
+            return Err(format!("{:?} is no trigger that can be pulled.", held.key));
+        }
+        Ok((buttons[0], held.from..until, pulled))
     });
-    let keys: Vec<(Button, _)> = keys.collect::<Result<_, _>>()?;
+    let keys: Vec<(Button, _, f32)> = keys.collect::<Result<_, _>>()?;
     let mut build = None;
     if editor.document.has_running_scripts() {
         let found = editor.builds.wait(&editor.document.scripts);
@@ -226,12 +236,17 @@ pub fn play_ahead(
     let (mut began, mut now) = (0.0, 0.0);
     while now < time {
         if let Some(game) = &mut ahead.game {
-            for (button, when) in &keys {
-                let is_down = when.contains(&now);
+            for (button, when, pulled) in &keys {
+                let is_down = when.contains(&now) && *pulled >= PULLED;
                 if is_down != game.input.held.contains(button) {
                     game.input.set(*button, is_down);
                 }
             }
+            game.input.triggers = TRIGGERS.map(|trigger| {
+                let now = (keys.iter())
+                    .filter(|(button, when, _)| *button == trigger && when.contains(&now));
+                now.map(|(.., pulled)| *pulled).fold(0.0, f32::max)
+            });
             game.input.sticks = [false, true].map(|right| {
                 let held = sticks.iter().rfind(|stick| {
                     stick.right == right
@@ -239,6 +254,7 @@ pub fn play_ahead(
                 });
                 held.map_or([0.0; 2], |stick| stick.at.map(|part| part.clamp(-1.0, 1.0)))
             });
+            game.input.look = game.input.sticks[1];
             game.input.by_controller |= game.input.sticks != [[0.0; 2]; 2];
         }
         let own = now - began + STEP * 0.5;
@@ -248,7 +264,8 @@ pub fn play_ahead(
         {
             let mut camera = game.camera(physics, own);
             let [x, y] = stick_turn(game.input.sticks[1], STEP);
-            camera.look(x, y);
+            let speed = game.look_speed();
+            camera.look(x * speed, y * speed);
             game.see(camera);
         }
         physics::advance(&mut ahead.physics, &mut ahead.game, own);
@@ -918,6 +935,32 @@ impl Script for Lift {
         assert!(full.perp_dot(turned) > 1.0, "{full} {turned}");
         let jump = play(json!([{ "key": "PadA", "from": 1.7 }]), json!([]));
         assert!(jump[1] > still[1] + 0.5, "{jump:?} {still:?}");
+    }
+
+    #[test]
+    fn scripts_know_the_controller_and_slow_the_look() {
+        let mut editor = editor();
+        let code = "use maximus::*;\n\ngame! { pub struct Pad {} }\n\nimpl Game for Pad {\n    \
+                    fn start(&mut self) {\n        camera::place(Vec3::Y, Vec3::Y - Vec3::Z);\n        \
+                    camera::look_speed(0.5);\n    }\n    \
+                    fn update(&mut self, _dt: f32) {\n        \
+                    log(format!(\"{:.1} {} {} {} {:.1}\", trigger(Side::Right), \
+                    key(Key::PadR2), uses_controller(), button_name(Key::PadA), look_stick().0));\n    }\n}\n";
+        let file = json!({ "file": "pad.rs", "code": code });
+        call(&mut editor, "change_code", file).unwrap();
+        let mut play = |keys: serde_json::Value, sticks: serde_json::Value| {
+            let game = json!({ "seconds": 1, "keys": keys, "sticks": sticks });
+            let end = call(&mut editor, "try_game", game)?;
+            let said = end["console"].as_array().unwrap();
+            Ok::<_, String>(said.last().unwrap().as_str().unwrap().to_owned())
+        };
+        assert_eq!(play(json!([]), json!([])).unwrap(), "0.0 false false A 0.0");
+        let little = json!([{ "key": "PadR2", "pulled": 0.2 }]);
+        let right = json!([{ "right": true, "at": [1, 0] }]);
+        assert_eq!(play(little, right).unwrap(), "0.2 false true A 1.0");
+        let whole = play(json!([{ "key": "PadR2" }]), json!([]));
+        assert_eq!(whole.unwrap(), "1.0 true true A 0.0");
+        assert!(play(json!([{ "key": "W", "pulled": 0.5 }]), json!([])).is_err());
     }
 
     #[test]

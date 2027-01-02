@@ -216,7 +216,7 @@ impl Camera {
         let forward = self.forward();
         let right = forward.cross(Vec3::Y).normalize();
         let direction = right * input.x + Vec3::Y * input.y + forward * input.z;
-        direction.normalize_or_zero()
+        direction.clamp_length_max(1.0)
     }
 
     /// From the world to the camera: x is right, y is up and z is towards the viewer.
