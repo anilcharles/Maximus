@@ -59,6 +59,9 @@ pub struct Choices {
     pub mouse_speed: u32,
     /// Moving the mouse up looks down.
     pub mouse_inverted: bool,
+    /// The same for the right stick of a controller.
+    pub stick_speed: u32,
+    pub stick_inverted: bool,
     pub no_vsync: bool,
 }
 
@@ -70,6 +73,8 @@ impl Default for Choices {
             volume: 100,
             mouse_speed: 100,
             mouse_inverted: false,
+            stick_speed: 100,
+            stick_inverted: false,
             no_vsync: false,
         }
     }
@@ -77,11 +82,20 @@ impl Default for Choices {
 
 impl Choices {
     /// What the game gets when the mouse was moved this far.
-    pub fn mouse_way(&self, [x, y]: [f32; 2]) -> [f32; 2] {
-        let speed = self.mouse_speed as f32 / 100.0;
-        let up = if self.mouse_inverted { -speed } else { speed };
-        [x * speed, y * up]
+    pub fn mouse_way(&self, way: [f32; 2]) -> [f32; 2] {
+        changed_way(way, self.mouse_speed, self.mouse_inverted)
     }
+
+    /// What the camera gets when the right stick is there.
+    pub fn stick_way(&self, way: [f32; 2]) -> [f32; 2] {
+        changed_way(way, self.stick_speed, self.stick_inverted)
+    }
+}
+
+fn changed_way([x, y]: [f32; 2], percent: u32, inverted: bool) -> [f32; 2] {
+    let speed = percent as f32 / 100.0;
+    let up = if inverted { -speed } else { speed };
+    [x * speed, y * up]
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,6 +123,8 @@ enum Row {
     Volume,
     MouseSpeed,
     Invert,
+    StickSpeed,
+    InvertStick,
     FullScreen,
     Vsync,
     Back,
@@ -309,6 +325,8 @@ impl Player {
                 Row::Volume,
                 Row::MouseSpeed,
                 Row::Invert,
+                Row::StickSpeed,
+                Row::InvertStick,
                 Row::FullScreen,
                 Row::Vsync,
                 Row::Back,
@@ -328,6 +346,8 @@ impl Player {
             Row::Volume => Some(format!("{}%", self.choices.volume)),
             Row::MouseSpeed => Some(format!("{}%", self.choices.mouse_speed)),
             Row::Invert => on(self.choices.mouse_inverted),
+            Row::StickSpeed => Some(format!("{}%", self.choices.stick_speed)),
+            Row::InvertStick => on(self.choices.stick_inverted),
             Row::FullScreen => on(!self.is_windowed()),
             Row::Vsync => on(!self.choices.no_vsync),
             _ => None,
@@ -345,6 +365,8 @@ impl Row {
             Self::Volume => "Volume",
             Self::MouseSpeed => "Mouse Speed",
             Self::Invert => "Invert Mouse",
+            Self::StickSpeed => "Controller Speed",
+            Self::InvertStick => "Invert Controller",
             Self::FullScreen => "Full Screen",
             Self::Vsync => "VSync",
             Self::Back => "Back",
@@ -372,6 +394,12 @@ impl Editor {
         self.show_grid = false;
         self.show_start = false;
         self.player = Some(Box::new(player));
+    }
+
+    /// If the menu of the exported game has the keys and the controller.
+    pub fn is_player_menu_open(&self) -> bool {
+        let player = self.player.as_ref();
+        player.is_some_and(|player| player.menu.is_some() || self.alert.is_some())
     }
 
     /// If a game plays that isn't in the editor, and nothing is in front of it.
@@ -444,7 +472,7 @@ impl Editor {
             self.flying = false;
             self.grabbed = false;
             if let Some(game) = &mut self.game {
-                game.input.held.clear();
+                game.input.clear();
             }
         }
     }
@@ -510,9 +538,18 @@ impl Editor {
                 player.remember();
                 self.set_player_volume();
             }
-            Row::MouseSpeed => {
-                let speed = player.choices.mouse_speed as i32 + by * MOUSE_STEP as i32;
-                player.choices.mouse_speed = speed.clamp(MOUSE[0], MOUSE[1]) as u32;
+            Row::MouseSpeed | Row::StickSpeed => {
+                let choices = &mut player.choices;
+                let speed = match row {
+                    Row::MouseSpeed => &mut choices.mouse_speed,
+                    _ => &mut choices.stick_speed,
+                };
+                let next = *speed as i32 + by * MOUSE_STEP as i32;
+                *speed = next.clamp(MOUSE[0], MOUSE[1]) as u32;
+                player.remember();
+            }
+            Row::InvertStick => {
+                player.choices.stick_inverted = !player.choices.stick_inverted;
                 player.remember();
             }
             Row::Invert => {

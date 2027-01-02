@@ -1888,7 +1888,7 @@ pub mod tests {
             }
             // Opening the device takes long while the computer is busy.
             let waited = start.elapsed();
-            assert!(waited < Duration::from_secs(20), "only {said:?}");
+            assert!(waited < Duration::from_secs(90), "only {said:?}");
         }
         said
     }

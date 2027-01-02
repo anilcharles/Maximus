@@ -5,7 +5,7 @@
 You need [Rust](https://rustup.rs) and a C++ compiler, for the libraries that simplify meshes and read FBX files. On
 macOS the C++ compiler comes with Xcode's command line tools, and on Windows with Visual Studio.
 The tests of scripts, and scenes with scripts, also need `rustup target add wasm32-unknown-unknown`.
-On Linux, building also needs `libasound2-dev` and `pkg-config` for sound (`alsa-lib-devel` on Fedora), starting it needs `libasound2`, and opening and saving
+On Linux, building also needs `pkg-config`, `libasound2-dev` for sound and `libudev-dev` for game controllers (`alsa-lib-devel` and `systemd-devel` on Fedora), starting it needs `libasound2` and `libudev1`, and opening and saving
 scenes, and choosing a folder for pictures, needs `zenity` or `xdg-desktop-portal`.
 
 ```sh
@@ -82,6 +82,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/editor_windows.rs` | The start screen, settings and questions |
 | `src/new_project.rs` | Asking what a new project starts from, for its name and where it is stored |
 | `src/export.rs`, `src/export_ui.rs` | Making a game of its own from a project, which needs no Maximus, and its window |
+| `src/controllers.rs` | Game controllers: what is held on those that are connected |
 | `src/saves.rs` | Games that scripts save, and values that they keep for good |
 | `src/player.rs` | Playing such a game: it is the same program, with a folder `GameFiles` next to it |
 | `src/project_file.rs` | The files of projects, and letting the system open them with Maximus on a double click |
@@ -157,7 +158,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/scripts.rs` | Scripts: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
-| `src/player_script_old.rs`, `src/player_script_health.rs` | The player before it had health, to find it in older scenes |
+| `src/player_script_old.rs`, `src/player_script_health.rs`, `src/player_script_keys.rs` | Earlier versions of the player, to find it in older scenes |
 | `src/game.rs` | Running the compiled scripts while a scene plays |
 | `src/code_editor.rs` | What the editor does with scripts, and how it plays them |
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |

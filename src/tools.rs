@@ -49,8 +49,9 @@ use crate::{
     scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
     scenes::SCENES,
     script_tools::{
-        AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, MouseMove, TryGame, Watch, add_player,
-        change_code, change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
+        AddPlayer, ChangeCode, ChangeScripts, GetCode, Hands, Held, HeldStick, MouseMove, TryGame,
+        Watch, add_player, change_code, change_scripts, code_asset, get_code, play_ahead,
+        shown_scripts, try_game,
     },
     settings::{PRESETS, Settings},
     sky::Lighting,
@@ -660,7 +661,7 @@ const TOOLS: &[Tool] = &[
         "Plays the scene from its start without showing it, with keys that are pressed and a mouse that moves at certain \
          times. If a script goes on to another scene, so does this. Gives what scripts wrote to the console, what went wrong, which sounds they \
          played, where objects are at the end, and which games and \
-         values were saved. It starts as if nobody had played before, and leaves the person's saved games alone. take_picture takes the same keys and mouse."
+         values were saved. It starts as if nobody had played before, and leaves the person's saved games alone. take_picture takes the same keys, mouse and sticks."
     ),
     tool!(
         "get_game",
@@ -1811,6 +1812,9 @@ struct TakePicture {
     /// Keys that are held while the game plays until that time, for its scripts. Needs a time.
     #[serde(default)]
     keys: Vec<Held>,
+    /// The same for the sticks of a controller.
+    #[serde(default)]
+    sticks: Vec<HeldStick>,
     /// How the mouse moves until then, to look around and aim. Needs a time.
     #[serde(default)]
     mouse: Vec<MouseMove>,
@@ -2927,7 +2931,12 @@ fn picture_of_asset(
 ) -> Result<Outcome, String> {
     needs_list(editor)?;
     let of_scene = given.camera.is_some() || given.clip.is_some() || given.time.is_some();
-    if of_scene || !given.times.is_empty() || !given.keys.is_empty() || !given.mouse.is_empty() {
+    if of_scene
+        || !given.times.is_empty()
+        || !given.keys.is_empty()
+        || !given.mouse.is_empty()
+        || !given.sticks.is_empty()
+    {
         return Err("`asset` goes only with a size, a position with a target, and samples.".into());
     }
     let size = [given.width.or(Some(540)), given.height];
@@ -2966,9 +2975,15 @@ fn one_picture(
     if !(0.0..=1e5).contains(&time) {
         return Err("The time should be from 0 to 100000 seconds.".into());
     }
-    let plays = !given.keys.is_empty() || !given.mouse.is_empty();
-    if plays && (wanted.is_none() || given.clip.is_some()) {
-        return Err("Keys and the mouse are for the game: give a time, and no clip.".into());
+    let hands = Hands {
+        keys: &given.keys,
+        mouse: &given.mouse,
+        sticks: &given.sticks,
+    };
+    if hands.do_something() && (wanted.is_none() || given.clip.is_some()) {
+        return Err(
+            "Keys, sticks and the mouse are for the game: give a time, and no clip.".into(),
+        );
     }
     let clip = given.clip.as_ref().map(|clip| find_clip(editor, clip));
     let moves = match (clip.transpose()?, wanted) {
@@ -2987,12 +3002,7 @@ fn one_picture(
     )?;
     let mut ahead = None;
     if wanted.is_some() && given.clip.is_none() && editor.example.is_none() {
-        ahead = Some(play_ahead(
-            editor,
-            time,
-            (&given.keys, &given.mouse),
-            &Watch::default(),
-        )?);
+        ahead = Some(play_ahead(editor, time, hands, &Watch::default())?);
     }
     let document = &editor.document;
     let mut seen = editor.camera;

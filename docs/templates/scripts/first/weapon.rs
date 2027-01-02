@@ -2,7 +2,8 @@ use crate::{effects, hud};
 use maximus::*;
 
 script! {
-    /// The pistol in the player's hand. The left mouse button or E shoots, R loads, and a red dot shows where it
+    /// The pistol in the player's hand. The left mouse button or E shoots, and R loads. On a
+    /// controller these are the right trigger and X. And a red dot shows where it
     /// hits. This goes on the object of the weapon, which follows the camera.
     pub struct Weapon {
         /// Shots until it has to be loaded.
@@ -47,7 +48,7 @@ impl Script for Weapon {
             dot.set_scale(Vec3::ONE * (far * 0.003).clamp(0.002, 0.1));
         }
 
-        let pulls = key(Key::MouseLeft) || key(Key::E);
+        let pulls = key(Key::MouseLeft) || key(Key::E) || key(Key::PadR2);
         if !pulls || self.wait > 0.0 || self.loads > 0.0 {
             return;
         }
@@ -107,7 +108,7 @@ impl Weapon {
 
     fn load(&mut self, dt: f32) {
         if self.loads <= 0.0 {
-            if key_pressed(Key::R) {
+            if key_pressed(Key::R) || key_pressed(Key::PadX) {
                 self.start_loading();
             }
             return;
