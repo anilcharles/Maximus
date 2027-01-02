@@ -45,8 +45,6 @@ struct ProbeLight {
     known: f32,
     // False if no probe nearby was ever lit.
     ready: bool,
-    // A probe nearby was not lit yet.
-    waits: bool,
 }
 
 // How much a probe counts for a surface. `facing`: the cosine of the angle to it. `known`: how far it
@@ -94,7 +92,6 @@ fn probe_level_light(
         let probe = probe_index(level, cell);
         let state = probe_states[probe];
         if state.w == 0 || any(state.xyz != cell) {
-            sum.waits = true;
             continue;
         }
         sum.ready = true;
@@ -118,8 +115,7 @@ fn probe_level_light(
     // Hardly any probe sees the surface: rather ask a coarser grid.
     let known = saturate(sum.known * 1.0e5);
     let scale = known / max(sum.known, 1e-12);
-    return ProbeLight(
-        sum.diffuse * scale, sum.mirrored * scale, known, sum.ready, sum.waits);
+    return ProbeLight(sum.diffuse * scale, sum.mirrored * scale, known, sum.ready);
 }
 
 // How far a place is inside a grid, from 0 at its edge to 1.
@@ -144,7 +140,6 @@ fn probe_light_at(position: vec3f, normal: vec3f, view: vec3f, mirrored: vec3f) 
         sum.mirrored += share * light.mirrored;
         sum.known += share * light.known;
         sum.ready |= light.ready;
-        sum.waits |= light.waits;
         if sum.known > 0.99 {
             break;
         }
@@ -152,15 +147,7 @@ fn probe_light_at(position: vec3f, normal: vec3f, view: vec3f, mirrored: vec3f) 
     // Beyond the probes there is only the even light of the sky. But where they can't see a
     // surface, the sky surely doesn't reach it either.
     let reached = inside_level(PROBE_LEVELS - 1u, position);
-    var scale = reached / max(sum.known, 1e-6);
-    if sum.waits && uses(USE_SKY) {
-        // One that can see it may only wait for its turn. Without this, shadows were black where a
-        // camera got to faster than the probes, if those in the ground were lit first.
-        scale = min(scale, 1.0);
-        let missing = max(reached - sum.known, 0.0);
-        sum.diffuse += missing * sky_irradiance(normal);
-        sum.mirrored += missing * sky_irradiance(mirrored);
-    }
+    let scale = reached / max(sum.known, 1e-6);
     sum.diffuse *= scale;
     sum.mirrored *= scale;
     if uses(USE_SKY) {
