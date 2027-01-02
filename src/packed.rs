@@ -30,7 +30,7 @@ use image::{ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use symphonia::core::io::MediaSource;
 
-/// Where the pieces of a file start if they are compressed, counted from its own start. The last number is
+/// Where the pieces of a file start, which can be compressed, counted from its own start. The last number is
 /// its end.
 type Starts = Arc<[u64]>;
 
@@ -93,7 +93,7 @@ impl Span {
         }
     }
 
-    /// How many bytes it takes in the file.
+    /// How many bytes it takes in the file if no piece is compressed.
     pub fn stored(&self) -> u64 {
         self.length + self.length.div_ceil(PIECE as u64) * TAG as u64
     }

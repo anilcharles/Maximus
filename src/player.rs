@@ -439,21 +439,21 @@ impl Editor {
             return Ok(());
         };
         let (files, name) = (player.files.clone(), player.game.name.clone());
-        let pack = files.join(PACK);
-        let broken = |error: std::io::Error| {
+        let broken = |error: &dyn std::fmt::Display| {
             format!(
-                "The files of the game can't be read, so it has to be downloaded or copied again. {}: {error}",
-                pack.display()
+                "The files of the game can't be read, so it has to be downloaded or copied again.\n{error}"
             )
         };
-        packed::mount(&pack).map_err(broken)?;
-        let missing = self.show_file(&files.join(PROJECT), None, &name)?;
+        let pack = files.join(PACK);
+        packed::mount(&pack).map_err(|error| broken(&format!("{}: {error}", pack.display())))?;
+        let missing = self.show_file(&files.join(PROJECT), None, &name);
+        let missing = missing.map_err(|error| broken(&error))?;
         if !missing.is_empty() {
-            return Err(missing.join("\n"));
+            return Err(broken(&missing.join("\n")));
         }
         let code = files.join(CODE);
         if packed::is_file(&code) {
-            let code = packed::read(&code).map_err(broken)?;
+            let code = packed::read(&code).map_err(|error| broken(&error))?;
             let built = Built::read(&self.document.scripts, &code)?;
             self.builds.take(built);
         }
