@@ -40,7 +40,8 @@ struct ProbeLight {
     mirrored: vec3f,
     // How much of it is known, from 0 to 1. The light has been multiplied by it.
     known: f32,
-    // False if no probe nearby was ever lit.
+    // False if no probe nearby was ever lit, or those that were know too little while others wait. Then the
+    // light of the sky stands in.
     ready: bool,
     // A probe nearby was not lit yet.
     waits: bool,
@@ -149,7 +150,7 @@ fn probe_light_at(position: vec3f, normal: vec3f, view: vec3f, mirrored: vec3f) 
     // The probes that see the surface may only wait for their turn. Those that were lit before them, but are
     // inside something solid or behind it, say nothing then: shadows would be black where a camera gets to
     // faster than the probes.
-    sum.ready &= sum.known > 0.5 || !sum.waits;
+    sum.ready &= sum.known > 0.5 || !sum.waits || !uses(USE_SKY);
     // Beyond the probes there is only the even light of the sky. But where they can't see a
     // surface, the sky surely doesn't reach it either.
     let reached = inside_level(PROBE_LEVELS - 1u, position);

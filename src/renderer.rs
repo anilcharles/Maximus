@@ -4010,19 +4010,30 @@ mod tests {
             }
         }
 
-        // No light gets into a closed room, also not while the probes wait.
-        let mut renderer = scene(vec![
+        // The light of the sky that stands in for probes doesn't get into what others store. So a closed
+        // room is dark from the start, and soon when the camera gets there from elsewhere.
+        let room = vec![
             block([0.0, -5.0, 0.0], [12.0, 10.0, 12.0]),
             block([0.0, 5.0, 0.0], [12.0, 1.0, 12.0]),
             block([-6.0, 2.5, 0.0], [1.0, 6.0, 12.0]),
             block([6.0, 2.5, 0.0], [1.0, 6.0, 12.0]),
             block([0.0, 2.5, -6.0], [12.0, 6.0, 1.0]),
             block([0.0, 2.5, 6.0], [12.0, 6.0, 1.0]),
-        ]);
+        ];
+        let mut renderer = scene(room.clone());
         let camera = Camera::new(Vec3::new(0.0, 1.7, 0.0), Vec3::new(0.0, 0.0, -3.0));
-        let first = arrive(&mut renderer, 1, camera);
-        let light = first[0].iter().sum::<u32>() as f32 / first[0].len() as f32 / 3.0;
-        assert!(light < 1.0, "{light}");
+        let bright = |picture: &Vec<u32>| picture.iter().sum::<u32>() as f32 / picture.len() as f32;
+        let light = bright(&arrive(&mut renderer, 1, camera)[0]);
+        assert!(light < 3.0, "{light}");
+        let away = Camera::new(Vec3::new(500.0, 1.7, 0.0), Vec3::new(500.0, 0.0, -3.0));
+        let mut renderer = scene(room);
+        arrive(&mut renderer, 3, away);
+        let light: Vec<_> = arrive(&mut renderer, 40, camera)
+            .iter()
+            .map(bright)
+            .collect();
+        println!("closed room: {light:?}");
+        assert!(light[39] < 10.0, "{light:?}");
     }
 
     #[test]
