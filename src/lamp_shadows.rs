@@ -158,7 +158,8 @@ fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::vec3;
+    use crate::scene::Beam;
+    use glam::{Quat, vec3};
 
     fn lamp(x: f32, strength: f32) -> Light {
         Light {
@@ -166,6 +167,8 @@ mod tests {
             color: Vec3::splat(strength),
             range: 10.0,
             size: 0.0,
+            beam: Beam::AllAround,
+            turn: Quat::IDENTITY,
             motion: None,
             keys: None,
         }

@@ -2,7 +2,7 @@
 
 use std::{ops::Deref, sync::Arc};
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 use crate::{
     attached,
@@ -292,6 +292,25 @@ impl Motion {
             }
         }
     }
+
+    /// How a thing is turned at a time that is turned like `own` without this.
+    fn turn_at(&self, time: f32, own: Quat) -> Quat {
+        let turn_of = |place: Mat4| place.to_scale_rotation_translation().1;
+        match *self {
+            Self::Spin { .. } => own * turn_of(self.at(time)),
+            Self::Edited {
+                turning, tumbling, ..
+            } => {
+                Quat::from_rotation_y(time * turning)
+                    * own
+                    * Quat::from_rotation_x(time * tumbling)
+            }
+            Self::Circle { .. } => own,
+            Self::Keys(ref place) => turn_of(place(time)),
+            Self::Placed(ref placed) => turn_of(placed.at(time)),
+            Self::Held(ref held) => turn_of(held.at(time)),
+        }
+    }
 }
 
 /// How far something that goes around an ellipse is from where it started.
@@ -354,16 +373,31 @@ pub fn random_of(index: usize) -> f32 {
 /// What a light is like at a time.
 pub type LightKeys = Arc<dyn Fn(f32) -> Light + Send + Sync>;
 
-/// A lamp that shines in every direction.
+/// Where a lamp sends its light.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Beam {
+    AllAround,
+    /// In a cone. `angle` is from one side to the other, in radians, and `softness` the part of it that
+    /// gets darker toward the edge.
+    Cone { angle: f32, softness: f32 },
+    /// From one side of a rectangle, whose width goes along x and its length along z.
+    Rectangle { width: f32, length: f32 },
+}
+
+/// A lamp.
 #[derive(Clone)]
 pub struct Light {
     pub position: Vec3,
-    /// Radiant intensity, so the light at distance d is `color / d²`.
+    /// Radiant intensity, so the light at distance d is `color / d²`. Straight ahead, if it only shines
+    /// one way.
     pub color: Vec3,
     /// Beyond this distance it lights nothing.
     pub range: f32,
     /// The radius of what shines, in meters. A large one gives soft shadows, 0 sharp ones.
     pub size: f32,
+    pub beam: Beam,
+    /// How it is turned. Without that, it shines down.
+    pub turn: Quat,
     pub motion: Option<Motion>,
     /// Also its color and range can change. Then nothing else of it counts.
     pub keys: Option<LightKeys>,
@@ -377,6 +411,9 @@ impl Light {
         };
         if let Some(motion) = &self.motion {
             light.position += motion.at(time).transform_point3(Vec3::ZERO);
+            if light.beam != Beam::AllAround {
+                light.turn = motion.turn_at(time, light.turn);
+            }
         }
         light
     }
@@ -551,6 +588,7 @@ impl Scene {
             let [a, b] = [a, b].map(|time| light.at(time));
             known(&light.motion)
                 && (a.position, a.color, a.range, a.size) == (b.position, b.color, b.range, b.size)
+                && (a.beam, a.turn) == (b.beam, b.turn)
         };
         a == b
             || self.objects.iter().all(same_object)
@@ -734,5 +772,38 @@ mod tests {
         });
         let position = circle.transform_at(0.0).w_axis.truncate();
         assert!(position.abs_diff_eq(Vec3::X * 3.0, 1e-6));
+    }
+
+    #[test]
+    fn a_spot_lamp_turns_with_what_moves_it() {
+        let up = Mat4::from_rotation_x(PI * 0.5) * Mat4::from_translation(Vec3::ZERO);
+        let lamp = |motion| Light {
+            position: Vec3::ZERO,
+            color: Vec3::ONE,
+            range: 5.0,
+            size: 0.0,
+            beam: Beam::Cone {
+                angle: 1.0,
+                softness: 0.2,
+            },
+            turn: Quat::IDENTITY,
+            motion: Some(motion),
+            keys: None,
+        };
+        let shines = |lamp: &Light, time| lamp.at(time).turn * Vec3::NEG_Y;
+        let keys = lamp(Motion::Keys(Arc::new(move |_| up)));
+        assert!(shines(&keys, 0.0).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        let tumbling = lamp(Motion::Edited {
+            radii: [0.0; 2],
+            speed: 0.0,
+            phase: 0.0,
+            turning: 0.0,
+            tumbling: PI,
+            scale: Vec3::ONE,
+        });
+        assert!(shines(&tumbling, 0.0).abs_diff_eq(Vec3::NEG_Y, 1e-5));
+        assert!(shines(&tumbling, 0.5).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        let placed = lamp(Motion::Placed(Box::new(Placed::new(0, Vec3::ZERO, up))));
+        assert!(shines(&placed, 0.0).abs_diff_eq(Vec3::NEG_Z, 1e-5));
     }
 }

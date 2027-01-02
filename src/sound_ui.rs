@@ -8,7 +8,7 @@ use glam::{Mat4, Vec3, vec3};
 
 use crate::{
     cues::DOPPLER,
-    document::{Object, Shape},
+    document::{LightType, Object, Shape},
     editor::{Command, Editor},
     editor_ui::{COMMAND, SOUND_FOLDER, count, label_at, tile},
     icons,
@@ -1010,15 +1010,48 @@ impl Editor {
         }
     }
 
-    fn paint_reach(&self, painter: &Painter, attenuation: &Attenuation, place: Mat4) {
-        let line = |points: &[Vec3], color: Color32| {
-            for ends in points.windows(2) {
-                let [a, b] = [ends[0], ends[1]].map(|point| place.transform_point3(point));
-                if let Some(line) = self.viewport.line(a, b) {
-                    painter.line_segment(line, Stroke::new(1.3, color));
+    /// Which way the selected lamps shine, and how far.
+    pub fn paint_lamps(&self, painter: &Painter) {
+        for &index in self.selected.iter().take(50) {
+            let object = self.document.objects.get(index);
+            let object = object.filter(|object| {
+                object.shape == Shape::Lamp
+                    && object.light_type != LightType::Point
+                    && self.is_shown(index)
+            });
+            let Some(object) = object else { continue };
+            let (scale, turn, place) = self.shown_transform(object).to_scale_rotation_translation();
+            let place = Mat4::from_rotation_translation(turn, place);
+            let line = |points: &[Vec3], color| self.paint_line(painter, place, points, color);
+            if object.light_type == LightType::Rectangle {
+                let (x, z) = (Vec3::X * scale.x * 0.5, Vec3::Z * scale.z * 0.5);
+                line(&[-x - z, x - z, x + z, z - x, -x - z], OUTER);
+                line(&[Vec3::ZERO, Vec3::NEG_Y * scale.x.max(scale.z)], OUTER);
+                continue;
+            }
+            let full = object.cone_angle * (1.0 - object.cone_softness);
+            for (angle, color) in [(object.cone_angle, OUTER), (full, INNER)] {
+                let (sin, cos) = (angle * 0.5).to_radians().sin_cos();
+                let (middle, wide) = (Vec3::NEG_Y * cos * object.reach, sin * object.reach);
+                line(&arc(middle, Vec3::X * wide, Vec3::Z * wide, 1.0), color);
+                for side in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+                    line(&[Vec3::ZERO, middle + side * wide], color);
                 }
             }
-        };
+        }
+    }
+
+    fn paint_line(&self, painter: &Painter, place: Mat4, points: &[Vec3], color: Color32) {
+        for ends in points.windows(2) {
+            let [a, b] = [ends[0], ends[1]].map(|point| place.transform_point3(point));
+            if let Some(line) = self.viewport.line(a, b) {
+                painter.line_segment(line, Stroke::new(1.3, color));
+            }
+        }
+    }
+
+    fn paint_reach(&self, painter: &Painter, attenuation: &Attenuation, place: Mat4) {
+        let line = |points: &[Vec3], color| self.paint_line(painter, place, points, color);
         let [x, y, z] = attenuation.size;
         for (more, color) in [(attenuation.falloff, OUTER), (0.0, INNER)] {
             match attenuation.form {

@@ -100,6 +100,8 @@ parts! {
     "power" "Intensity" power;
     "reach" "Range" reach;
     "light_size" "Source Radius" light_size;
+    "light_type" "Light Type" light_type;
+    "cone" "Cone" cone_angle cone_softness;
     "terrain" "Terrain" terrain;
     "volume" "Volume" volume;
     "lens" "Lens" filmback focal_length f_stop focus straight panorama;

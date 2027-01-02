@@ -88,7 +88,7 @@ fn lamps_light(uv: vec2f, position: vec3f, direction: vec3f, distance: f32) -> v
             if away < light.range {
                 // Close to a lamp, a cell is larger than the bright place around it.
                 let nearest = max(away, distance * 0.02);
-                sum += light.color * falloff(nearest, light.range)
+                sum += lamp_in_air(light, position, nearest)
                     * lamp_reaches(index, light, position) / (4.0 * PI);
             }
         }

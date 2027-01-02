@@ -21,7 +21,7 @@ use crate::{
     character_tools::{ChangeCharacters, change_characters, shown_attached, shown_character},
     daylight::{CITIES, Daylight, city, clock},
     demos::V8,
-    document::{Document, Object, SHAPES, Shape},
+    document::{CONE_ANGLES, Document, LightType, Object, SHAPES, Shape},
     editor::{Below, Command, Editor, Level, Mode, Play, View},
     file_assets::{FileAsset, FileKind},
     folders::{FolderAct, Kind as FolderKind},
@@ -985,6 +985,23 @@ const OBJECT: &[Field] = &[
          manylights and in path-traced pictures. 0 gives sharp ones.",
     ),
     field(
+        "light_type",
+        Kind::Choice(&["point", "spot", "rectangle"]),
+        "Where a lamp's light goes. point: everywhere. spot: in a cone. rectangle: from the lower side of a flat \
+         rectangle, such as a window or a screen, which is as wide as the scale's x and as long as its z, in meters. \
+         The last two shine down until the lamp is turned.",
+    ),
+    field(
+        "cone_angle",
+        Kind::Number(*CONE_ANGLES.start(), *CONE_ANGLES.end()),
+        "How wide the cone of a lamp with the light_type spot is, from side to side, in degrees.",
+    ),
+    field(
+        "cone_softness",
+        Kind::Number(0.0, 1.0),
+        "Which part of that cone gets darker toward the edge. 0 is a sharp edge.",
+    ),
+    field(
         "filmback",
         Kind::Filmback,
         "The sensor of a camera. It decides the shape of the picture.",
@@ -1021,7 +1038,7 @@ const OBJECT: &[Field] = &[
 ];
 
 /// What does nothing for an imported model.
-const NOT_FOR_MODELS: [&str; 10] = [
+const NOT_FOR_MODELS: [&str; 13] = [
     "translucent",
     "subsurface",
     "shape",
@@ -1032,6 +1049,9 @@ const NOT_FOR_MODELS: [&str; 10] = [
     "power",
     "reach",
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
 ];
 
 /// How far a picture of the game can be from its start, in seconds, because physics has to go
@@ -1043,7 +1063,7 @@ pub const LONGEST_FALL: f32 = 60.0;
 const FOR_SUNS: [&str; 6] = ["name", "position", "rotation", "color", "power", "hidden"];
 const FOR_SKIES: [&str; 2] = ["name", "hidden"];
 
-const NOT_FOR_SUNS: [&str; 11] = [
+const NOT_FOR_SUNS: [&str; 14] = [
     "translucent",
     "subsurface",
     "sway",
@@ -1054,11 +1074,17 @@ const NOT_FOR_SUNS: [&str; 11] = [
     "glow",
     "reach",
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
     "body",
 ];
 const FOR_GENERATORS: [&str; 6] = ["name", "position", "rotation", "scale", "hidden", "scripts"];
-const NOT_FOR_SKIES: [&str; 14] = [
+const NOT_FOR_SKIES: [&str; 17] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
     "translucent",
     "subsurface",
     "sway",
@@ -1098,8 +1124,11 @@ fn only_for_far(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a decal.
-const NOT_FOR_DECALS: [&str; 10] = [
+const NOT_FOR_DECALS: [&str; 13] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
     "translucent",
     "subsurface",
     "metallic",
@@ -1112,8 +1141,11 @@ const NOT_FOR_DECALS: [&str; 10] = [
 ];
 
 /// What does nothing for water.
-const NOT_FOR_WATER: [&str; 10] = [
+const NOT_FOR_WATER: [&str; 13] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
     "translucent",
     "subsurface",
     "material",
@@ -1126,8 +1158,11 @@ const NOT_FOR_WATER: [&str; 10] = [
 ];
 
 /// What does nothing for smoke, dust and sparks.
-const NOT_FOR_PARTICLES: [&str; 11] = [
+const NOT_FOR_PARTICLES: [&str; 14] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
     "translucent",
     "subsurface",
     "material",
@@ -1141,7 +1176,7 @@ const NOT_FOR_PARTICLES: [&str; 11] = [
 ];
 
 /// What does nothing for a terrain, which only moves with keys and scripts.
-const NOT_FOR_TERRAIN: [&str; 14] = [
+const NOT_FOR_TERRAIN: [&str; 17] = [
     "turning",
     "tumbling",
     "sway",
@@ -1155,6 +1190,9 @@ const NOT_FOR_TERRAIN: [&str; 14] = [
     "power",
     "reach",
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
     "subsurface",
 ];
 
@@ -1177,8 +1215,11 @@ fn only_for_decals(shape: Shape, set: &JsonObject) -> Result<(), String> {
 }
 
 /// What does nothing for a camera.
-const NOT_FOR_CAMERAS: [&str; 22] = [
+const NOT_FOR_CAMERAS: [&str; 25] = [
     "light_size",
+    "light_type",
+    "cone_angle",
+    "cone_softness",
     "translucent",
     "subsurface",
     "shape",
@@ -2965,9 +3006,18 @@ fn new_object(properties: &JsonObject) -> Result<Object, String> {
     }
     only_for_far(shape, properties)?;
     only_for_decals(shape, properties)?;
-    let object = changed(&Object::new(shape), OBJECT, properties)?;
+    let mut object = changed(&Object::new(shape), OBJECT, properties)?;
+    fit_light_type(&mut object, LightType::Point, properties);
     can_have_its_material(&object)?;
     Ok(object)
+}
+
+/// A lamp that gets another type gets its usual size too, unless it was given one.
+fn fit_light_type(object: &mut Object, old: LightType, set: &JsonObject) {
+    if !set.contains_key("scale") {
+        let new = std::mem::replace(&mut object.light_type, old);
+        object.set_light_type(new);
+    }
 }
 
 fn can_have_its_material(object: &Object) -> Result<(), String> {
@@ -3137,6 +3187,7 @@ fn change_objects(editor: &mut Editor, given: ChangeObjects) -> Result<Outcome, 
             .and_then(|set| changed(old, OBJECT, &set))
             .and_then(|object| can_have_its_material(&object).map(|()| object));
         let mut object = object.map_err(|error| format!("{}: {error}", change.object))?;
+        fit_light_type(&mut object, old.light_type, &change.set);
         if object.shape != old.shape {
             // What is usual for the new shape, such as waves for water.
             let usual = Object::new(object.shape);
@@ -4259,6 +4310,9 @@ pub mod tests {
             power: _,
             reach: _,
             light_size: _,
+            light_type: _,
+            cone_angle: _,
+            cone_softness: _,
             filmback: _,
             focal_length: _,
             f_stop: _,

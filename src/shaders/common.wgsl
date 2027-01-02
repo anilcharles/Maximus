@@ -223,7 +223,19 @@ struct Light {
     color: vec3f,
     // The radius of what shines, in meters. 0 is a single point.
     size: f32,
+    // Which way it shines, if it isn't `SHINES_ALL_AROUND`.
+    direction: vec3f,
+    kind: u32,
+    // Half of a rectangle's width, with its direction. Of a cone, x and y turn the cosine of an angle into
+    // how much shines there, before it is squared, and z is the cosine at its edge.
+    side: vec3f,
+    // Half of a rectangle's length.
+    half_length: f32,
 }
+
+const SHINES_ALL_AROUND = 0u;
+const SHINES_IN_CONE = 1u;
+const SHINES_FROM_RECTANGLE = 2u;
 
 const PI = 3.14159265;
 
@@ -575,8 +587,53 @@ fn fog_depth(start: f32, end: f32, distance: f32) -> f32 {
 
 // How much of a lamp's light arrives, reaching zero at its range.
 fn falloff(distance: f32, range: f32) -> f32 {
+    return lamp_window(distance, range) / max(distance * distance, 0.01);
+}
+
+fn lamp_window(distance: f32, range: f32) -> f32 {
     let window = saturate(1.0 - pow(distance / range, 4.0));
-    return window * window / max(distance * distance, 0.01);
+    return window * window;
+}
+
+// How much of its light a lamp sends in a direction, compared with straight ahead.
+fn lamp_beam(light: Light, from_lamp: vec3f) -> f32 {
+    if light.kind == SHINES_ALL_AROUND {
+        return 1.0;
+    }
+    let cosine = dot(light.direction, from_lamp);
+    if light.kind == SHINES_FROM_RECTANGLE {
+        return max(cosine, 0.0);
+    }
+    let part = saturate(cosine * light.side.x + light.side.y);
+    return part * part;
+}
+
+// The light of a lamp at a point in the air, `distance` away from its middle.
+fn lamp_in_air(light: Light, position: vec3f, distance: f32) -> vec3f {
+    var away = distance;
+    if light.kind == SHINES_FROM_RECTANGLE {
+        // Close to it, a rectangle isn't as bright as a point would be.
+        away = sqrt(distance * distance + length(light.side) * light.half_length);
+    }
+    let from_lamp = normalize(position - light.position + light.direction * 1e-4);
+    return light.color * (falloff(away, light.range) * lamp_beam(light, from_lamp));
+}
+
+// Whether a ball gets none of a lamp's light because it is beside or behind what the lamp shines on. Both
+// are seen from the camera, and so is `direction`.
+fn is_beside_lamp(light: Light, direction: vec3f, from_lamp: vec3f, radius: f32) -> bool {
+    if light.kind == SHINES_ALL_AROUND {
+        return false;
+    }
+    let ahead = dot(from_lamp, direction);
+    if light.kind == SHINES_FROM_RECTANGLE {
+        return ahead < -radius;
+    }
+    // From "Cull That Cone!" (Wronski, 2017).
+    let cosine = light.side.z;
+    let sine = sqrt(1.0 - cosine * cosine);
+    let aside = sqrt(max(dot(from_lamp, from_lamp) - ahead * ahead, 0.0));
+    return cosine * aside - ahead * sine > radius || ahead < -radius;
 }
 
 fn reflectance(surface: Surface) -> vec3f {
@@ -1023,8 +1080,216 @@ fn facing_lamp(plain: Surface, light: Light, distance: f32) -> Surface {
     return surface;
 }
 
+// The part of a path from `a` to `b`, around a ball, that light from there counts for, as seen from its
+// middle. From "Real-Time Polygonal-Light Shading with Linearly Transformed Cosines" (Heitz et al., 2016),
+// with the fit by Hill.
+fn edge_light(a: vec3f, b: vec3f) -> vec3f {
+    let x = dot(a, b);
+    let y = abs(x);
+    let v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.417594 + (4.1616724 + y) * y);
+    let part = select(0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - v, v, x > 0.0);
+    return cross(a, b) * part;
+}
+
+// Which part of all matte light a level surface gets from a shape with these corners, without what is
+// below the horizon. z is up.
+fn light_above(corners: mat4x3f) -> f32 {
+    var corner = corners;
+    var sum = 0.0;
+    // Where the edge of what is above goes down, and up again.
+    var down = vec3f(0.0);
+    var rise = vec3f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        var a = corner[i];
+        var b = corner[(i + 1u) % 4u];
+        if a.z <= 0.0 && b.z <= 0.0 {
+            continue;
+        }
+        if a.z < 0.0 {
+            a += (b - a) * (a.z / (a.z - b.z));
+            a = normalize(vec3f(a.xy, 0.0));
+            rise = a;
+        } else if b.z < 0.0 {
+            b = a + (b - a) * (a.z / (a.z - b.z));
+            b = normalize(vec3f(b.xy, 0.0));
+            down = b;
+        }
+        sum += edge_light(normalize(a), normalize(b)).z;
+    }
+    return max(sum + edge_light(down, rise).z, 0.0);
+}
+
+// How the bending in `from_rectangle` is corrected for rough surfaces. From left to right, the surface is seen from straight
+// above to very flat, in equal steps of 1.5 radians, and from top to bottom it gets rougher, from 0 to 1. Made by
+// docs/glossy-light.py.
+//
+// What they are of: x: the lower right corner, y: the upper right one, z: the middle, and w: the lower left one.
+const GLOSSY_BENDS = array<vec4f, 64>(
+    vec4f(1.0, 0.0, 1.0, 0.0), vec4f(1.0, -0.0001, 1.0, -0.0003), vec4f(1.0, -0.0001, 1.0, -0.0008), vec4f(1.0, -0.0005, 1.0, -0.0008),
+    vec4f(0.9999, -0.0012, 1.0, -0.0005), vec4f(1.0, -0.0021, 1.0, -0.0008), vec4f(1.0001, -0.0047, 1.0, -0.0005), vec4f(0.9993, -0.021, 0.9996, -0.0001),
+    vec4f(0.9998, -0.0001, 1.0, 0.0001), vec4f(0.9998, -0.0001, 1.0, -0.0043), vec4f(0.9997, -0.0012, 0.9998, -0.0077), vec4f(0.9996, -0.0041, 0.9997, -0.0098),
+    vec4f(0.9993, -0.0101, 0.9993, -0.0101), vec4f(0.9985, -0.0216, 0.9987, -0.0086), vec4f(0.9952, -0.0477, 0.9968, -0.0058), vec4f(0.9091, -0.2388, 0.9468, 0.0645),
+    vec4f(0.9969, 0.0, 1.0, 0.0001), vec4f(0.9966, -0.0008, 0.9995, -0.0166), vec4f(0.9955, -0.0053, 0.998, -0.03), vec4f(0.9929, -0.0169, 0.9948, -0.038),
+    vec4f(0.9874, -0.0408, 0.9893, -0.0384), vec4f(0.9729, -0.0891, 0.9782, -0.0257), vec4f(0.9079, -0.2151, 0.9364, 0.043), vec4f(0.3505, -0.4367, 0.4114, 0.1559),
+    vec4f(0.9808, -0.0002, 1.0, 0.0001), vec4f(0.9788, -0.0086, 0.9973, -0.0252), vec4f(0.9719, -0.0244, 0.9885, -0.0442), vec4f(0.9566, -0.0573, 0.9705, -0.047),
+    vec4f(0.9228, -0.1202, 0.9368, -0.0219), vec4f(0.8415, -0.2317, 0.8663, 0.0465), vec4f(0.6195, -0.3874, 0.6668, 0.1413), vec4f(0.1285, -0.2863, 0.1196, 0.0075),
+    vec4f(0.9314, -0.0001, 1.0, 0.0002), vec4f(0.9242, -0.0368, 0.9907, -0.0007), vec4f(0.9004, -0.0824, 0.9608, 0.006), vec4f(0.8527, -0.1466, 0.904, 0.03),
+    vec4f(0.7662, -0.2341, 0.8072, 0.0727), vec4f(0.6136, -0.3355, 0.6433, 0.122), vec4f(0.362, -0.3884, 0.3688, 0.1243), vec4f(0.0605, -0.1829, 0.0399, -0.0521),
+    vec4f(0.833, 0.0002, 1.0, -0.0004), vec4f(0.8197, -0.0728, 0.9818, 0.045), vec4f(0.7779, -0.1497, 0.9257, 0.0917), vec4f(0.7032, -0.2315, 0.8269, 0.1383),
+    vec4f(0.5875, -0.3122, 0.678, 0.1795), vec4f(0.4229, -0.3678, 0.4713, 0.1953), vec4f(0.2155, -0.3396, 0.2197, 0.1465), vec4f(0.0295, -0.1257, 0.0181, -0.0253),
+    vec4f(0.6993, 0.0004, 1.0, -0.0021), vec4f(0.6846, -0.0982, 0.9769, 0.087), vec4f(0.6395, -0.1937, 0.9066, 0.1704), vec4f(0.5617, -0.2802, 0.7861, 0.2418),
+    vec4f(0.4479, -0.3454, 0.6136, 0.2918), vec4f(0.2996, -0.363, 0.3951, 0.2973), vec4f(0.1357, -0.2911, 0.1648, 0.2246), vec4f(0.0136, -0.0919, 0.012, 0.0462),
+    vec4f(0.564, 0.0004, 1.0, -0.0022), vec4f(0.5521, -0.1063, 0.9769, 0.1202), vec4f(0.5147, -0.2068, 0.9055, 0.2351), vec4f(0.4488, -0.2925, 0.7809, 0.3362),
+    vec4f(0.3511, -0.3464, 0.5999, 0.4055), vec4f(0.225, -0.342, 0.3731, 0.4124), vec4f(0.0933, -0.2501, 0.1466, 0.3181), vec4f(0.0071, -0.0702, 0.01, 0.1021),
+);
+// x: how much of the light is mirrored if all of it is, y: how much of that by what is only seen from the side.
+const GLOSSY_SHARES = array<vec2f, 64>(
+    vec2f(1.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0001, 0.0003),
+    vec2f(0.9998, 0.0049), vec2f(1.0, 0.0384), vec2f(1.0002, 0.1918), vec2f(0.9996, 0.6918),
+    vec2f(0.9996, 0.0), vec2f(0.9996, 0.0), vec2f(0.9995, 0.0), vec2f(0.9994, 0.0004),
+    vec2f(0.9994, 0.0052), vec2f(0.9988, 0.0389), vec2f(0.9965, 0.1891), vec2f(0.9559, 0.617),
+    vec2f(0.9924, 0.0), vec2f(0.9922, 0.0), vec2f(0.9915, 0.0001), vec2f(0.99, 0.0007),
+    vec2f(0.9866, 0.0065), vec2f(0.9783, 0.0391), vec2f(0.9493, 0.1569), vec2f(0.8889, 0.3682),
+    vec2f(0.9564, 0.0), vec2f(0.9553, 0.0), vec2f(0.9517, 0.0002), vec2f(0.9444, 0.0013),
+    vec2f(0.9301, 0.0074), vec2f(0.9043, 0.0316), vec2f(0.8678, 0.0958), vec2f(0.9112, 0.207),
+    vec2f(0.8548, 0.0), vec2f(0.8526, 0.0001), vec2f(0.8458, 0.0003), vec2f(0.8338, 0.0015),
+    vec2f(0.8176, 0.006), vec2f(0.8025, 0.0197), vec2f(0.8113, 0.0521), vec2f(0.9116, 0.1148),
+    vec2f(0.6778, 0.0), vec2f(0.677, 0.0001), vec2f(0.6748, 0.0003), vec2f(0.6734, 0.0012),
+    vec2f(0.6771, 0.0038), vec2f(0.6957, 0.011), vec2f(0.7486, 0.0283), vec2f(0.8868, 0.0675),
+    vec2f(0.4758, 0.0), vec2f(0.4784, 0.0001), vec2f(0.4864, 0.0002), vec2f(0.5024, 0.0007),
+    vec2f(0.5305, 0.0022), vec2f(0.5792, 0.006), vec2f(0.6667, 0.0159), vec2f(0.8522, 0.0427),
+    vec2f(0.3069, 0.0), vec2f(0.3114, 0.0001), vec2f(0.3254, 0.0001), vec2f(0.3511, 0.0004),
+    vec2f(0.3929, 0.0012), vec2f(0.46, 0.0034), vec2f(0.5737, 0.0093), vec2f(0.8069, 0.0281),
+);
+
+// What a surface sends to the camera of the light of a rectangle.
+//
+// Matte light is known exactly. For glossy light, all directions are bent so that what the surface mirrors
+// turns into matte light. Others look up how in a large table. Here it follows from how a microfacet halfway between
+// both directions tilts: the GGX distribution is itself matte light that was stretched by alpha, and `view *
+// dot(mirrored, light) + light` is that half way, exactly around the mirrored direction. So a small table is
+// enough for the rest, and smooth surfaces mirror straight edges.
+fn from_rectangle(surface: Surface, light: Light) -> Sent {
+    let to_light = light.position - surface.position;
+    if dot(to_light, light.direction) >= -1e-4 {
+        return Sent();
+    }
+    let width = length(light.side);
+    let up = cross(light.side / width, light.direction) * light.half_length;
+    let corners = mat4x3f(
+        to_light - light.side - up,
+        to_light + light.side - up,
+        to_light + light.side + up,
+        to_light - light.side + up,
+    );
+    // Its brightness, times PI.
+    let bright = light.color * (PI / (4.0 * width * light.half_length));
+
+    let normal = surface.normal;
+    let cosine = dot(normal, surface.view);
+    let level = surface.view - normal * cosine;
+    let x = select(basis(normal)[0], level / max(length(level), 1e-6), dot(level, level) > 1e-8);
+    let y = cross(normal, x);
+    let seen = transpose(mat3x3f(x, y, normal)) * corners;
+    let all = edge_light(normalize(seen[0]), normalize(seen[1]))
+        + edge_light(normalize(seen[1]), normalize(seen[2]))
+        + edge_light(normalize(seen[2]), normalize(seen[3]))
+        + edge_light(normalize(seen[3]), normalize(seen[0]));
+    let whole = length(all);
+    let middle = mat3x3f(x, y, normal) * (all / max(whole, 1e-9));
+    // The middle of what is above the surface can't be below it.
+    let lit = normalize(middle + normal * max(0.05 - dot(middle, normal), 0.0));
+    var sent: Sent;
+    if surface.translucent > 0.0 || (HAS_HAIR && surface.hair) {
+        sent.matte = sent_on(surface, middle).matte * bright * whole;
+    } else {
+        sent.matte = sent_on(surface, lit).matte / dot(lit, normal) * bright * light_above(seen);
+    }
+    if (HAS_HAIR && surface.hair) || (HAS_TRAITS && surface.special) {
+        // As if it was round and as large. After "Real Shading in Unreal Engine 4" (Karis, 2013).
+        var round_light = light;
+        round_light.size = sqrt(4.0 * width * light.half_length / PI);
+        // The place that is mirrored, or the closest one.
+        let mirrored = reflect(-surface.view, normal);
+        let ahead = -dot(to_light, light.direction);
+        let toward = -dot(mirrored, light.direction);
+        let way = mirrored * select(length(to_light), ahead / toward, toward > ahead / light.range) - to_light;
+        let place = to_light + light.side * clamp(dot(way, light.side) / (width * width), -1.0, 1.0)
+            + up * clamp(dot(way, up) / (light.half_length * light.half_length), -1.0, 1.0);
+        let wide = facing_lamp(surface, round_light, length(place));
+        sent.glossy = sent_on(wide, normalize(place)).glossy * bright * whole;
+        return sent;
+    }
+
+    let n_v = clamp(cosine, 1e-3, 1.0);
+    let alpha = ggx_alpha(surface.roughness);
+    let place = vec2f(min(acos(n_v) / 1.5, 1.0), sqrt(alpha)) * 7.0;
+    let first = min(vec2u(place), vec2u(6u));
+    let part = place - vec2f(first);
+    let at = first.y * 8u + first.x;
+    let k = mix(mix(GLOSSY_BENDS[at], GLOSSY_BENDS[at + 1u], part.x),
+        mix(GLOSSY_BENDS[at + 8u], GLOSSY_BENDS[at + 9u], part.x), part.y);
+    let share = mix(mix(GLOSSY_SHARES[at], GLOSSY_SHARES[at + 1u], part.x),
+        mix(GLOSSY_SHARES[at + 8u], GLOSSY_SHARES[at + 9u], part.x), part.y);
+    let view = vec3f(sqrt(1.0 - n_v * n_v), 0.0, n_v);
+    let mirrored = vec3f(-view.x, 0.0, n_v);
+    var bent_corners: mat4x3f;
+    for (var i = 0u; i < 4u; i++) {
+        let corner = seen[i];
+        let tilt = (view * dot(mirrored, corner) + corner) * vec3f(1.0, 1.0, alpha);
+        bent_corners[i] = vec3f(tilt.x + k.y * tilt.z, k.z * tilt.y, k.w * tilt.x + k.x * tilt.z);
+    }
+    let f0 = reflectance(surface);
+    sent.glossy = (f0 * share.x + (grazing_reflectance(surface) - f0) * share.y)
+        * (bright / PI) * light_above(bent_corners);
+    return sent;
+}
+
+// What a surface sends to the camera of a lamp's light, if nothing is in the way.
+fn lit_by(surface: Surface, light: Light) -> Sent {
+    let to_light = light.position - surface.position;
+    let distance = length(to_light);
+    if distance >= light.range {
+        return Sent();
+    }
+    if light.kind == SHINES_FROM_RECTANGLE {
+        var sent = from_rectangle(surface, light);
+        let window = lamp_window(distance, light.range);
+        sent.matte *= window;
+        sent.glossy *= window;
+        return sent;
+    }
+    let direction = to_light / distance;
+    let beam = lamp_beam(light, -direction);
+    if beam <= 0.0 {
+        return Sent();
+    }
+    var sent = sent_on(facing_lamp(surface, light, distance), direction);
+    let arriving = light.color * (falloff(distance, light.range) * beam);
+    sent.matte *= arriving;
+    sent.glossy *= arriving;
+    return sent;
+}
+
+// The light that arrives from one place on a lamp, if all places on it were as bright.
+fn light_from(light: Light, position: vec3f, place: vec3f) -> vec3f {
+    let middle = light.position - position;
+    let distance = length(middle);
+    if light.kind == SHINES_FROM_RECTANGLE {
+        let way = position - place;
+        let far = dot(way, way);
+        let cosine = dot(light.direction, way) / sqrt(max(far, 1e-9));
+        return light.color * (max(cosine, 0.0) * lamp_window(distance, light.range) / max(far, 1e-3));
+    }
+    return light.color * (falloff(distance, light.range) * lamp_beam(light, -middle / distance));
+}
+
 // Somewhere on a lamp, as seen from `position`. `u` is random.
 fn place_on_lamp(light: Light, position: vec3f, u: vec2f) -> vec3f {
+    if light.kind == SHINES_FROM_RECTANGLE {
+        let along = cross(light.direction, normalize(light.side)) * light.half_length;
+        return light.position + light.side * (2.0 * u.x - 1.0) + along * (2.0 * u.y - 1.0);
+    }
     if light.size <= 0.0 {
         return light.position;
     }

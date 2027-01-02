@@ -118,7 +118,7 @@ fn vs_main(
             let away = max(length(way), particle.radius * 0.5 + 0.05);
             if away < light.range {
                 let cosine = dot(direction, normalize(way));
-                around += light.color * falloff(away, light.range) * 0.5 * onward(cosine, 0.35);
+                around += lamp_in_air(light, particle.position, away) * 0.5 * onward(cosine, 0.35);
             }
         }
     }

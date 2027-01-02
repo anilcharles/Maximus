@@ -1,6 +1,7 @@
 //! A scene as it is edited and saved.
 
 use std::{
+    ops::RangeInclusive,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf, absolute},
     sync::{Arc, Mutex, PoisonError},
@@ -34,7 +35,7 @@ use crate::{
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
     reusable::Reusable,
-    scene::{Character, Held, Light, LightKeys, Material, Motion, Scene, around_ellipse},
+    scene::{Beam, Character, Held, Light, LightKeys, Material, Motion, Scene, around_ellipse},
     scripts::{AttachedScript, ScriptAsset},
     shared::WITH_SHARED,
     sky::{self, Lighting, SkySettings, SkySource, Weather, scene_sky},
@@ -59,7 +60,7 @@ pub const NEWER: &str = "it was saved by a newer version of Maximus";
 
 /// Changes when older versions of the engine can't read the files any more. The releases say it
 /// too: see .github/update_list.py.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 /// The first one whose files have the sun and the sky as objects.
 const WITH_SKY: u32 = 5;
 /// The first one whose nodes are as large as now. Bars for red, green and blue made those of colors
@@ -107,6 +108,9 @@ pub enum Shape {
     /// From a file: see `Object::model`.
     Model,
 }
+
+/// How wide the cone of a spot lamp can be, in degrees.
+pub const CONE_ANGLES: RangeInclusive<f32> = 1.0..=170.0;
 
 /// Everything that can be added without a file, by the name shown in menus.
 pub const SHAPES: [(&str, Shape); 21] = [
@@ -226,6 +230,35 @@ impl Shape {
     }
 }
 
+/// Where the light of a `Shape::Lamp` goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightType {
+    /// Everywhere.
+    #[default]
+    Point,
+    /// In a cone.
+    Spot,
+    /// From one side of a flat rectangle, as large as the object's scale.
+    Rectangle,
+}
+
+impl LightType {
+    pub const ALL: [(&str, Self); 3] = [
+        ("Point", Self::Point),
+        ("Spot", Self::Spot),
+        ("Rectangle", Self::Rectangle),
+    ];
+
+    /// The scale that a new lamp has.
+    pub fn usual_scale(self) -> Vec3 {
+        match self {
+            Self::Rectangle => Vec3::ONE,
+            _ => Vec3::splat(0.1),
+        }
+    }
+}
+
 /// What an object does when others hit it, while the scene plays.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -296,6 +329,10 @@ pub struct Object {
     pub reach: f32,
     /// The radius of what shines in a lamp, in meters. Shadows get softer with it.
     pub light_size: f32,
+    pub light_type: LightType,
+    /// How wide the cone of a spot lamp is, in degrees, and which part of it gets darker toward the edge.
+    pub cone_angle: f32,
+    pub cone_softness: f32,
     /// Where and when the scene is, for a `Shape::Sun` that stands where the real one does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daylight: Option<Daylight>,
@@ -393,6 +430,9 @@ impl Default for Object {
             power: 8.0,
             reach: 15.0,
             light_size: 0.0,
+            light_type: LightType::Point,
+            cone_angle: 60.0,
+            cone_softness: 0.3,
             daylight: None,
             sky: None,
             generation: None,
@@ -586,6 +626,9 @@ impl Object {
         if let Some(sound) = &self.sound {
             (sound.check()).map_err(|error| format!("{:?} {error}", self.name))?;
         }
+        if !CONE_ANGLES.contains(&self.cone_angle) || !(0.0..=1.0).contains(&self.cone_softness) {
+            return Err(format!("{:?} has an impossible cone", self.name));
+        }
         if !cameras::LENSES.contains(&self.focal_length) {
             return Err(format!("{:?} has a wrong focal length", self.name));
         }
@@ -691,7 +734,17 @@ impl Object {
             return;
         }
         take!(
-            material, color, roughness, metallic, glow, power, reach, light_size
+            material,
+            color,
+            roughness,
+            metallic,
+            glow,
+            power,
+            reach,
+            light_size,
+            light_type,
+            cone_angle,
+            cone_softness
         );
         take!(translucent, subsurface);
         if self.shape == Shape::Terrain {
@@ -725,6 +778,16 @@ impl Object {
             if before.circle[axis] != after.circle[axis] {
                 self.circle[axis] = after.circle[axis];
             }
+        }
+    }
+
+    /// Also gives it the size that is usual for that.
+    pub fn set_light_type(&mut self, kind: LightType) {
+        if self.light_type != kind {
+            if self.light_type.usual_scale() != kind.usual_scale() {
+                self.scale = kind.usual_scale();
+            }
+            self.light_type = kind;
         }
     }
 
@@ -1024,6 +1087,15 @@ impl Document {
                     object.power = light.color.max_element() / material.color.max_element();
                     object.reach = light.range;
                     object.light_size = light.size;
+                    match light.beam {
+                        Beam::AllAround => {}
+                        Beam::Cone { angle, softness } => {
+                            object.light_type = LightType::Spot;
+                            (object.cone_angle, object.cone_softness) =
+                                (angle.to_degrees(), softness);
+                        }
+                        Beam::Rectangle { .. } => object.light_type = LightType::Rectangle,
+                    }
                 }
                 None => object.glow = material.emission,
             }
@@ -1556,6 +1628,8 @@ pub struct Library {
     meshes: Vec<Arc<Mesh>>,
     /// How many of them belong to shapes. The rest are from models.
     own_meshes: usize,
+    /// A rectangular lamp.
+    panel: Look,
     /// In the order of `SHAPES`.
     shapes: Vec<Look>,
     models: Vec<Loaded>,
@@ -1585,6 +1659,9 @@ pub struct Library {
     pub displaced: displacement::Cache,
 }
 
+/// The mesh of a rectangular lamp in `Library`.
+const PANEL: usize = 11;
+
 impl Library {
     pub fn new() -> Self {
         let random = &mut Random::new(7);
@@ -1605,6 +1682,7 @@ impl Library {
             mesh::grass(random, 60),
             body,
             dark_parts,
+            mesh::panel(),
         ]
         .into_iter()
         .map(|mesh| Arc::new(mesh.with_lods()))
@@ -1625,6 +1703,7 @@ impl Library {
                     look
                 })
                 .collect(),
+            panel: Look::new(vec![(PANEL, None)], &meshes),
             models: Vec::new(),
             assets: HashMap::new(),
             refused: HashSet::new(),
@@ -2130,6 +2209,9 @@ impl Library {
     }
 
     fn look(&self, object: &Object) -> &Look {
+        if object.shape == Shape::Lamp && object.light_type == LightType::Rectangle {
+            return &self.panel;
+        }
         if let Some(index) = SHAPES.iter().position(|(_, shape)| *shape == object.shape) {
             return &self.shapes[index];
         }
@@ -2775,6 +2857,10 @@ fn material(object: &Object) -> Material {
         roughness: object.roughness,
         metallic: if object.metallic { 1.0 } else { 0.0 },
         emission: match object.shape {
+            // As bright as what it shines with, up to what is white in any picture.
+            Shape::Lamp if object.light_type == LightType::Rectangle => {
+                (object.power / (object.scale.x * object.scale.z)).clamp(0.01, 100.0)
+            }
             Shape::Lamp => 9.0,
             _ => object.glow,
         },
@@ -2791,6 +2877,18 @@ fn light(object: &Object) -> Light {
         color: Vec3::from_array(object.color) * object.power,
         range: object.reach,
         size: object.light_size,
+        beam: match object.light_type {
+            LightType::Point => Beam::AllAround,
+            LightType::Spot => Beam::Cone {
+                angle: object.cone_angle.to_radians(),
+                softness: object.cone_softness,
+            },
+            LightType::Rectangle => Beam::Rectangle {
+                width: object.scale.x,
+                length: object.scale.z,
+            },
+        },
+        turn: object.turn(),
         motion: None,
         keys: None,
     }

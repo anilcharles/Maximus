@@ -427,7 +427,7 @@ fn lamplight(hit: Hit) -> vec3f {
         }
         let place = place_on_lamp(lights[i], hit.surface.position, u);
         let light = reflected(hit, normalize(place - hit.surface.position))
-            * lights[i].color * falloff(distance, lights[i].range);
+            * light_from(lights[i], hit.surface.position, place);
         let weight = light.r + light.g + light.b;
         sum += weight;
         if weight > 0.0 && random() * sum < weight {
