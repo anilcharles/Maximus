@@ -4,7 +4,7 @@
 //! the menu that Esc opens, and what players choose there, which is remembered for each game.
 
 use std::{
-    io::Write,
+    io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -169,23 +169,26 @@ pub fn place_of(game: &Game) -> PathBuf {
     }
 }
 
-/// Ends after some megabytes, because a script can write something in every step.
+/// Stays below some megabytes, because a script can write something in every step. How the game started
+/// and what happened last is kept.
 struct ShortLog {
     file: std::fs::File,
-    left: usize,
+    length: usize,
+    most: usize,
 }
 
 impl Write for ShortLog {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.left == 0 {
-            return Ok(bytes.len());
-        }
-        self.left = self.left.saturating_sub(bytes.len());
-        self.file.write_all(bytes)?;
-        if self.left == 0 {
+        if self.length + bytes.len() > self.most {
+            let start = self.length.min(self.most / 16);
+            self.file.set_len(start as u64)?;
+            self.file.seek(SeekFrom::Start(start as u64))?;
             self.file
-                .write_all(b"The log is full, so nothing more is written.\n")?;
+                .write_all(b"\n... The log was too long. What was here is gone.\n")?;
+            self.length = start;
         }
+        self.length += bytes.len();
+        self.file.write_all(bytes)?;
         Ok(bytes.len())
     }
 
@@ -201,7 +204,8 @@ pub fn start_log(folder: &Path) -> std::io::Result<()> {
     let _ = std::fs::rename(&path, folder.join("log-before.txt"));
     let file = ShortLog {
         file: std::fs::File::create(&path)?,
-        left: LONGEST_LOG,
+        length: 0,
+        most: LONGEST_LOG,
     };
     let mut log = env_logger::Builder::new();
     log.filter_level(log::LevelFilter::Warn)
@@ -822,15 +826,17 @@ mod tests {
     }
 
     #[test]
-    fn a_log_has_an_end() {
+    fn a_long_log_keeps_its_start_and_its_end() {
         let path = std::env::temp_dir().join(format!("maximus-log-{}", std::process::id()));
         let file = std::fs::File::create(&path).unwrap();
-        let mut log = ShortLog { file, left: 10 };
-        for _ in 0..100 {
-            log.write_all(b"1234567\n").unwrap();
+        let (length, most) = (0, 1600);
+        let mut log = ShortLog { file, length, most };
+        for line in 0..1000 {
+            log.write_all(format!("line {line}\n").as_bytes()).unwrap();
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.ends_with("nothing more is written.\n") && text.len() < 100);
+        assert!(text.starts_with("line 0\n") && text.ends_with("line 999\n"));
+        assert!(text.contains("too long") && text.len() < 1700);
         std::fs::remove_file(path).unwrap();
     }
 

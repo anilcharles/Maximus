@@ -959,8 +959,8 @@ Commands:
                        release does that by itself. A Mac needs Maximus.app
   --version            show which version this is
   --export DIR         make a game of the project from --open that runs without
-                       Maximus, in a folder in DIR, or an app there on a Mac. It looks as the
-                       Render tab was left, or as --with says
+                       Maximus, in a folder in DIR, or an app there on a Mac. It has the
+                       quality of --with, of the project, or of the Render tab
   --last-light         play Last Light: see docs/last_light_game.py. With
                        --pictures-only, save pictures of it to --out instead
   --help               show this text
@@ -1156,6 +1156,10 @@ impl Arguments {
                 let missing = editor.open_file(file.as_ref())?;
                 if !missing.is_empty() {
                     return Err(missing.join("\n").into());
+                }
+                // What is said here counts more than what the project has.
+                if !self.settings.is_empty() {
+                    std::sync::Arc::make_mut(&mut editor.document.export).quality = None;
                 }
                 println!("{}", editor.export_now(folder.as_ref())?.display());
             }
