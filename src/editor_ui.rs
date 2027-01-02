@@ -3793,10 +3793,6 @@ pub mod tests {
             }
         };
         for (name, _) in TECHNIQUES {
-            // Those have three buttons, see `lamp_row`.
-            if ["lampshadows", "manylights"].contains(name) {
-                continue;
-            }
             // Everything on, so that no row waits for another one.
             for (other, _) in TECHNIQUES {
                 editor.settings.switch(other, true);
@@ -3809,17 +3805,6 @@ pub mod tests {
                 expected.switch(name, turn % 2 == 0);
                 assert_eq!(editor.settings, expected, "{name}, click {turn}");
             }
-        }
-        for (button, one, all) in [
-            ("Off", false, false),
-            ("Two", true, false),
-            ("All", false, true),
-        ] {
-            let at = find(&mut editor, button);
-            click(&mut editor, at);
-            let has = |name| editor.settings.has(name);
-            assert_eq!(has("manylights"), all, "{button}");
-            assert!(all || has("lampshadows") == one, "{button}");
         }
         // The size only counts with upscaling, and is kept while that is off.
         editor.settings = Settings::parse("high+scale60").unwrap();
