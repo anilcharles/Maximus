@@ -48,6 +48,7 @@ use crate::{
     visibility::{self, Visibility},
     voxels::{self, VoxelTrees},
     water::{self, Water},
+    weather::{self, Roofs, Wetting},
 };
 
 pub const MOTION_FORMAT: Format = Format::Rg16Float;
@@ -102,6 +103,7 @@ pub struct FrameUniform {
     wind: Vec4,
     look: [Vec4; 3],
     lens: Vec4,
+    weather: Vec4,
 }
 
 impl FrameUniform {
@@ -209,6 +211,8 @@ struct Targets {
     air: Option<Air>,
     /// Only if there are some in the scene.
     decals: Option<Decals>,
+    /// Only if something is wet or has snow on it.
+    wetting: Option<Wetting>,
     /// The light that `subsurface` spreads.
     matte: wgpu::TextureView,
     subsurface: Option<Subsurface>,
@@ -395,6 +399,10 @@ pub struct Renderer {
     water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
+    /// Made when something is wet or has snow on it.
+    weather_pipeline: Option<wgpu::RenderPipeline>,
+    /// What is above the ground. Only then, and with rays.
+    roofs: Option<Roofs>,
     /// Only for the window.
     brighter: Option<Brighter>,
     /// What is pressed into soft ground.
@@ -584,6 +592,8 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
+            weather_pipeline: None,
+            roofs: None,
             glass_pipelines: None,
             water_pipeline: None,
             subsurface_pipeline: None,
@@ -885,7 +895,9 @@ impl Renderer {
         let many_lights = many_lights && settings.has("lights") && !self.scene.lights.is_empty();
         let mut settings = settings;
         settings.switch("manylights", many_lights);
-        let collides = self.scene.particles_hit() && World::is_possible(&self.device);
+        let has_weather = self.scene.graphs.weather;
+        let collides =
+            (self.scene.particles_hit() || has_weather) && World::is_possible(&self.device);
         // The shadows of lamps show single leaves.
         let simple = bounces && settings.has("simpleleaves") && !many_lights;
         // A picture without rays, such as the preview of a camera, leaves those of the others alone.
@@ -993,6 +1005,21 @@ impl Renderer {
             let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
             self.targets.decals = Some(decals);
         }
+        if !has_weather {
+            (self.targets.wetting, self.roofs) = (None, None);
+        } else if self.targets.wetting.is_none() {
+            let device = &self.device;
+            let pipeline = self.weather_pipeline.get_or_insert_with(|| {
+                let [color, normal, _] = GBUFFER_FORMATS;
+                weather::create_pipeline(device, [color, normal])
+            });
+            let pipeline = pipeline.clone();
+            let wetting = Wetting::new(device, pipeline, &self.weather_inputs());
+            self.targets.wetting = Some(wetting);
+        }
+        if has_weather && self.roofs.is_none() && self.shared.world.is_some() {
+            self.roofs = Some(Roofs::new(&self.device));
+        }
         if self.targets.subsurface.is_none() && settings.has("subsurface") {
             let device = &self.device;
             let pipeline = self
@@ -1070,6 +1097,17 @@ impl Renderer {
             lit: &targets.hdr,
             depth: &targets.depth,
             motion: &targets.gbuffer[2],
+        }
+    }
+
+    fn weather_inputs(&self) -> weather::Inputs<'_> {
+        let [color, normal, _] = &self.targets.gbuffer;
+        weather::Inputs {
+            frame_buffer: &self.shared.frame_buffer,
+            color,
+            normal,
+            depth: &self.targets.depth,
+            roofs: self.roofs.as_ref(),
         }
     }
 
@@ -1297,6 +1335,11 @@ impl Renderer {
             ),
             wind: (sky.weather.wind().extend(previous.time)).extend(self.detail_of_images()),
             look: self.look(&sky, film_tone, frame),
+            weather: {
+                let cover = weather::cover(&self.scene, frame.time);
+                let has_roofs = f32::from(u8::from(self.roofs.is_some()));
+                Vec4::new(cover.wet, cover.snow, cover.drops, has_roofs)
+            },
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
@@ -1570,7 +1613,7 @@ impl Renderer {
         }
         // The probes needed them in their places already.
         let is_placed = bounce && self.shared.probes.is_some();
-        if (many_lights || self.scene.particles_hit())
+        if (many_lights || self.scene.particles_hit() || self.scene.graphs.weather)
             && !is_placed
             && let Some(world) = &mut self.shared.world
         {
@@ -1675,6 +1718,17 @@ impl Renderer {
         }
         if let Some(decals) = &self.targets.decals {
             decals.draw(encoder, &self.decal_inputs(), &mut profiler);
+        }
+        if uniform.weather.x > 0.0 || uniform.weather.y > 0.0 {
+            if let Some((roofs, world)) = self.roofs.as_mut().zip(self.shared.world.as_ref()) {
+                let card = (&self.device, &self.queue);
+                let (camera, version) = (frame.camera.position, self.edits);
+                roofs.find(card, encoder, world, camera, version, &mut profiler);
+            }
+            if let Some(wetting) = &self.targets.wetting {
+                let inputs = self.weather_inputs();
+                wetting.draw(&self.device, encoder, &inputs, &mut profiler);
+            }
         }
         if let Some((shadows, target)) =
             (self.shared.virtual_shadows.as_mut()).zip(self.targets.sun.as_ref())
@@ -2629,6 +2683,7 @@ impl Targets {
             pyramid,
             air,
             decals: None,
+            wetting: None,
             matte,
             subsurface: None,
             water: None,
@@ -3983,6 +4038,98 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn shadows_are_not_black_where_probes_still_wait() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        if !World::is_possible(&gpu.device) {
+            return;
+        }
+        let library = Library::new();
+        let canvas = Canvas::new(&gpu, SIZE);
+        let block = |position: [f32; 3], scale: [f32; 3]| {
+            let mut block = Object::new(Shape::Cube);
+            (block.position, block.scale) = (position.into(), scale.into());
+            block
+        };
+        let scene = |blocks: Vec<Object>| {
+            let mut document = Document::default();
+            let lighting = Lighting {
+                sun_height: 25.0,
+                sun_direction: 180.0,
+                fog: 0.0,
+                ..Lighting::default()
+            };
+            document.world = lighting.world();
+            document.objects = lighting.objects().to_vec();
+            document.objects.extend(blocks);
+            fresh(&gpu, &library, &document, SIZE)
+        };
+        // How bright each pixel is, in so many frames from a camera that gets there at once.
+        let arrive = |renderer: &mut Renderer, frames: u32, camera| -> Vec<Vec<u32>> {
+            let settings = Settings::parse("none+sun+sky+shadows+gi+demandprobes").unwrap();
+            let frame = Frame {
+                camera,
+                settings,
+                ..frame(renderer, 0.0)
+            };
+            let mut draw = || {
+                renderer.draw(&canvas.view, &frame, None);
+                let picture = canvas.read(&gpu).unwrap();
+                let pixels = picture.pixels().iter();
+                pixels.map(|rgb| rgb.map(u32::from).iter().sum()).collect()
+            };
+            (0..frames).map(|_| draw()).collect()
+        };
+
+        // Far shades of thick blocks on thick ground. Most of the far probes are inside them.
+        let mut blocks = vec![block([0.0, -100.0, 0.0], [6000.0, 200.0, 2000.0])];
+        blocks.extend((-14..14).map(|i: i32| {
+            let height = 80 + (i * 37 % 50) * 2;
+            let position = [i * 200, 0, -130 + i * 23 % 40].map(|place| place as f32);
+            block(position, [150.0, height as f32, 60.0])
+        }));
+        let mut renderer = scene(blocks);
+        for stop in 0..6 {
+            let x = stop as f32 * 400.0 - 1000.0;
+            let eye = Vec3::new(x, 12.0, 60.0);
+            let camera = Camera::new(eye, Vec3::new(x + 10.0, 5.0, -100.0));
+            let pictures = arrive(&mut renderer, 40, camera);
+            let end = &pictures[39];
+            for (number, picture) in pictures.iter().enumerate() {
+                let both = picture.iter().zip(end);
+                let black = both.filter(|(now, end)| **end > 60 && **now < 6);
+                let black = black.count() as f32 / end.len() as f32;
+                assert!(black < 0.001, "stop {stop}, frame {number}: {black}");
+            }
+        }
+
+        // The light of the sky that stands in for probes doesn't get into what others store. So a closed
+        // room is dark from the start, and soon when the camera gets there from elsewhere.
+        let room = vec![
+            block([0.0, -5.0, 0.0], [12.0, 10.0, 12.0]),
+            block([0.0, 5.0, 0.0], [12.0, 1.0, 12.0]),
+            block([-6.0, 2.5, 0.0], [1.0, 6.0, 12.0]),
+            block([6.0, 2.5, 0.0], [1.0, 6.0, 12.0]),
+            block([0.0, 2.5, -6.0], [12.0, 6.0, 1.0]),
+            block([0.0, 2.5, 6.0], [12.0, 6.0, 1.0]),
+        ];
+        let mut renderer = scene(room.clone());
+        let camera = Camera::new(Vec3::new(0.0, 1.7, 0.0), Vec3::new(0.0, 0.0, -3.0));
+        let bright = |picture: &Vec<u32>| picture.iter().sum::<u32>() as f32 / picture.len() as f32;
+        let light = bright(&arrive(&mut renderer, 1, camera)[0]);
+        assert!(light < 3.0, "{light}");
+        let away = Camera::new(Vec3::new(500.0, 1.7, 0.0), Vec3::new(500.0, 0.0, -3.0));
+        let mut renderer = scene(room);
+        arrive(&mut renderer, 3, away);
+        let light: Vec<_> = arrive(&mut renderer, 40, camera)
+            .iter()
+            .map(bright)
+            .collect();
+        println!("closed room: {light:?}");
+        assert!(light[39] < 10.0, "{light:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
     fn probes_lit_by_demand_end_at_the_same_light() {
         let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
         if !World::is_possible(&gpu.device) {
@@ -4424,6 +4571,135 @@ mod tests {
             }
         }
         assert_eq!(wrong, Vec::<&str>::new());
+    }
+
+    /// However many images a material has. On a Mac, the red of such a ground was lost with tiles.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn grounds_of_many_images_keep_their_red() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = UVec2::new(640, 360);
+        let canvas = Canvas::new(&gpu, size);
+        let mut library = Library::new();
+        // Two reddish colors, two images of bumps and two of plain numbers, all larger than a tile.
+        let images = [
+            [200, 120, 60],
+            [128, 128, 255],
+            [230, 170, 140],
+            [128, 128, 255],
+            [180, 180, 180],
+            [90, 90, 90],
+        ];
+        let mut document = Document::default();
+        for (index, color) in images.into_iter().enumerate() {
+            let name = format!("maximus-ground-{}-{index}.png", std::process::id());
+            let file = std::env::temp_dir().join(name);
+            let image = image::RgbImage::from_fn(1024, 1024, |x, y| {
+                let fine = ((x / 8 + y / 8) % 2) as u8 * 20;
+                image::Rgb(color.map(|part: u8| part.saturating_sub(fine)))
+            });
+            image.save(&file).unwrap();
+            library.load_image(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            document.images.push(Arc::new(ImageAsset {
+                id: index as u32 + 1,
+                name: format!("{index}"),
+                file,
+                folder: None,
+            }));
+        }
+        let world = |graph: &mut Graph, image: usize, read_as: &str| {
+            let node = graph.add(Kind::WorldAlignedTexture, [0.0; 2]).unwrap();
+            let image = Value::Number(image as f32);
+            graph.set(node, "image", image).unwrap();
+            graph
+                .set(node, "read_as", Value::Text(read_as.into()))
+                .unwrap();
+            node
+        };
+        let mut two = Graph::default();
+        let color = world(&mut two, 1, "Color");
+        let bumps = world(&mut two, 2, "Normal");
+        two.connect(color, "rgb", 1, "base_color").unwrap();
+        two.connect(bumps, "rgb", 1, "normal").unwrap();
+        // Cobblestone with snow in between, and then more of both on top.
+        let mixed = |layers: usize| {
+            let mut graph = Graph::default();
+            let [rough, mask] = [5, 6].map(|image| world(&mut graph, image, "Linear"));
+            graph.connect(rough, "g", 1, "roughness").unwrap();
+            for (first, read_as, input) in [(1, "Color", "base_color"), (2, "Normal", "normal")] {
+                let mut below = (world(&mut graph, first, read_as), "rgb");
+                for layer in 1..layers {
+                    let above = world(&mut graph, first + layer % 2 * 2, read_as);
+                    let mix = graph.add(Kind::Lerp, [0.0; 2]).unwrap();
+                    graph.connect(below.0, below.1, mix, "a").unwrap();
+                    graph.connect(above, "rgb", mix, "b").unwrap();
+                    graph.connect(mask, "r", mix, "alpha").unwrap();
+                    below = (mix, "out");
+                }
+                graph.connect(below.0, below.1, 1, input).unwrap();
+            }
+            graph
+        };
+        let [six, twelve] = [2, 5].map(mixed);
+
+        let camera = Camera::new(Vec3::new(1.5, 1.2, 3.0), Vec3::new(0.0, 0.3, 0.0));
+        let mut wrong = Vec::new();
+        // All materials of a scene are in one shader.
+        for (name, graphs) in [
+            ("two", vec![&two]),
+            ("six", vec![&six]),
+            ("twelve", vec![&twelve]),
+            ("all", vec![&two, &six, &twelve]),
+        ] {
+            let images = document.images.clone();
+            let mut document = with_graph(graphs[0].clone());
+            document.images = images;
+            document.objects[0].material = Some(1);
+            for (id, graph) in (2..).zip(&graphs[1..]) {
+                let source = Source::Nodes {
+                    graph: (*graph).clone(),
+                    draft: None,
+                };
+                let material = (*document.materials[0]).clone();
+                let material = MaterialAsset {
+                    id,
+                    source,
+                    ..material
+                };
+                document.materials.push(Arc::new(material));
+                document.objects[1].material = Some(id);
+            }
+            let mut renderer = fresh(&gpu, &library, &document, size);
+            for plain in ["none+sun+sky+shadows", "none+sun+sky+shadows+gi+gtao"] {
+                let [whole, tiled] = ["", "+virtualtexturing"].map(|tiles| {
+                    let settings = format!("{plain}{tiles}");
+                    let mut frame = Frame {
+                        camera,
+                        settings: Settings::parse(&settings).unwrap(),
+                        ..frame(&renderer, 0.0)
+                    };
+                    if !World::is_possible(&gpu.device) {
+                        frame.settings.switch("gi", false);
+                    }
+                    renderer.previous = None;
+                    renderer.draw_settled(&canvas.view, &frame);
+                    let picture = canvas.read(&gpu).unwrap();
+                    save_for_a_look(&picture, &format!("ground-{name}-{settings}"));
+                    picture
+                });
+                let [red, tiled_red] = [&whole, &tiled].map(|picture| {
+                    let pixels = picture.pixels();
+                    pixels.iter().map(|at| f32::from(at[0])).sum::<f32>() / pixels.len() as f32
+                });
+                let difference = tiled.difference(&whole);
+                println!("{name}, {plain}: red {red}, with tiles {tiled_red}, {difference} apart");
+                if (tiled_red - red).abs() > 2.0 || difference > 2.0 {
+                    wrong.push(format!("{name}, {plain}"));
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
     }
 
     /// Nodes that only say what a plain object can say, too.
@@ -6314,6 +6590,92 @@ mod tests {
         let end = average(&draw(&mut renderer, "+autoexposure"));
         println!("into the light in path tracer: {first}, {later}, then {end}");
         assert!(first > later + 1.0 && later > end + 1.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn rain_and_snow_stay_on_what_is_below_the_sky() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects[0].color = [0.35, 0.3, 0.25];
+        document.objects[0].roughness = 0.8;
+        document.objects[1].turning = 0.0;
+        document.objects[1].position.x = -1.2;
+        let mut add = |shape, position: [f32; 3], scale: [f32; 3], color| {
+            let mut object = Object::new(shape);
+            object.position = position.into();
+            object.scale = scale.into();
+            object.color = color;
+            document.objects.push(object);
+        };
+        add(
+            Shape::Cube,
+            [0.0, 1.5, -3.5],
+            [9.0, 3.0, 0.3],
+            [0.5, 0.2, 0.12],
+        );
+        add(Shape::Sphere, [0.6, 0.5, 0.6], [1.0; 3], [0.1, 0.25, 0.5]);
+        // A roof, and something below it.
+        add(Shape::Cube, [2.6, 2.0, -1.2], [2.6, 0.12, 2.6], [0.4; 3]);
+        add(Shape::Cube, [2.6, 0.3, -1.2], [0.6; 3], [0.5, 0.4, 0.1]);
+        let camera = Camera::new(Vec3::new(0.8, 2.3, 6.0), Vec3::new(0.6, 0.7, 0.0));
+        let look = |renderer: &Renderer, settings: &str| Frame {
+            camera,
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(renderer, 0.0)
+        };
+        let usual = "none+sun+sky+culling+lod+shadows+gtao";
+        let reflecting = "none+sun+sky+culling+lod+shadows+gtao+reflections+gi+upscaling";
+        let draw = |renderer: &mut Renderer, settings: &str, name: &str| {
+            renderer.draw_settled(&canvas.view, &look(renderer, settings));
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("weather-{name}"));
+            picture
+        };
+        let mut edited = fresh(&gpu, &library, &document, size);
+        let dry = draw(&mut edited, usual, "dry");
+        for (name, wet, snow) in [("wet", 1.0, 0.0), ("snow", 0.0, 0.8), ("both", 0.5, 0.3)] {
+            (document.world.weather.wet, document.world.weather.snow) = (wet, snow);
+            let mut renderer = fresh(&gpu, &library, &document, size);
+            let picture = draw(&mut renderer, usual, name);
+            let scene = library.scene(&document, Moves::Game);
+            assert!(edited.edit(scene, 0.0).is_ok());
+            let after = draw(&mut edited, usual, "edited").difference(&picture);
+            draw(&mut renderer, reflecting, &format!("{name}-reflecting"));
+            let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+            let view = look(&renderer, "none+sun+sky+shadows+gtao");
+            reference
+                .draw(&gpu, &mut renderer, &canvas.view, &view, 32)
+                .unwrap();
+            let traced = canvas.read(&gpu).unwrap();
+            save_for_a_look(&traced, &format!("weather-{name}-traced"));
+            let change = picture.difference(&dry);
+            let other = picture.difference(&traced);
+            println!("{name}: changes {change}, path tracer {other}, edited {after}");
+            assert!(change > 3.0 && after < 0.5, "{change}, {after}");
+        }
+        // Drops fall into the puddles, and what moves over the ground keeps nothing away from it.
+        document.world.weather = Default::default();
+        document.objects.push(Object::new(Shape::Rain));
+        let roof = document.objects.len() - 3;
+        document.objects[roof].turning = 0.01;
+        let mut renderer = fresh(&gpu, &library, &document, size);
+        draw(&mut renderer, reflecting, "rain");
+        let near = Frame {
+            camera: Camera::new(Vec3::new(-0.9, 0.8, -1.3), Vec3::new(-1.1, 0.0, -2.9)),
+            ..look(&renderer, reflecting)
+        };
+        renderer.draw_settled(&canvas.view, &near);
+        save_for_a_look(&canvas.read(&gpu).unwrap(), "weather-rings");
+        document.objects.pop();
+        document.objects[roof].turning = 0.0;
+        document.world.weather = Default::default();
+        let scene = library.scene(&document, Moves::Game);
+        assert!(edited.edit(scene, 0.0).is_ok());
+        assert!(draw(&mut edited, usual, "dry-again").difference(&dry) < 0.1);
     }
 
     #[test]

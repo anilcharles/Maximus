@@ -26,6 +26,8 @@ const GLOWING: u8 = 2;
 const NOT_GLOWING: u8 = 1;
 /// What is see-through.
 const GLASS: u8 = 4;
+/// Also set for what keeps rain and snow away. What moves would leave dry places behind, and trees don't.
+const ROOF: u8 = 8;
 /// The most triangles that stay prepared for scenes that aren't shown.
 const MOST_RESTING: usize = 8_000_000;
 /// How many triangles of characters are prepared again in one frame for those that take turns. Each of
@@ -418,11 +420,16 @@ impl World {
                 _ => wgpu::AccelerationStructureInstanceFlags::empty(),
             };
             let transform = scene_data::rows(object.transform_at(time));
+            let mesh = &self.blases[object.mesh];
+            let roof = match object.motion.is_none() && mesh.pose == 0 && !mesh.stands_in {
+                true => ROOF,
+                false => 0,
+            };
             self.tlas[index] = Some(wgpu::TlasInstance::new(
                 &self.blases[object.mesh].blas,
                 bytemuck::cast(transform),
                 index as u32,
-                match (material.see_through, glows) {
+                roof | match (material.see_through, glows) {
                     (true, _) => GLASS,
                     (_, true) => GLOWING,
                     _ => NOT_GLOWING,

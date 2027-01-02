@@ -106,6 +106,21 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
                     true => "Falls around the camera wherever it is. The scale says how far.",
                     false => "Falls only in its box.",
                 }));
+                if new.around_camera {
+                    flag(ui, "Settle", &mut new.settles, usual.settles);
+                    ui.label(soft(match (new.settles, kind) {
+                        (true, Kind::Snow) => {
+                            "Snow comes to lie on all that faces up and has nothing above it."
+                        }
+                        (true, _) => "All below the sky gets wet, with puddles where it is level.",
+                        (false, _) => "Leaves the ground as it is.",
+                    }));
+                    if new.settles && !has_rays {
+                        ui.label(soft(
+                            "This graphics card can't trace rays, so here it gets below roofs too.",
+                        ));
+                    }
+                }
             }
             return;
         }

@@ -21,11 +21,20 @@ const TILES_PER_LAYER_SIDE = 28u;
 var<private> wanted_tile: u32;
 var<private> tiles_read: u32;
 
+// `pcg` without its last step, `(word >> 22u) ^ word`. With that step in here, Apple's compiler made
+// shaders in which the red of every color was 0, if a material reads several images. Only the upper half
+// of this is random enough.
+fn tile_random(value: u32) -> u32 {
+    let state = value * 747796405u + 2891336453u;
+    return ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+}
+
 // Each of the tiles that a pixel reads is as likely to be the one it asks for.
 fn want_tile(tile: u32, uv: vec2f) {
     tiles_read += 1u;
-    let chance = pcg(bitcast<u32>(uv.x) + pcg(bitcast<u32>(uv.y) + pcg(frame.number * 64u + tiles_read)));
-    if chance % tiles_read == 0u {
+    let count = tile_random(frame.number * 64u + tiles_read);
+    let chance = tile_random(bitcast<u32>(uv.x) + tile_random(bitcast<u32>(uv.y) + count));
+    if (chance >> 16u) * tiles_read < 65536u {
         wanted_tile = tile;
     }
 }

@@ -186,6 +186,8 @@ pub struct Graphs {
     pub scatters: bool,
     /// Something can be pressed in: see tracks.rs.
     pub soft: bool,
+    /// Surfaces can be wet or have snow on them: see weather.rs.
+    pub weather: bool,
 }
 
 impl Graphs {
@@ -217,7 +219,7 @@ impl Graphs {
             }
         }
         format!(
-            "const HAS_TRAITS = {};\nconst HAS_GLASS = {};\nconst HAS_HAIR = {};\n{}\n{}
+            "const HAS_WEATHER = {};\nconst HAS_TRAITS = {};\nconst HAS_GLASS = {};\nconst HAS_HAIR = {};\n{}\n{}
             fn run_graph(number: u32, v: u32, p: GraphPlace) -> GraphResult {{
                 switch number {{
                     {colors}
@@ -240,6 +242,7 @@ impl Graphs {
             fn graph_is_solid(number: u32, v: u32, p: GraphPlace) -> bool {{
                 return graph_mask(number, v, p) >= parameters[v].x;
             }}\n",
+            self.weather,
             self.traits || self.see_through,
             self.see_through,
             self.hair,

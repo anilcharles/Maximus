@@ -2,7 +2,8 @@
 // probe_trace.wgsl or probe_demand.wgsl.
 //
 // `probe_light_at` backwards: it goes through the same probes with the same weights, but adds to them
-// instead of reading them.
+// instead of reading them. Only where some were never lit it differs: those are asked too, and coarser
+// grids less.
 
 const INNER = LIGHT_TILE - 2u;
 

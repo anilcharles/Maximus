@@ -141,6 +141,10 @@ fn draw(in: VertexOutput, front: bool, above: Place) -> FragmentOutput {
     out.color = vec4f(surface.color, surface.metallic);
     out.normal = vec4f(encode_direction(surface.normal), outer_roughness(surface),
         select(pack_leaf(surface.translucent, surface.dull, surface.scatter), emission, emission > 0.0));
+    if (objects[in.object].tiled & MOVES) != 0u && max(frame.weather.x, frame.weather.y) > 0.0 {
+        // weather_draw.wgsl turns it back.
+        out.normal.z = -max(out.normal.z, 0.001);
+    }
     //#glow out.glow = vec4f(glow, 0.0);
     //#traits out.traits = pack_traits(surface);
     //#virtual out.wanted = wanted_tile;
