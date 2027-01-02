@@ -1423,7 +1423,12 @@ pub fn wide_number(
 
 /// A named check box, with an arrow that puts it back.
 pub fn flag(ui: &mut Ui, name: &str, on: &mut bool, usual: bool) {
-    let reset = property(ui, name, *on != usual, |ui| {
+    wide_flag(ui, name, 70.0, on, usual);
+}
+
+/// The same, with this much room for the name.
+pub fn wide_flag(ui: &mut Ui, name: &str, width: f32, on: &mut bool, usual: bool) {
+    let reset = wide_property(ui, name, width, *on != usual, |ui| {
         check(ui, on, "");
     });
     if reset {

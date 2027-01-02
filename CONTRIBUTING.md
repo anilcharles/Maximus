@@ -143,7 +143,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/scripts.rs` | Scripts: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
-| `src/player_script_old.rs` | The player before it had health, to find it in older scenes |
+| `src/player_script_old.rs`, `src/player_script_health.rs` | The player before it had health, to find it in older scenes |
 | `src/game.rs` | Running the compiled scripts while a scene plays |
 | `src/code_editor.rs` | What the editor does with scripts, and how it plays them |
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |
@@ -154,6 +154,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/skeleton.rs` | Bones, their animations, and fading, mixing and layering those |
 | `src/characters.rs` | What objects with a skeleton play, in the editor and in a game |
 | `src/character_ui.rs` | How they look in the inspector |
+| `src/limbs.rs` | Legs that stand on slopes and steps, and which limbs a body falls with, found by the names and sizes of bones |
+| `src/ragdoll.rs` | How a body falls and comes to rest, with the joints between its limbs |
 | `src/attached.rs` | What goes along with a bone of a character, such as a sword in its hand |
 | `src/character_tools.rs` | What AI tools can do with them |
 | `src/cloth.rs` | Cloaks, skirts and hair that swing as a character moves and in the wind |
@@ -224,6 +226,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/bench.rs` | Benchmark |
 | `src/profiler.rs` | Timing each pass on the graphics card |
 | `src/memory.rs` | How much memory Maximus uses, and the computer has |
+| `src/processor_time.rs` | How long the processor works on a frame, without waiting |
 | `src/reference.rs` | Path tracing, for the editor and for pictures to compare with |
 | `src/denoiser.rs` | Hiding the noise of path tracing while playing |
 | `src/still_denoiser.rs` | Cleaning up path-traced pictures that stand still with Open Image Denoise |
