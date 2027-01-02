@@ -207,6 +207,7 @@ const PIECES: [(&str, &[(&str, &str)]); 9] = [
             ("Write to the Console", "log(\"Hello\");\n"),
             ("A number by chance", "let number = random(0.0, 1.0);\n"),
             ("Start again", "restart();\n"),
+            ("End the game", "quit();\n"),
         ],
     ),
     (

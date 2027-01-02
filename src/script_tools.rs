@@ -773,6 +773,9 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         if game.restarts() {
             answer["restarted_at"] = shown(&game.time());
         }
+        if game.quits() {
+            answer["quit_at"] = shown(&game.time());
+        }
         if let Some(error) = game.take_error() {
             answer["stopped_with"] = error.into();
         }

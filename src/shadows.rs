@@ -103,6 +103,7 @@ impl Caster {
             (0, frame_buffer.as_entire_binding()),
             (1, data.objects.as_entire_binding()),
             (2, visibility.visible()),
+            (13, visibility.copies()),
             (3, visibility.view(view)),
         ];
         let mut cutout = solid.to_vec();

@@ -26,6 +26,8 @@ use crate::{
     cue_editor::CueTabs,
     demos::{self, Demos},
     document::{self, Document, Library, Object, Shape},
+    export::Exporting,
+    export_ui::ExportWindow,
     file_assets::FileAct,
     file_window::{FileWindow, Purpose},
     find_ui::Finder,
@@ -46,6 +48,7 @@ use crate::{
     path_settings::{Devices, NEEDED, PathSettings},
     physics::Physics,
     pictures::Pictures,
+    player::Player,
     preferences::Preferences,
     recovery::Recovery,
     reusable::ReuseAct,
@@ -155,6 +158,8 @@ pub enum Command {
     PlayFullWindow,
     /// Plays the whole game: from the first scene, whichever is open.
     PlayFromFirst,
+    /// Asks how the project becomes a game of its own.
+    ExportGame,
     Pause,
     Step,
     Stop,
@@ -304,6 +309,16 @@ pub enum Level {
     Error,
 }
 
+impl Level {
+    fn for_log(self) -> log::Level {
+        match self {
+            Self::Info => log::Level::Info,
+            Self::Warning => log::Level::Warn,
+            Self::Error => log::Level::Error,
+        }
+    }
+}
+
 /// A line in the console.
 pub struct Message {
     pub level: Level,
@@ -342,9 +357,13 @@ pub struct Drag {
 #[derive(Default)]
 pub struct FrameRate {
     frames: u32,
+    /// Those of them that were not made up.
+    drawn: u32,
     seconds: f32,
     /// How long a frame took, in seconds. 0 until it is known.
     each: f32,
+    /// How many of the frames were shown for each one that was drawn. The others are made up.
+    shown: f32,
     /// How long the scene has not been drawn, in seconds.
     rested: f32,
     /// How long the graphics card worked on some of these frames, in seconds, and how many.
@@ -370,28 +389,30 @@ impl FrameRate {
         }
     }
 
-    /// Counts a frame that came `seconds` after the one before. The main thread worked for
-    /// `processor` seconds of them, and waited for the rest.
-    pub fn count(&mut self, seconds: f32, processor: Option<f32>) {
+    /// Counts a frame that came `seconds` after the one before, or as many as were shown for it. The
+    /// main thread worked for `processor` seconds of them, and waited for the rest.
+    pub fn count(&mut self, seconds: f32, processor: Option<f32>, shown: u32) {
         // The window was minimized or the computer asleep.
         if seconds > 2.0 {
             *self = Self::default();
             return;
         }
         self.rested = 0.0;
-        self.frames += 1;
+        self.frames += shown;
+        self.drawn += 1;
         self.seconds += seconds;
         self.computed += processor.unwrap_or(0.0);
         if self.seconds >= 0.5 {
             self.each = self.seconds / self.frames as f32;
             let computed = std::mem::take(&mut self.computed);
-            self.processor = processor.map(|_| computed / self.frames as f32);
+            self.processor = processor.map(|_| computed / self.drawn as f32);
             let (seconds, frames) = std::mem::take(&mut self.timed);
             // A slow frame can take longer than this until its time is known.
             if frames > 0 {
                 self.work = seconds / frames as f32;
             }
-            (self.frames, self.seconds) = (0, 0.0);
+            self.shown = self.frames as f32 / self.drawn as f32;
+            (self.frames, self.drawn, self.seconds) = (0, 0, 0.0);
         }
     }
 
@@ -417,6 +438,9 @@ impl FrameRate {
     /// longer of the two times mostly tells what slows the scene down.
     pub fn text(&self) -> Option<String> {
         let mut text = (self.each > 0.0).then(|| format!("{:.0} fps", 1.0 / self.each))?;
+        if self.shown > 1.0 {
+            text += &format!("  {:.0} drawn", 1.0 / (self.each * self.shown));
+        }
         if let Some(processor) = self.processor {
             text += &format!("  CPU {:.1} ms", processor * 1000.0);
         }
@@ -518,6 +542,14 @@ pub struct Editor {
     /// What it can do that with.
     pub devices: Devices,
     pub can_bounce_light: bool,
+    /// Whether DLSS can do the upscaling.
+    pub can_dlss: bool,
+    /// The mode of DLSS that fits the viewport, as its place in `dlss::MODES`.
+    pub automatic_dlss: usize,
+    /// How many pictures DLSS can show for each that is drawn.
+    pub most_frames: u32,
+    /// How many pictures the screen shows in a second, if that is known.
+    pub refresh_rate: Option<u32>,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
     /// The techniques that do nothing in this scene, and why.
@@ -634,6 +666,12 @@ pub struct Editor {
     pub waiting: Option<Command>,
     /// While the person names a new project.
     pub new_project: Option<NewProject>,
+    /// While the person chooses how the game is exported.
+    pub export_window: Option<ExportWindow>,
+    /// The game that is being written.
+    pub exporting: Option<Exporting>,
+    /// This program is an exported game, and nobody sees the editor.
+    pub player: Option<Box<Player>>,
     /// While the person chooses a file.
     pub file_window: Option<FileWindow>,
     /// The window of the editor. That one stays in front of it if the system can do that.
@@ -702,6 +740,10 @@ impl Editor {
             can_path_trace: false,
             devices: Devices::default(),
             can_bounce_light: false,
+            can_dlss: false,
+            automatic_dlss: 0,
+            most_frames: 1,
+            refresh_rate: None,
             can_page_shadows: false,
             idle: Vec::new(),
             costs: Costs::default(),
@@ -775,6 +817,9 @@ impl Editor {
             explained: 1,
             waiting: None,
             new_project: None,
+            export_window: None,
+            exporting: None,
+            player: None,
             file_window: None,
             window: None,
             alert: None,
@@ -806,11 +851,29 @@ impl Editor {
         editor
     }
 
+    /// How many pictures are shown for each drawn one. Waiting for the screen, each takes one of its
+    /// turns, and with more of them too few would be left to draw.
+    pub fn shown_frames(&self) -> u32 {
+        /// Fewer drawn ones a second feel slow, whatever is shown in between.
+        const LEAST_DRAWN: u32 = 30;
+        let fitting = match self.refresh_rate {
+            // Windows says 59 where it is 59.94.
+            Some(rate) if self.vsync => ((rate + 1) / LEAST_DRAWN).max(1),
+            _ => u32::MAX,
+        };
+        self.settings.frames.min(self.most_frames).min(fitting)
+    }
+
     /// Adds a line to the console.
     pub fn say(&mut self, level: Level, text: impl Into<String>) {
+        let text = text.into();
+        if self.player.is_some() {
+            // Nobody sees the Console there.
+            log::log!(level.for_log(), "{text}");
+        }
         self.messages.push(Message {
             level,
-            text: text.into(),
+            text,
             time: self.started.elapsed().as_secs(),
         });
         if self.messages.len() > 1000 {
@@ -925,6 +988,9 @@ impl Editor {
     }
 
     pub fn title(&self) -> String {
+        if let Some(player) = &self.player {
+            return player.game.name.clone();
+        }
         if self.show_start {
             return "Maximus".into();
         }
@@ -933,7 +999,9 @@ impl Editor {
     }
 
     pub fn is_unsaved(&self) -> bool {
-        self.example.is_none() && (self.document != self.saved || self.scenes.is_unsaved())
+        self.player.is_none()
+            && self.example.is_none()
+            && (self.document != self.saved || self.scenes.is_unsaved())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1267,6 +1335,7 @@ impl Editor {
             Command::Play => self.start(false),
             Command::PlayFullWindow => self.start(true),
             Command::PlayFromFirst => self.play_from_first(),
+            Command::ExportGame => self.ask_for_export(),
             Command::Pause => {
                 self.play = match self.play {
                     Play::Stopped => Play::Stopped,
@@ -2045,7 +2114,7 @@ impl Editor {
     }
 
     /// `saved_in` is where saving puts it. `name` is for a scene from before they had names.
-    fn show_file(
+    pub fn show_file(
         &mut self,
         path: &Path,
         saved_in: Option<PathBuf>,
@@ -2092,7 +2161,7 @@ impl Editor {
     }
 
     /// The project as it is saved, which also says from where its scenes are seen.
-    fn with_view(&self) -> Document {
+    pub fn with_view(&self) -> Document {
         let mut file = self.document.clone();
         file.view = Some(document::View {
             from: self.camera.position,
@@ -2128,6 +2197,9 @@ impl Editor {
             if let Err(error) = self.recovery.finish() {
                 log::warn!("could not keep unsaved work: {error}");
             }
+        }
+        if let Some(exporting) = &self.exporting {
+            exporting.cancel_and_wait();
         }
     }
 
@@ -2899,6 +2971,24 @@ mod tests {
         editor.commands.push(command);
         editor.run_commands();
         editor.finish_frame(false);
+    }
+
+    #[test]
+    fn made_up_pictures_leave_the_screen_enough_drawn_ones() {
+        let mut editor = editor();
+        (editor.settings.frames, editor.most_frames) = (4, 6);
+        let mut shown = |rate, vsync| {
+            (editor.refresh_rate, editor.vsync) = (rate, vsync);
+            editor.shown_frames()
+        };
+        assert_eq!(shown(Some(60), true), 2);
+        assert_eq!(shown(Some(59), true), 2);
+        assert_eq!(shown(Some(24), true), 1);
+        assert_eq!(shown(Some(144), true), 4);
+        assert_eq!(shown(Some(60), false), 4);
+        assert_eq!(shown(None, true), 4);
+        editor.most_frames = 1;
+        assert_eq!(editor.shown_frames(), 1);
     }
 
     #[test]

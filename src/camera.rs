@@ -242,11 +242,16 @@ impl Camera {
     }
 
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
+        self.projection(aspect) * self.view()
+    }
+
+    /// From the camera to the picture.
+    pub fn projection(&self, aspect: f32) -> Mat4 {
         // wgpu uses the same clip space as DirectX. Depth goes from 1 at the closest point to
         // 0 at infinity, which is precise at any distance.
         let mut lens = directx::perspective_infinite_reverse(self.slope.atan() * 2.0, aspect, NEAR);
         lens.z_axis.y += self.rise() / self.slope;
-        lens * self.view()
+        lens
     }
 }
 

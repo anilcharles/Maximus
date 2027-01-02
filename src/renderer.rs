@@ -13,6 +13,7 @@ use crate::{
     camera::{Camera, NEAR},
     cloth::Breeze,
     decals::{self, Decals},
+    dlss::{self, Between, Dlss, Moved},
     environment::Panorama,
     exposure::{self, Exposure, Meter},
     film,
@@ -33,7 +34,7 @@ use crate::{
     rays::World,
     reflections::{self, Reflections},
     scene::{Scene, Sky},
-    scene_data::{Edit, SceneData},
+    scene_data::{Edit, Keeping, SceneData},
     settings::{Settings, TECHNIQUES},
     shadows::{self, Shadows},
     sky::Look,
@@ -145,9 +146,22 @@ pub struct Frame {
     pub grid: bool,
 }
 
+/// True if the camera was put somewhere else instead of moving there. What it saw before is no help then,
+/// and blending from it would smear. `step` is how far it moved for the frame before.
+fn is_cut(before: &Camera, now: &Camera, step: f32) -> bool {
+    const FAR: f32 = 10.0;
+    /// One that already flies fast over a landscape can go on, and get faster.
+    const FASTER: f32 = 4.0;
+    /// The cosine of 45 degrees.
+    const TURNED: f32 = 0.707;
+    before.position.distance(now.position) > FAR.max(step * FASTER)
+        || before.film().dot(now.film()) < TURNED
+}
+
 /// What the previous frame looked like, to know how far everything moved.
 #[derive(Clone, Copy)]
 struct Previous {
+    camera: Camera,
     view_projection: Mat4,
     /// As in `FrameUniform`.
     jitter: Vec2,
@@ -216,7 +230,9 @@ struct Targets {
 /// What makes a small picture large.
 enum Upscales {
     MetalFx(Upscaler),
-    /// Where there is no MetalFX.
+    /// Only if it is asked for.
+    Dlss(Box<dlss::Scaler>),
+    /// Where there is none of these.
     Own(upscaler::Own),
 }
 
@@ -249,6 +265,7 @@ pub struct Side {
     targets: Targets,
     output_size: UVec2,
     previous: Option<Previous>,
+    step: f32,
     /// Each picture needs its own, because the places of its samples depend on it.
     number: u32,
 }
@@ -269,6 +286,7 @@ pub struct Shown {
 
 /// What stays the same when the size of the picture changes.
 struct Shared {
+    dlss: Option<Dlss>,
     data: SceneData,
     panorama: Panorama,
     frame_buffer: wgpu::Buffer,
@@ -281,8 +299,10 @@ struct Shared {
     cluster_bindings: wgpu::BindGroup,
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
-    /// Only made where MetalFX is missing.
+    /// Only made where MetalFX and DLSS are missing or not used.
     upscale_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
+    /// Only for DLSS.
+    sky_motion: std::sync::OnceLock<wgpu::RenderPipeline>,
     lighting_pipeline: wgpu::ComputePipeline,
     film: film::Pipelines,
     exposure: exposure::Pipelines,
@@ -367,7 +387,23 @@ pub struct Renderer {
     shown_at: Option<std::time::Instant>,
     targets: Targets,
     output_size: UVec2,
+    /// In place of `detail_of_images`.
+    #[cfg(test)]
+    image_pixel: Option<f32>,
     previous: Option<Previous>,
+    /// How far the camera moved for the last frame, in meters.
+    step: f32,
+    /// True once making up pictures went wrong.
+    cant_make_up: bool,
+    /// How the camera moved to the last picture, for making up some in between.
+    moved: Option<Moved>,
+    /// Made when pictures are first made up, for these sizes of the finished picture and of what is
+    /// drawn. Nothing if that didn't work.
+    generator: Option<([UVec2; 2], Option<dlss::Generator>)>,
+    /// The number of the last picture that `generator` knows.
+    made_up_at: Option<u32>,
+    /// Whether that was right before the one that was drawn last.
+    follows: bool,
     number: u32,
     /// What the scene has for techniques to work on.
     facts: Facts,
@@ -470,11 +506,13 @@ impl Renderer {
         let (clusters, cluster_bindings) =
             create_clusters(device, &cluster_pipeline, &frame_buffer, &data);
         let shared = Shared {
+            dlss: gpu.dlss.clone(),
             clusters,
             cluster_pipeline,
             cluster_bindings,
             gtao_pipeline: compute("gtao", include_str!("shaders/gtao.wgsl")),
             upscale_pipeline: Default::default(),
+            sky_motion: Default::default(),
             blur_pipeline: compute("blur", include_str!("shaders/blur.wgsl")),
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
@@ -539,9 +577,17 @@ impl Renderer {
             shown_at: None,
             gbuffer_pipelines,
             targets: Targets::new(device, &gpu.queue, size, Settings::NONE, &shared, extra),
+            #[cfg(test)]
+            image_pixel: None,
             output_size: size,
             shared,
             previous: None,
+            step: 0.0,
+            cant_make_up: false,
+            moved: None,
+            generator: None,
+            made_up_at: None,
+            follows: false,
             number: 0,
             hides_sky: false,
             edits: 0,
@@ -705,13 +751,13 @@ impl Renderer {
         }
     }
 
-    /// Keeps detailed meshes only where they are needed, or all of them. Returns true if that is a
-    /// change, which is like an edit that returned `Edit::ReplacedMeshes`.
-    pub fn stream(&mut self, on: bool) -> bool {
-        if self.shared.data.streams() == on {
+    /// Changes what of the meshes is in memory. Returns true if that is a change, which is like an
+    /// edit that returned `Edit::ReplacedMeshes`.
+    pub fn keep(&mut self, keeping: Keeping) -> bool {
+        if self.shared.data.keeping() == keeping {
             return false;
         }
-        self.shared.data.set_streams(on);
+        self.shared.data.set_keeping(keeping);
         let empty = Scene::new("", |_| unreachable!("never drawn"), self.scene.path);
         let scene = std::mem::replace(&mut self.scene, empty);
         self.scene.graphs = scene.graphs.clone();
@@ -760,6 +806,7 @@ impl Renderer {
             ),
             output_size: size,
             previous: None,
+            step: 0.0,
             number: 0,
         }
     }
@@ -769,6 +816,7 @@ impl Renderer {
         std::mem::swap(&mut self.targets, &mut side.targets);
         std::mem::swap(&mut self.output_size, &mut side.output_size);
         std::mem::swap(&mut self.previous, &mut side.previous);
+        std::mem::swap(&mut self.step, &mut side.step);
         std::mem::swap(&mut self.number, &mut side.number);
         // Both draw to the same shadow map.
         self.known_shadows = None;
@@ -794,6 +842,10 @@ impl Renderer {
     /// are needed for the first time.
     pub fn fit(&mut self, settings: Settings) {
         self.load_images(settings);
+        if self.shown_for_each(settings) == 1 {
+            // It takes hundreds of megabytes.
+            self.generator = None;
+        }
         let images = self.shared.data.colors.clone();
         if self.targets.images != images {
             // It may have been away as a `Side` while the images were replaced.
@@ -874,6 +926,7 @@ impl Renderer {
             || known.scale != settings.scale
             || known.has("subsurface") != settings.has("subsurface")
             || known.has("upscaling") != settings.has("upscaling")
+            || known.dlss != settings.dlss
         {
             let extra = Extra::of(&self.scene.graphs);
             let size = self.output_size;
@@ -1093,6 +1146,7 @@ impl Renderer {
         let jitter = self.jitter() * vec2(2.0, -2.0) / size;
         let view_projection = Mat4::from_translation(jitter.extend(0.0)) * clean;
         let previous = self.previous.unwrap_or(Previous {
+            camera: frame.camera,
             view_projection: clean,
             jitter: Vec2::ZERO,
             time: frame.time,
@@ -1200,9 +1254,10 @@ impl Renderer {
                 },
                 sky.weather.clouds,
                 sky.weather.cloud_height,
-                0.0,
+                // Each of them would be blurred as much as the ones between them together.
+                self.shown_for_each(frame.settings) as f32,
             ),
-            wind: sky.weather.wind().extend(previous.time).extend(0.0),
+            wind: (sky.weather.wind().extend(previous.time)).extend(self.detail_of_images()),
             look: self.look(&sky, film_tone, frame),
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
@@ -1243,7 +1298,17 @@ impl Renderer {
         }
         self.shared.visibility.update(&self.queue, views);
         self.detail = half_pixel;
+        self.moved = Some(Moved {
+            camera: frame.camera,
+            aspect: size.x / size.y,
+            before: previous.view_projection,
+            reset: self.previous.is_none(),
+            still: self.previous.is_some_and(|last| {
+                last.camera == frame.camera && last.time == frame.time && last.edits == self.edits
+            }),
+        });
         self.previous = Some(Previous {
+            camera: frame.camera,
             view_projection: clean,
             jitter,
             time: frame.time,
@@ -1424,6 +1489,13 @@ impl Renderer {
     ) {
         let uses_tiles = frame.settings.has("virtualtexturing");
         self.update_tiles(false);
+        if let Some(last) = self.previous {
+            let step = last.camera.position.distance(frame.camera.position);
+            if is_cut(&last.camera, &frame.camera, self.step) {
+                self.previous = None;
+            }
+            self.step = step;
+        }
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         let still = (self.previous)
             .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
@@ -1720,6 +1792,32 @@ impl Renderer {
             };
             commands.push(upscaler.encode(&self.device, &input));
         }
+        if matches!(&self.targets.upscaler, Some((Upscales::Dlss(_), _)))
+            || self.shown_for_each(frame.settings) > 1
+        {
+            self.add_sky_motion(encoder, &mut profiler);
+        }
+        if let Some((Upscales::Dlss(scaler), output)) = &mut self.targets.upscaler {
+            let input = upscaler::Input {
+                color: &self.targets.hdr,
+                depth: &self.targets.depth,
+                motion: &self.targets.gbuffer[2],
+                output,
+                size: self.targets.size,
+                jitter,
+                reset,
+            };
+            // As with MetalFX.
+            let upscaling = scaler.encode(encoder, &input);
+            if upscaling.is_none() {
+                // From the next picture on, the upscaler of Maximus does it.
+                self.shared.dlss = None;
+                self.targets.settings.dlss = dlss::Use::Off;
+            }
+            let next = self.device.create_command_encoder(&Default::default());
+            commands.push(std::mem::replace(encoder, next).finish());
+            commands.extend(upscaling);
+        }
         if let Some(lens) = &self.targets.lens {
             lens.draw(encoder, &mut profiler);
         }
@@ -1742,6 +1840,142 @@ impl Renderer {
         {
             virtualized.check_room();
         }
+    }
+
+    /// See sky_motion.wgsl.
+    fn add_sky_motion(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        profiler: &mut Option<&mut Profiler>,
+    ) {
+        let pipeline = self.shared.sky_motion.get_or_init(|| {
+            let source = include_str!("shaders/sky_motion.wgsl");
+            let module = gfx::shader(&self.device, "sky motion", source);
+            let depth = wgpu::DepthStencilState {
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Equal),
+                ..gfx::closest_wins(DEPTH_FORMAT)
+            };
+            let targets = [Some(MOTION_FORMAT.into())];
+            let (label, primitive) = ("sky motion", Default::default());
+            gfx::render_pipeline(
+                &self.device,
+                label,
+                &module,
+                primitive,
+                Some(depth),
+                &targets,
+            )
+        });
+        let bindings = gfx::bind(
+            &self.device,
+            &pipeline.get_bind_group_layout(0),
+            &[(0, self.shared.frame_buffer.as_entire_binding())],
+        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sky motion"),
+            color_attachments: &[gfx::draw_on(&self.targets.gbuffer[2])],
+            depth_stencil_attachment: gfx::draw_on_depth(&self.targets.depth),
+            timestamp_writes: profiler
+                .as_mut()
+                .map(|profiler| profiler.render("sky motion")),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The size of a pixel for reading the images of materials, in pixels. DLSS makes a picture as sharp
+    /// as a large one only from images that are as fine as there, and half a pixel more, because it sees
+    /// each place many times.
+    fn detail_of_images(&self) -> f32 {
+        #[cfg(test)]
+        if let Some(pixel) = self.image_pixel {
+            return pixel;
+        }
+        match &self.targets.upscaler {
+            Some((Upscales::Dlss(_), _)) => {
+                self.targets.size.x as f32 / self.output_size.x as f32 * 0.5
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// How many pictures can be shown for each one that is drawn. 1 if none can be made up.
+    pub fn most_frames(&self) -> u32 {
+        if self.cant_make_up {
+            return 1;
+        }
+        (self.shared.dlss.as_ref()).map_or(1, Dlss::most_frames)
+    }
+
+    /// The size of the finished picture.
+    pub fn output_size(&self) -> UVec2 {
+        self.output_size
+    }
+
+    /// How many pictures these settings show for each one that is drawn.
+    pub fn shown_for_each(&self, settings: Settings) -> u32 {
+        settings.frames.min(self.most_frames())
+    }
+
+    pub fn has_dlss(&self) -> bool {
+        self.shared.dlss.is_some()
+    }
+
+    /// Whether the last drawn picture shows the same as the one before, so that nothing is in between.
+    pub fn stands_still(&mut self) -> bool {
+        let still = self.moved.as_ref().is_some_and(|moved| moved.still);
+        if still && self.made_up_at == Some(self.number.wrapping_sub(1)) {
+            // What is made up next can still start from the picture that it knows.
+            self.made_up_at = Some(self.number);
+        }
+        still
+    }
+
+    /// The picture that was made up last.
+    pub fn made_up(&self) -> Option<&wgpu::TextureView> {
+        let (_, generator) = self.generator.as_ref()?;
+        Some(generator.as_ref()?.picture())
+    }
+
+    /// Makes up a picture between the last drawn one and `shown`, which was drawn just now: number
+    /// `index` of `count`, from 1. They have to be made in order. `None` if that doesn't work.
+    /// The colors are those of the screen, and it is only there until the next.
+    pub fn make_up(
+        &mut self,
+        shown: &wgpu::TextureView,
+        index: u32,
+        count: u32,
+    ) -> Option<&wgpu::TextureView> {
+        let sizes = [self.output_size, self.targets.size];
+        let known = self.generator.as_ref().map(|(known, _)| *known);
+        if known != Some(sizes) {
+            let dlss = self.shared.dlss.as_ref()?;
+            self.generator = Some((sizes, dlss.generator(&self.queue, sizes)));
+            self.made_up_at = None;
+        }
+        let mut moved = self.moved.clone()?;
+        let (_, generator) = self.generator.as_mut()?;
+        let Some(generator) = generator else {
+            self.cant_make_up = true;
+            return None;
+        };
+        if index == 1 {
+            let last = self.made_up_at.replace(self.number);
+            self.follows = last.is_some_and(|last| last.wrapping_add(1) == self.number);
+        }
+        // It doesn't know the picture before.
+        moved.reset |= !self.follows;
+        let between = Between {
+            shown,
+            depth: &self.targets.depth,
+            motion: &self.targets.gbuffer[2],
+            moved: &moved,
+        };
+        self.cant_make_up = !generator.draw(&self.queue, &between, index, count);
+        (!self.cant_make_up).then(|| generator.picture())
     }
 
     /// See `VirtualTextures::update`.
@@ -2097,7 +2331,20 @@ impl Targets {
         shared: &Shared,
         extra: Extra,
     ) -> Self {
-        let size = (output * settings.scale / 100).max(UVec2::ONE);
+        // It decides itself how large it wants the picture.
+        let scaler = (shared.dlss.as_ref())
+            .filter(|_| settings.has("upscaling"))
+            .and_then(|dlss| {
+                let place = match settings.dlss {
+                    dlss::Use::Off => return None,
+                    dlss::Use::Chosen => dlss::mode(settings.scale),
+                    dlss::Use::Auto => dlss::automatic(output),
+                };
+                dlss.scaler(queue, output, place)
+            });
+        let size = (scaler.as_ref())
+            .map_or(output * settings.scale / 100, dlss::Scaler::size)
+            .max(UVec2::ONE);
         let texture =
             |label, format, usage| gfx::texture(device, label, size.into(), format, usage);
         let gbuffer =
@@ -2109,6 +2356,10 @@ impl Targets {
         let usage = Usage::STORAGE_BINDING;
         let upscaler = settings.has("upscaling").then(|| {
             let large = |usage| gfx::texture(device, "upscaled", output.into(), HDR_FORMAT, usage);
+            if let Some(scaler) = scaler {
+                let large = large(Usage::STORAGE_BINDING);
+                return (Upscales::Dlss(Box::new(scaler)), large);
+            }
             if let Some(upscaler) = Upscaler::new(device, size, output) {
                 let large = large(Usage::STORAGE_BINDING | Usage::RENDER_ATTACHMENT);
                 clear_through_wgpu(device, queue, &large);
@@ -2406,6 +2657,7 @@ fn bind_gbuffer(
             (1, shared.data.objects.as_entire_binding()),
             (2, shared.data.materials.as_entire_binding()),
             (3, shared.visibility.visible()),
+            (13, shared.visibility.copies()),
             (4, shared.data.uvs.as_entire_binding()),
             (8, shared.data.parameters.as_entire_binding()),
             (9, shared.data.vertices.as_entire_binding()),
@@ -2712,6 +2964,7 @@ mod tests {
         animation::{Clip, Easing, Key, Moves, Property, Track},
         camera::Camera,
         document::{Document, Library, Object, SHAPES, Shape},
+        instancing::tests::repeating_crown,
         material_graph::{Blend, Graph, Kind, Shading, Value, tests::everything},
         materials::{ImageAsset, MaterialAsset, Source},
         path_settings::{Method, PathSettings},
@@ -4212,16 +4465,19 @@ mod tests {
             };
             let plain = "none+sun+lights+sky+culling+shadows+clusters";
             let fine = draw(size * FINER, plain, 1, false).smaller(FINER);
-            for moves in [false, true] {
+            for (moves, way) in [(false, ""), (true, ""), (false, "+dlss"), (true, "+dlss")] {
+                if !way.is_empty() && gpu.dlss.is_none() {
+                    continue;
+                }
                 let off = |scale: u32| {
                     let picture = draw(size, &format!("{plain}+scale{scale}"), 1, false);
                     picture.difference(&fine)
                 };
                 let on = |scale: u32| {
-                    let settings = format!("{plain}+upscaling+scale{scale}");
+                    let settings = format!("{plain}+upscaling+scale{scale}{way}");
                     let picture = draw(size, &settings, 40, moves);
                     if let Some(dir) = &dir {
-                        let name = format!("{name}-{scale}-{moves}.png");
+                        let name = format!("{name}-{scale}-{moves}{way}.png");
                         picture.save(&dir.join(name)).unwrap();
                     }
                     picture.difference(&fine)
@@ -4229,7 +4485,7 @@ mod tests {
                 let [off_50, off_67, off_100] = [50, 67, 100].map(off);
                 let [on_50, on_67, on_100] = [50, 67, 100].map(on);
                 println!(
-                    "{name}, moves: {moves}. Off: {off_50} at 50%, {off_67} at 67%, {off_100} at \
+                    "{name}{way}, moves: {moves}. Off: {off_50} at 50%, {off_67} at 67%, {off_100} at \
                      100%. On: {on_50}, {on_67}, {on_100}"
                 );
                 assert!(on_50 < off_50 && on_67 < off_67);
@@ -4288,11 +4544,104 @@ mod tests {
         };
         let size = UVec2::new(480, 270);
         let fine = draw(size * 4, "none+sky", 1).smaller(4);
-        for scale in [50, 67, 100] {
+        let ways = [""].into_iter().chain(gpu.dlss.as_ref().map(|_| "+dlss"));
+        for (scale, way) in ways.flat_map(|way| [50, 67, 100].map(|scale| (scale, way))) {
             let off = draw(size, &format!("none+sky+scale{scale}"), 1).difference(&fine);
-            let on = draw(size, &format!("none+sky+upscaling+scale{scale}"), 64).difference(&fine);
-            println!("{scale}%: {off} without, {on} with");
-            assert!(on < off * 0.75, "{scale}%: {off} without, {on} with");
+            let settings = format!("none+sky+upscaling+scale{scale}{way}");
+            let on = draw(size, &settings, 64).difference(&fine);
+            println!("{scale}%{way}: {off} without, {on} with");
+            assert!(on < off * 0.75, "{scale}%{way}: {off} without, {on} with");
+        }
+    }
+
+    #[test]
+    fn only_a_jump_of_the_camera_is_a_cut() {
+        let at = |x: f32, towards: Vec3| {
+            let position = Vec3::new(x, 2.0, 0.0);
+            Camera::new(position, position + towards)
+        };
+        let before = at(0.0, Vec3::NEG_Z);
+        // A fast car, and a fast turn of the mouse.
+        assert!(!is_cut(&before, &at(3.0, Vec3::NEG_Z), 0.0));
+        assert!(!is_cut(&before, &at(0.0, Vec3::new(0.5, 0.0, -1.0)), 0.0));
+        assert!(is_cut(&before, &at(50.0, Vec3::NEG_Z), 0.0));
+        // Flying over a landscape at 1000 m/s.
+        assert!(!is_cut(&before, &at(17.0, Vec3::NEG_Z), 16.0));
+        assert!(is_cut(&before, &at(0.0, Vec3::X), 0.0));
+    }
+
+    /// Compares what DLSS makes up with what is there at that moment.
+    #[test]
+    #[ignore = "needs a program built with DLSS, and a graphics card that can do it"]
+    fn made_up_pictures_are_in_between() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = UVec2::new(1280, 720);
+        let dir = std::env::var_os("MAXIMUS_TEST_PICTURES").map(std::path::PathBuf::from);
+        let plain = "none+sun+lights+sky+culling+shadows+clusters+upscaling+scale100";
+        for name in ["outdoor", "indoor"] {
+            let scene = crate::scenes::by_name(name).unwrap();
+            let mut renderer = Renderer::new(&gpu, scene.clone(), picture::FORMAT, size);
+            let most = renderer.most_frames();
+            if most < 2 {
+                println!("no pictures can be made up here");
+                return;
+            }
+            let canvas = Canvas::new(&gpu, size);
+            let wait = || {
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap()
+            };
+            // Slow enough that much moves between two pictures.
+            let step = 1.0 / 20.0;
+            let (from, to) = (2.0, 2.0 + step);
+            let at = |time: f32| Frame {
+                camera: (scene.path)(time),
+                time,
+                settings: Settings::parse(&format!("{plain}+dlss+frames{most}")).unwrap(),
+                grid: false,
+            };
+            // As it is without DLSS Frame Generation. All of them arrive there the same way.
+            let truth = |time: f32| {
+                let mut renderer = Renderer::new(&gpu, scene.clone(), picture::FORMAT, size);
+                for before in (0..20).rev() {
+                    renderer.draw(&canvas.view, &at(time - before as f32 * step), None);
+                    wait();
+                }
+                canvas.read(&gpu).unwrap()
+            };
+            let (first, last) = (truth(from), truth(to));
+            for shown in 2..=most {
+                renderer.previous = None;
+                for before in (0..20).rev() {
+                    renderer.draw(&canvas.view, &at(to - before as f32 * step), None);
+                    for index in 1..shown {
+                        let texture = renderer.make_up(&canvas.view, index, shown - 1).unwrap();
+                        let texture = texture.texture().clone();
+                        wait();
+                        if before > 0 {
+                            continue;
+                        }
+                        let picture = Picture::read(&gpu, &texture, UVec2::ZERO, size).unwrap();
+                        let time = from + step * index as f32 / shown as f32;
+                        let real = truth(time);
+                        let [made, old, new] =
+                            [&picture, &first, &last].map(|other| real.difference(other));
+                        println!(
+                            "{name}, {index} of {shown}: {made} made up, {old} the one before, \
+                             {new} the one after"
+                        );
+                        if let Some(dir) = &dir {
+                            let name = format!("{name}-{index}-of-{shown}");
+                            picture
+                                .save(&dir.join(format!("{name}-made-up.png")))
+                                .unwrap();
+                            real.save(&dir.join(format!("{name}-real.png"))).unwrap();
+                        }
+                        assert!(made < old.min(new), "{name}, {index} of {shown}");
+                    }
+                }
+            }
         }
     }
 
@@ -6100,7 +6449,7 @@ mod tests {
         let [mut whole, mut streamed] =
             [0; 2].map(|_| Renderer::new(&gpu, row_of_balls(), picture::FORMAT, SIZE));
         let everything = whole.data().mesh_memory();
-        assert!(streamed.stream(true) && !streamed.stream(true));
+        assert!(streamed.keep(Keeping::Near) && !streamed.keep(Keeping::Near));
         let memory = streamed.data().mesh_memory();
         println!("memory in path tracer: {everything}, streamed {memory}");
         assert!(memory < everything * 7 / 10);
@@ -6150,7 +6499,7 @@ mod tests {
             assert!(is_whole.len() < 55, "at {z}: {}", is_whole.len());
         }
         assert!(seen.len() > 30, "{}", seen.len());
-        assert!(streamed.stream(false));
+        assert!(streamed.keep(Keeping::Everything));
         assert!(draw(&mut streamed, 5.0, false) == draw(&mut whole, 5.0, false));
         // Bounced light reads what its rays hit from the meshes.
         let [expected, found] =
@@ -6158,6 +6507,119 @@ mod tests {
         let difference = expected.difference(&found);
         println!("with bounced light after streaming in path tracer: {difference}");
         assert!(difference < 0.5, "{difference}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn trees_of_copies_look_like_whole_ones() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let mut scene = crate::scenes::by_name("demo").unwrap();
+        let plane = scene.objects.iter().position(|object| object.mesh == 1);
+        let ground = scene.objects.swap_remove(plane.unwrap());
+        scene.objects = vec![ground];
+        let leaves = scene.material(crate::scene::Material::plain([0.1, 0.5, 0.1], 0.6));
+        let glass = scene.material(crate::scene::Material {
+            see_through: true,
+            ..crate::scene::Material::plain([0.9; 3], 0.1)
+        });
+        let crowns =
+            [(3, 120), (4, 200), (3, 130)].map(|(twigs, copies)| repeating_crown(twigs, copies));
+        let crowns = crowns.map(|crown| scene.mesh(crown.with_lods()));
+        for number in 0..24 {
+            let place = Vec3::new(
+                (number % 6) as f32 * 7.0 - 17.0,
+                0.5,
+                (number / 6) as f32 * -9.0,
+            );
+            let turn = glam::Quat::from_rotation_y(number as f32);
+            let place = Mat4::from_rotation_translation(turn, place);
+            scene.add(crowns[number % 2], leaves, place).sway = 0.3;
+        }
+        // What is see-through stays one mesh.
+        scene.add(
+            crowns[2],
+            glass,
+            Mat4::from_translation(Vec3::new(-4.5, 0.5, 0.0)),
+        );
+        let far = scene.clone();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+        let mut look = |settings: &str| {
+            renderer.previous = None;
+            renderer.number = 0;
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(-3.0, 2.0, 4.0), Vec3::new(-2.0, 1.8, 0.0)),
+                settings: Settings::parse(settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.keep(Keeping::of(&frame.settings));
+            // Occlusion culling looks at the frame before.
+            for _ in 0..2 {
+                renderer.draw(&canvas.view, &frame, None);
+            }
+            let memory = renderer.data().mesh_memory();
+            let counts = renderer.shared.visibility.counts(&gpu);
+            (canvas.read(&gpu).unwrap(), memory, counts)
+        };
+        let base = "none+sun+sky+lights+lampshadows+shadows+culling+scale100";
+        for more in [
+            "",
+            "+lod",
+            "+lod+occlusion",
+            "+lod+wind",
+            "+lod+virtualshadows",
+            "+lod+gi",
+        ] {
+            let more = match more {
+                "+lod+gi" if !gpu_traces(&gpu) => continue,
+                more => more,
+            };
+            let (whole, all, whole_counts) = look(&format!("{base}{more}"));
+            let (copies, once, counts) = look(&format!("{base}{more}+hierarchicalinstancing"));
+            let difference = whole.difference(&copies);
+            println!(
+                "path tracer {more}: {difference}, {all} to {once}, {whole_counts:?} {counts:?}"
+            );
+            save_for_a_look(&whole, &format!("copies{more}-without"));
+            save_for_a_look(&copies, &format!("copies{more}-with"));
+            assert!(once * 3 < all * 2, "{all} to {once}");
+            assert_eq!(whole_counts[0], counts[0]);
+            assert!(difference < 1.0, "{more}: {difference}");
+        }
+        let repeated = |mesh: &crate::scene_data::MeshRange| mesh.repeated.is_some();
+        assert_eq!(
+            renderer
+                .data()
+                .meshes
+                .iter()
+                .filter(|mesh| repeated(mesh))
+                .count(),
+            2
+        );
+
+        // Flat pictures are taken once, so each needs a renderer that has none.
+        let [whole, copies] = ["", "+hierarchicalinstancing"].map(|more| {
+            let mut renderer = Renderer::new(&gpu, far.clone(), picture::FORMAT, size);
+            let settings = format!("none+sun+sky+lod+culling+impostors+scale100{more}");
+            let frame = Frame {
+                camera: Camera::new(Vec3::new(0.0, 30.0, 130.0), Vec3::ZERO),
+                settings: Settings::parse(&settings).unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.keep(Keeping::of(&frame.settings));
+            renderer.draw(&canvas.view, &frame, None);
+            let count = renderer
+                .shared
+                .impostors
+                .as_ref()
+                .map(|flat| flat.count(&gpu));
+            assert!(count >= Some(24), "{count:?}");
+            canvas.read(&gpu).unwrap()
+        });
+        let difference = whole.difference(&copies);
+        println!("path tracer flat: {difference}");
+        assert!(difference < 0.2, "{difference}");
     }
 
     fn gpu_traces(gpu: &Gpu) -> bool {
@@ -6392,6 +6854,40 @@ mod tests {
             canvas.read(&gpu).unwrap()
         });
         assert!(tiled.difference(&whole) < 0.1);
+    }
+
+    /// What DLSS gets, here with the upscaler of Maximus.
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn upscaling_keeps_more_of_finer_images() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, false));
+        let size = UVec2::new(640, 360);
+        let camera = Camera::new(Vec3::new(1.1, 0.5, 1.3), Vec3::new(0.0, 0.3, 0.0));
+        let draw = |size: UVec2, settings: &str, pixel: f32, frames: u32| {
+            let scene = detailed_scene(9, 1024);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            renderer.image_pixel = Some(pixel);
+            let canvas = Canvas::new(&gpu, size);
+            for _ in 0..frames {
+                let frame = Frame {
+                    camera,
+                    settings: Settings::parse(settings).unwrap(),
+                    ..frame(&renderer, 0.0)
+                };
+                renderer.draw(&canvas.view, &frame, None);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            canvas.read(&gpu).unwrap()
+        };
+        let plain = "none+sun+sky";
+        let fine = draw(size * 4, plain, 1.0, 1).smaller(4);
+        for way in ["", "+virtualtexturing"] {
+            let small = format!("{plain}+upscaling+scale50{way}");
+            let [usual, finer] =
+                [1.0, 0.25].map(|pixel| draw(size, &small, pixel, 40).difference(&fine));
+            println!("{small}: {usual} with the usual images, {finer} with finer ones");
+            assert!(finer < usual);
+        }
     }
 
     #[test]

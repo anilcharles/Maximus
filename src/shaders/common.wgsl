@@ -60,9 +60,10 @@ struct Frame {
     previous_jitter: vec4f,
     // x: 1 / how many meters up it takes fog to get about a third as thick, or 0 if it doesn't.
     // y: how much of the sky is covered by clouds, z: how high they start
+    // w: how much longer a picture is seen that is drawn than one that is shown, as some are made up
     air: vec4f,
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
-    // previous frame
+    // previous frame. w: how large a pixel is for reading the images of materials, in pixels
     wind: vec4f,
     // What film.wgsl and tonemap.wgsl do to the finished picture. First x: how much bright things
     // glow, y: contrast, z: saturation, w: how much darker the corners are.
@@ -109,7 +110,23 @@ struct MeshInfo {
     lod_count: u32,
     // How far each simpler version is from the full mesh.
     errors: array<vec4f, 3>,
+    // How many versions are drawn as copies of parts, how many parts each has, which draw the first
+    // part has, and where it is in `copies`. The parts of the next version follow.
+    copied_lods: u32,
+    part_count: u32,
+    first_part: u32,
+    first_entry: u32,
 }
+
+// Drawing an object from copies of its parts, such as a tree from its twigs. Each part of each batch
+// has an entry: where the list of objects starts, where the places of its copies are, how many those
+// are, and how many objects can have them. Must match visibility.rs.
+//
+// The number of an instance then has the entry in it, because it is all that a shader gets to know.
+const IS_COPY = 0x80000000u;
+const IS_LATE_COPY = 0x40000000u;
+const COPY_ENTRY_SHIFT = 18u;
+const COPY_ENTRIES = 0xfffu;
 
 // The sun's shadow with virtual shadow maps: a map for each level, twice as large as the one before
 // and as detailed as its pages are. Must match the constants in virtual_shadows.rs.

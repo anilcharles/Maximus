@@ -114,6 +114,10 @@ pub fn shape_icon(shape: Shape) -> Icon {
 impl Editor {
     /// Draws everything. Returns what the window has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Option<Request> {
+        if self.player.is_some() {
+            self.show_player(ui);
+            return None;
+        }
         self.check_editing();
         self.notice_preset();
         self.previews.clear();
@@ -404,6 +408,9 @@ impl Editor {
             self.item(ui, pause, "", playing, Command::Pause);
             self.item(ui, "Step One Frame", "", playing, Command::Step);
             self.item(ui, "Stop", "Esc", playing, Command::Stop);
+            menu_line(ui);
+            let exports = editable && !playing;
+            self.item(ui, "Export Game…", "", exports, Command::ExportGame);
             menu_line(ui);
             let command = Command::Code(CodeAct::AddPlayer);
             self.item(ui, "Add Player", "", editable, command);
@@ -1955,7 +1962,7 @@ impl Editor {
         // Every new size needs new textures, so it changes when the bar is let go.
         let id = Id::unique("dragged scale");
         let dragged = ui.data(|data| data.get_temp::<f32>(id));
-        let mut scale = dragged.unwrap_or(self.settings.scale as f32);
+        let mut scale = dragged.unwrap_or(self.drawn_scale() as f32);
         let usual = Some(self.base().scale as f32);
         let limits = *SCALES.start() as f32..=*SCALES.end() as f32;
         let response = value_bar(ui, &mut scale, limits, false, "%", usual);
@@ -2451,7 +2458,7 @@ impl Editor {
         right += &if self.is_path_tracing() {
             self.mode().name().to_lowercase()
         } else {
-            let scale = self.settings.scale;
+            let scale = self.drawn_scale();
             format!(
                 "{} quality, rendered at {scale}%",
                 preset_name(self.settings)
@@ -2728,7 +2735,7 @@ pub fn presets(ui: &mut Ui, settings: &mut Settings, enabled: bool) {
             shown = format!("Quality: {shown}");
         }
         if menu_item(ui, &shown, &scale, current == Some(*name), enabled) {
-            *settings = preset;
+            settings.choose(name);
         }
     }
 }
@@ -2787,7 +2794,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 30] = [
+pub const EXPLAINED: [Technique; 31] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2974,6 +2981,14 @@ pub const EXPLAINED: [Technique; 30] = [
         about: "Only keeps detailed models in graphics memory where the camera is close.",
         more: "The simplest version of every model stays, so distant things never disappear. For \
                worlds with many different models. Path tracing always has all of them.",
+    },
+    Technique {
+        name: "hierarchicalinstancing",
+        title: "Hierarchical Instancing",
+        about: "Keeps a branch that a tree repeats only once in graphics memory.",
+        more: "Finds twigs and leaves that a model has hundreds of times, and draws close trees from \
+               them. Light rays and Virtual Shadows use simpler trees. Does nothing for models that don't \
+               repeat, or together with World Streaming. Path tracing always has whole trees.",
     },
     Technique {
         name: "film",
@@ -3493,7 +3508,7 @@ pub mod tests {
         let context = egui::Context::default();
         apply_style(&context);
         for _ in 0..60 {
-            editor.frame_rate.count(1.0 / 50.0, Some(0.003));
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         let seen = |editor: &mut Editor| {
             let texts = draw(editor, &context, Vec::new());
@@ -3508,12 +3523,18 @@ pub mod tests {
         editor.frame_rate.worked(0.004);
         editor.frame_rate.worked(0.006);
         for _ in 0..30 {
-            editor.frame_rate.count(1.0 / 50.0, Some(0.003));
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         let text = editor.frame_rate.text().unwrap();
         assert_eq!(text, "50 fps  CPU 3.0 ms  GPU 5.0 ms");
+        // Three of four are made up.
+        for _ in 0..40 {
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 4);
+        }
+        let text = editor.frame_rate.text().unwrap();
+        assert!(text.starts_with("200 fps  50 drawn  CPU 3.0 ms"), "{text}");
         // A pause says nothing about the speed.
-        editor.frame_rate.count(30.0, Some(0.003));
+        editor.frame_rate.count(30.0, Some(0.003), 1);
         assert_eq!(editor.frame_rate.text(), None);
         // The mouse moves over a static picture.
         for _ in 0..90 {
@@ -3529,7 +3550,7 @@ pub mod tests {
         let context = egui::Context::default();
         apply_style(&context);
         for _ in 0..60 {
-            editor.frame_rate.count(1.0 / 50.0, Some(0.003));
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         editor.can_path_trace = true;
         let mut seen = |path_tracing, show_frame_rate, full_window| {
