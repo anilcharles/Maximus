@@ -60,6 +60,7 @@ use crate::{
     screen_play::Overlay,
     screen_ui::{ScreenAct, ScreenTabs},
     scripts::Builds,
+    sculpt_ui::Sculpting,
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
     sound_editor::{SoundAct, SoundFacts},
@@ -140,6 +141,8 @@ pub enum Command {
     Pilot(Option<usize>),
     /// Pilots the selected camera, or stops.
     TogglePilot,
+    /// Shape the selected terrain with the mouse, or stop that.
+    Sculpt,
     /// Shows exactly the picture of the piloted camera, or everything around it, too.
     ExactView,
     Thirds,
@@ -596,6 +599,8 @@ pub struct Editor {
     pub tool: Tool,
     /// What `Tool::Measure` shows.
     pub measured: Option<Measured>,
+    /// The brush for terrain.
+    pub sculpting: Sculpting,
     pub snapping: bool,
     pub tab: Tab,
     pub drag: Option<Drag>,
@@ -799,6 +804,7 @@ impl Editor {
             },
             tool: Tool::Move,
             measured: None,
+            sculpting: Sculpting::default(),
             snapping: preferences.snapping,
             tab: Tab::Inspector,
             drag: None,
@@ -1121,7 +1127,10 @@ impl Editor {
         if !is_new {
             return;
         }
-        let is_held = self.drag.is_some() || self.is_following() || self.timeline.is_dragging();
+        let is_held = self.drag.is_some()
+            || self.is_following()
+            || self.is_sculpting()
+            || self.timeline.is_dragging();
         if !busy && !is_held {
             self.keep_step();
             if !self.changed {
@@ -1653,6 +1662,7 @@ impl Editor {
                     }
                 }
             }
+            Command::Sculpt => self.sculpting.is_on = !self.sculpts() && self.can_sculpt(),
             Command::ShowAll => {
                 for object in &mut self.document.objects {
                     object.hidden = false;
@@ -2773,6 +2783,7 @@ impl Editor {
 
     /// Lets go of the held objects, or puts them back.
     pub fn end_drag(&mut self, keep: bool) {
+        self.end_stroke(keep);
         let Some(drag) = self.drag.take() else { return };
         if let Some(held) = drag.held {
             self.let_go_of_points(held, keep);
@@ -2805,6 +2816,9 @@ impl Editor {
             else {
                 continue;
             };
+            if self.sculpt_key(*key) {
+                continue;
+            }
             if self.mesh_key(*key, *modifiers, input.pointer.latest_pos()) {
                 continue;
             }

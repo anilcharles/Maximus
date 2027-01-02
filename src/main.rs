@@ -146,6 +146,8 @@ mod screen_ui;
 mod screens;
 mod script_tools;
 mod scripts;
+mod sculpt;
+mod sculpt_ui;
 mod settings;
 mod shadows;
 mod shared;
