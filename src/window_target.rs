@@ -308,6 +308,12 @@ impl WindowTarget {
         }
     }
 
+    /// How many pictures a second the screen shows, if the system tells.
+    pub fn refresh_rate(&self) -> Option<u32> {
+        let rate = self.window.current_monitor()?.refresh_rate_millihertz()?;
+        Some((rate + 500) / 1000)
+    }
+
     /// Starts or stops timing frames.
     pub fn time_frames(&mut self, times: bool) {
         if !times {
@@ -901,7 +907,7 @@ impl WindowTarget {
         }
         let wanted = self.renderer.shown_for_each(frame.settings);
         let mut output = Some(output);
-        if moves && wanted > 1 {
+        if moves && wanted > 1 && !self.renderer.stands_still() {
             let (start, each) = {
                 let now = Instant::now();
                 let worked = processor_time::of_this_thread();

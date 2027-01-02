@@ -523,6 +523,8 @@ pub struct Editor {
     /// The mode of DLSS that fits the viewport, as its place in `dlss::MODES`.
     pub automatic_dlss: usize,
     pub most_frames: u32,
+    /// How many pictures the screen shows in a second, if that is known.
+    pub refresh_rate: Option<u32>,
     /// Whether this computer can draw virtual shadow maps.
     pub can_page_shadows: bool,
     /// The techniques that do nothing in this scene, and why.
@@ -708,6 +710,7 @@ impl Editor {
             can_dlss: false,
             automatic_dlss: 0,
             most_frames: 1,
+            refresh_rate: None,
             can_page_shadows: false,
             idle: Vec::new(),
             costs: Costs::default(),
@@ -809,6 +812,18 @@ impl Editor {
             editor.say(Level::Warning, text);
         }
         editor
+    }
+
+    /// How many pictures are shown for each drawn one. Waiting for the screen, each takes one of its
+    /// turns, and with more of them too few would be left to draw.
+    pub fn shown_frames(&self) -> u32 {
+        /// Fewer drawn ones a second feel slow, whatever is shown in between.
+        const LEAST_DRAWN: u32 = 30;
+        let fitting = match self.refresh_rate {
+            Some(rate) if self.vsync => (rate / LEAST_DRAWN).max(1),
+            _ => u32::MAX,
+        };
+        self.settings.frames.min(self.most_frames).min(fitting)
     }
 
     /// Adds a line to the console.
@@ -2900,6 +2915,23 @@ mod tests {
         editor.commands.push(command);
         editor.run_commands();
         editor.finish_frame(false);
+    }
+
+    #[test]
+    fn made_up_pictures_leave_the_screen_enough_drawn_ones() {
+        let mut editor = editor();
+        (editor.settings.frames, editor.most_frames) = (4, 6);
+        let mut shown = |rate, vsync| {
+            (editor.refresh_rate, editor.vsync) = (rate, vsync);
+            editor.shown_frames()
+        };
+        assert_eq!(shown(Some(60), true), 2);
+        assert_eq!(shown(Some(24), true), 1);
+        assert_eq!(shown(Some(144), true), 4);
+        assert_eq!(shown(Some(60), false), 4);
+        assert_eq!(shown(None, true), 4);
+        editor.most_frames = 1;
+        assert_eq!(editor.shown_frames(), 1);
     }
 
     #[test]

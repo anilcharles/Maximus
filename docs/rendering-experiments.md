@@ -230,6 +230,8 @@ Another menu has frame generation: `--with high+dlss+scale67+frames4`.
 - **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
 - **Frame Generation** shows one to five made-up frames for each that is drawn, as many as the graphics card can. They look
   smoother, but a game answers no faster: the frame that was drawn is held back until the made-up ones were shown.
+  With VSync, each made-up frame takes a turn of the screen. So that at least 30 a second are drawn, a 60 Hz screen gets 2x at
+  most, and one with 120 Hz 4x. While nothing moves, none are made.
 
 Measured on an RTX 5070 Ti with Linux, Vulkan and driver 595.99.02, with the High preset and without a window, on 2027-01-02. Frames a second, with the
 milliseconds of the graphics card in brackets. The runs at 4K were quick ones.
@@ -263,6 +265,8 @@ the truth, where nothing moved. Our own shader and MetalFX don't do it yet, beca
 Not built:
 
 - **Ray Reconstruction**, which cleans up rays. It wants the noisy light of each ray, which no pass here gives out as it asks.
+- Even spacing when the processor is what limits the frames. The thread that runs the game also shows the frames, so it can only spread the
+  made-up ones over time in which it has nothing else to do. Without any, they come in a burst, and the higher number looks no smoother.
 - **Reflex**, which shortens the wait between a key and the picture. NVIDIA requires it in what is released with Frame Generation.
 
 Before anyone gets a build with DLSS in it, NVIDIA's license and guides ask for this:

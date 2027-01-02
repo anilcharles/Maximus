@@ -479,10 +479,12 @@ impl App {
         let size = UVec2::new(size.x.round() as u32, size.y.round() as u32);
         // The nodes of a material or code can be in the viewport's place.
         let size = (!self.editor.is_tab_open()).then_some(size);
+        let mut settings = self.editor.settings;
+        settings.frames = self.editor.shown_frames();
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
-            settings: self.editor.settings,
+            settings,
             grid: self.editor.show_grid && self.editor.play == Play::Stopped,
         };
         let path_trace = self.editor.is_path_tracing() && self.editor.is_scene_seen();
@@ -516,6 +518,13 @@ impl App {
         self.editor.idle.clone_from(&target.renderer.idle);
         // It is gone after it failed.
         self.editor.can_dlss = target.renderer.has_dlss();
+        let most_frames = target.renderer.most_frames();
+        if most_frames < self.editor.most_frames {
+            let text = "Frame Generation stopped working, and is off until Maximus starts again.";
+            self.editor.say(Level::Warning, text);
+        }
+        self.editor.most_frames = most_frames;
+        self.editor.refresh_rate = target.refresh_rate();
         self.editor.automatic_dlss = dlss::automatic(target.renderer.output_size());
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;

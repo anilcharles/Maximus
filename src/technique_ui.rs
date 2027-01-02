@@ -482,13 +482,18 @@ impl Editor {
 
         let frames = self.settings.frames.min(self.most_frames);
         let enabled = used && self.most_frames > 1;
+        let fitting = self.shown_frames();
         let row = ui.scope(|ui| {
             property_if(ui, enabled, "Frame Generation", frames > 1, |ui| {
                 let name = |frames| match frames {
                     1 => "Off".to_string(),
                     frames => format!("{frames}x"),
                 };
-                Popup::menu(&drop_button(ui, &name(frames))).show(|ui| {
+                let text = match fitting < frames {
+                    true => format!("{} ({} with VSync)", name(frames), name(fitting)),
+                    false => name(frames),
+                };
+                Popup::menu(&drop_button(ui, &text)).show(|ui| {
                     for count in 1..=self.most_frames {
                         if ui.selectable_label(count == frames, name(count)).clicked() {
                             self.settings.frames = count;
@@ -507,6 +512,10 @@ impl Editor {
                 "4x shows three made-up pictures for each drawn one. What you do is seen a little \
                  later than without it. Best from about 60 drawn pictures a second. Does nothing in \
                  Static and Path Traced.",
+            ));
+            ui.label(soft(
+                "With VSync, made-up pictures take turns of the screen that drawn ones could have. So \
+                 that at least 30 a second are drawn, 60 Hz allow 2x, and 120 Hz allow 4x.",
             ));
             if self.most_frames < 2 {
                 ui.label(soft(dlss::NEEDED_FOR_FRAMES));

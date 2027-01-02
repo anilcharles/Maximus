@@ -114,6 +114,8 @@ pub struct Moved {
     pub before: Mat4,
     /// True if the last picture showed something else.
     pub reset: bool,
+    /// True if it showed the same.
+    pub still: bool,
 }
 
 #[cfg(all(feature = "dlss", not(target_os = "macos")))]

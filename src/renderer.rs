@@ -146,9 +146,19 @@ pub struct Frame {
     pub grid: bool,
 }
 
+/// True if the camera was put somewhere else instead of moving there. What it saw before is no help then,
+/// and blending from it would smear.
+fn is_cut(before: &Camera, now: &Camera) -> bool {
+    const FAR: f32 = 10.0;
+    /// The cosine of 45 degrees.
+    const TURNED: f32 = 0.707;
+    before.position.distance(now.position) > FAR || before.film().dot(now.film()) < TURNED
+}
+
 /// What the previous frame looked like, to know how far everything moved.
 #[derive(Clone, Copy)]
 struct Previous {
+    camera: Camera,
     view_projection: Mat4,
     /// As in `FrameUniform`.
     jitter: Vec2,
@@ -377,6 +387,8 @@ pub struct Renderer {
     #[cfg(test)]
     image_pixel: Option<f32>,
     previous: Option<Previous>,
+    /// True once making up pictures went wrong.
+    cant_make_up: bool,
     /// How the camera moved to the last picture, for making up some in between.
     moved: Option<Moved>,
     /// Made when pictures are first made up, for these sizes of the finished picture and of what is
@@ -564,6 +576,7 @@ impl Renderer {
             output_size: size,
             shared,
             previous: None,
+            cant_make_up: false,
             moved: None,
             generator: None,
             made_up_at: None,
@@ -1124,6 +1137,7 @@ impl Renderer {
         let jitter = self.jitter() * vec2(2.0, -2.0) / size;
         let view_projection = Mat4::from_translation(jitter.extend(0.0)) * clean;
         let previous = self.previous.unwrap_or(Previous {
+            camera: frame.camera,
             view_projection: clean,
             jitter: Vec2::ZERO,
             time: frame.time,
@@ -1280,8 +1294,12 @@ impl Renderer {
             aspect: size.x / size.y,
             before: previous.view_projection,
             reset: self.previous.is_none(),
+            still: self.previous.is_some_and(|last| {
+                last.camera == frame.camera && last.time == frame.time && last.edits == self.edits
+            }),
         });
         self.previous = Some(Previous {
+            camera: frame.camera,
             view_projection: clean,
             jitter,
             time: frame.time,
@@ -1462,6 +1480,9 @@ impl Renderer {
     ) {
         let uses_tiles = frame.settings.has("virtualtexturing");
         self.update_tiles(false);
+        if (self.previous).is_some_and(|last| is_cut(&last.camera, &frame.camera)) {
+            self.previous = None;
+        }
         let (jitter, reset) = (self.jitter(), self.previous.is_none());
         let still = (self.previous)
             .is_some_and(|previous| self.scene.is_same_at(previous.time, frame.time));
@@ -1870,6 +1891,9 @@ impl Renderer {
 
     /// How many pictures can be shown for each one that is drawn. 1 if none can be made up.
     pub fn most_frames(&self) -> u32 {
+        if self.cant_make_up {
+            return 1;
+        }
         (self.shared.dlss.as_ref()).map_or(1, Dlss::most_frames)
     }
 
@@ -1885,6 +1909,16 @@ impl Renderer {
 
     pub fn has_dlss(&self) -> bool {
         self.shared.dlss.is_some()
+    }
+
+    /// Whether the last drawn picture shows the same as the one before, so that nothing is in between.
+    pub fn stands_still(&mut self) -> bool {
+        let still = self.moved.as_ref().is_some_and(|moved| moved.still);
+        if still && self.made_up_at == Some(self.number.wrapping_sub(1)) {
+            // What is made up next can still start from the picture that it knows.
+            self.made_up_at = Some(self.number);
+        }
+        still
     }
 
     /// Makes up a picture between the last drawn one and `shown`, which was drawn just now: number
@@ -1903,8 +1937,12 @@ impl Renderer {
             self.generator = Some((sizes, dlss.generator(&self.queue, sizes)));
             self.made_up_at = None;
         }
+        let mut moved = self.moved.clone()?;
         let (_, generator) = self.generator.as_mut()?;
-        let (generator, mut moved) = (generator.as_mut()?, self.moved.clone()?);
+        let Some(generator) = generator else {
+            self.cant_make_up = true;
+            return None;
+        };
         if index == 1 {
             let last = self.made_up_at.replace(self.number);
             self.follows = last.is_some_and(|last| last.wrapping_add(1) == self.number);
@@ -1917,7 +1955,8 @@ impl Renderer {
             motion: &self.targets.gbuffer[2],
             moved: &moved,
         };
-        (generator.draw(&self.queue, &between, index, count)).then(|| generator.picture())
+        self.cant_make_up = !generator.draw(&self.queue, &between, index, count);
+        (!self.cant_make_up).then(|| generator.picture())
     }
 
     /// See `VirtualTextures::update`.
@@ -4492,6 +4531,20 @@ mod tests {
             println!("{scale}%{way}: {off} without, {on} with");
             assert!(on < off * 0.75, "{scale}%{way}: {off} without, {on} with");
         }
+    }
+
+    #[test]
+    fn only_a_jump_of_the_camera_is_a_cut() {
+        let at = |x: f32, towards: Vec3| {
+            let position = Vec3::new(x, 2.0, 0.0);
+            Camera::new(position, position + towards)
+        };
+        let before = at(0.0, Vec3::NEG_Z);
+        // A fast car, and a fast turn of the mouse.
+        assert!(!is_cut(&before, &at(3.0, Vec3::NEG_Z)));
+        assert!(!is_cut(&before, &at(0.0, Vec3::new(0.5, 0.0, -1.0))));
+        assert!(is_cut(&before, &at(50.0, Vec3::NEG_Z)));
+        assert!(is_cut(&before, &at(0.0, Vec3::X)));
     }
 
     /// Compares what DLSS makes up with what is there at that moment.
