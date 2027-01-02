@@ -1,4 +1,4 @@
-//! Landscapes: hills with a valley between them, made from a few numbers. Only those are saved.
+//! Landscapes: hills with a valley between them, made from a few numbers. Only those are saved, and what was shaped by hand on top of them (see sculpt.rs).
 //!
 //! Ground is lifted, and water that runs down to the river carves it, as in "Large Scale Terrain
 //! Generation from Tectonic Uplift and Fluvial Erosion" (Cordonnier et al., 2016). Each step is solved

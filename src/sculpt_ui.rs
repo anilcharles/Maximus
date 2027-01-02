@@ -1,13 +1,13 @@
 //! Shaping terrain with the mouse. sculpt.rs has the brushes.
 
-use egui::{Key, Modifiers, PointerButton, Pos2, Response, Ui};
+use egui::{DragValue, Key, Modifiers, PointerButton, Pos2, Response, Ui};
 use glam::{IVec2, Mat4, Vec2, Vec3, vec2, vec3};
 
 use crate::{
-    editor::Editor,
+    editor::{Command, Editor},
     sculpt::{Brush, RADIUS, Stroke, Tool},
     terrain::SharedTerrain,
-    widgets::{GAP, OUTLINE, property, soft, tight_choices, wide_number},
+    widgets::{GAP, OUTLINE, number_field, property, soft, tight_choices, wide_number},
 };
 
 /// How many straight parts the ring around the mouse has.
@@ -28,15 +28,25 @@ pub struct Sculpting {
     rains: u64,
 }
 
+impl Sculpting {
+    /// So that no two strokes have their rain in the same places.
+    pub fn next_rain(&mut self) -> u64 {
+        self.rains += 1;
+        self.rains
+    }
+}
+
 /// A stroke while the button is down.
 struct Held {
     /// The terrain's place among the objects.
     index: usize,
     /// What it was before.
     original: SharedTerrain,
-    /// Where the mouse was last, from the middle of the terrain.
+    /// Where it began, from the middle of the terrain.
+    first: Vec3,
+    /// Where the mouse was last.
     last: Vec3,
-    /// The height at which it began.
+    /// The height for `Tool::Flatten`.
     level: f32,
     /// The box of points that it changed so far.
     changed: Option<[IVec2; 2]>,
@@ -72,7 +82,7 @@ impl Editor {
         self.sculpting.is_on && self.can_sculpt()
     }
 
-    fn can_sculpt(&self) -> bool {
+    pub fn can_sculpt(&self) -> bool {
         self.can_edit()
             && self.editing.is_none()
             && self.selected.len() == 1
@@ -102,13 +112,14 @@ impl Editor {
         }
         let (pointer, modifiers, time) =
             ui.input(|input| (input.pointer.clone(), input.modifiers, input.stable_dt));
-        if response.contains_pointer()
+        // Not if it is on a button that lies over the scene.
+        if response.is_pointer_button_down_on()
             && pointer.button_pressed(PointerButton::Primary)
             && !modifiers.alt
             && !self.flying
             && let Some(point) = pointer.interact_pos()
         {
-            self.begin_stroke(point);
+            self.begin_stroke(point, modifiers);
         }
         if !self.is_sculpting() {
             // With Alt, the mouse turns the camera as always.
@@ -125,33 +136,52 @@ impl Editor {
         true
     }
 
-    fn begin_stroke(&mut self, point: Pos2) {
+    fn begin_stroke(&mut self, point: Pos2, modifiers: Modifiers) {
         let Some(ground) = self.selected_ground() else {
             return;
         };
         let (from, along) = (self.camera.position, self.viewport.ray(point));
         if let Some(place) = ground.hit(from, along) {
+            let brush = &mut self.sculpting.brush;
+            if brush.tool == Tool::Flatten && modifiers.command {
+                brush.height = Some(ground.to_scene.transform_point3(place).y);
+                return;
+            }
+            let back = ground.to_scene.inverse();
+            let level = brush.height.filter(|_| brush.tool == Tool::Flatten);
+            let level = level.map(|height| back.transform_point3(vec3(0.0, height, 0.0)).y);
+            // Finding new places for a whole wood in each frame would take too long.
+            self.library.made.rest(true);
             self.sculpting.held = Some(Held {
                 index: ground.index,
                 original: ground.terrain,
+                first: place,
                 last: place,
-                level: place.y,
+                level: level.unwrap_or(place.y),
                 changed: None,
             });
         }
     }
 
     fn go_on_stroke(&mut self, point: Pos2, seconds: f32, modifiers: Modifiers) {
-        let Some(ground) = self.selected_ground() else {
+        let Some(mut ground) = self.selected_ground() else {
             return self.end_stroke(true);
         };
         let (from, along) = (self.camera.position, self.viewport.ray(point));
+        let brush = self.sculpting.brush;
+        let seed = self.sculpting.next_rain();
+        let is_ramp = self.sculpting.brush.tool == Tool::Ramp;
+        if let Some(held) = &self.sculpting.held
+            && is_ramp
+        {
+            // It is made anew until the mouse is let go.
+            ground.terrain = held.original.clone();
+        }
         let (Some(place), Some(held)) = (ground.hit(from, along), &mut self.sculpting.held) else {
             return;
         };
-        let brush = self.sculpting.brush;
         let tool = match brush.tool {
-            _ if modifiers.shift => Tool::Smooth,
+            _ if modifiers.shift && !is_ramp => Tool::Smooth,
             Tool::Raise if modifiers.command => Tool::Lower,
             Tool::Lower if modifiers.command => Tool::Raise,
             tool => tool,
@@ -162,23 +192,26 @@ impl Editor {
             Tool::Raise | Tool::Lower => rate * brush.radius * SPEED / scale.y,
             Tool::Noise => rate * brush.radius * SPEED * 0.5 / scale.y,
             Tool::Smooth | Tool::Flatten => 1.0 - (-8.0 * rate).exp(),
+            Tool::Ramp => 1.0,
             Tool::Erode => (rate * 2.0).min(1.0),
         };
         let level = |place: Vec3| vec3(place.x, held.level, place.z);
         let stroke = Stroke {
             tool,
-            path: vec![level(held.last), level(place)],
+            path: match is_ramp {
+                true => vec![held.first, place],
+                false => vec![level(held.last), level(place)],
+            },
             radius: brush.radius / scale.x,
             softness: brush.softness,
             amount,
-            seed: self.sculpting.rains,
+            seed,
         };
-        self.sculpting.rains += 1;
         held.last = place;
         if let Some((terrain, [low, high])) = ground.terrain.sculpt(&[stroke], true) {
             held.changed = Some(match held.changed {
-                Some(known) => [known[0].min(low), known[1].max(high)],
-                None => [low, high],
+                Some(known) if !is_ramp => [known[0].min(low), known[1].max(high)],
+                _ => [low, high],
             });
             self.document.objects[ground.index].terrain = Some(terrain);
         }
@@ -189,6 +222,7 @@ impl Editor {
         let Some(held) = self.sculpting.held.take() else {
             return;
         };
+        self.library.made.rest(false);
         let object = self.document.objects.get_mut(held.index);
         let Some(terrain) = object.and_then(|object| object.terrain.as_mut()) else {
             return;
@@ -272,7 +306,7 @@ impl Editor {
             };
             let button = ui.add_enabled(can_sculpt, egui::Button::new(name));
             if button.on_hover_text(about).clicked() {
-                self.sculpting.is_on ^= true;
+                self.commands.push(Command::Sculpt);
             }
             if is_shaped {
                 let hint = "Take away everything that was shaped by hand";
@@ -283,7 +317,7 @@ impl Editor {
             return clears;
         }
         let brush = &mut self.sculpting.brush;
-        for tools in Tool::ALL.chunks(3) {
+        for tools in Tool::ALL.chunks(4) {
             let names: Vec<_> = tools.iter().map(|(name, ..)| *name).collect();
             let chosen = tools.iter().position(|(_, tool, _)| *tool == brush.tool);
             if let Some(new) = tight_choices(ui, &names, chosen) {
@@ -295,6 +329,26 @@ impl Editor {
         ui.label(soft(format!(
             "{about}. Shift smooths, [ and ] change the size."
         )));
+        if brush.tool == Tool::Flatten {
+            let about = "How high the ground gets. Without it, as high as where a stroke begins. \
+                         Cmd or Ctrl + click takes the height of a place";
+            let reset = property(ui, "Height", brush.height.is_some(), |ui| {
+                let mut height = brush.height.unwrap_or(0.0);
+                let text = match brush.height {
+                    Some(_) => DragValue::new(&mut height).speed(0.1).suffix(" m"),
+                    None => DragValue::new(&mut height)
+                        .custom_formatter(|_, _| "Where it begins".into()),
+                };
+                let width = ui.available_width();
+                let field = number_field(ui, None, width, text.range(-1e5..=1e5));
+                if field.on_hover_text(about).changed() {
+                    brush.height = Some(height);
+                }
+            });
+            if reset {
+                brush.height = None;
+            }
+        }
         for (name, value, usual, range, fine) in [
             ("Brush Size", &mut brush.radius, usual.radius, RADIUS, true),
             (
@@ -370,7 +424,7 @@ mod tests {
         let before = height(&editor);
         let middle = editor.viewport.rect.center();
         for keep in [false, true] {
-            editor.begin_stroke(middle);
+            editor.begin_stroke(middle, Modifiers::NONE);
             for _ in 0..30 {
                 editor.go_on_stroke(middle, 1.0 / 30.0, Modifiers::NONE);
                 editor.finish_frame(false);
@@ -391,10 +445,45 @@ mod tests {
         }
         assert!((height(&editor) - before - 5.0).abs() < 0.3);
         assert!(editor.undo[0].points_changed_in(&editor.document) > 0);
-        editor.begin_stroke(middle);
+        editor.begin_stroke(middle, Modifiers::NONE);
         editor.go_on_stroke(middle, 0.5, Modifiers::COMMAND);
         editor.end_stroke(true);
         assert!((height(&editor) - before - 2.5).abs() < 0.3);
+        // A ramp goes from where it begins to where it ends, whatever was between.
+        let place = |editor: &Editor, x: f32| {
+            let ground = editor.selected_ground().unwrap();
+            let hit = ground.hit(vec3(x, 300.0, 0.0), Vec3::NEG_Y).unwrap();
+            ground.to_scene.transform_point3(hit)
+        };
+        let before = editor.document.clone();
+        editor.sculpting.brush.tool = Tool::Ramp;
+        let ends = [10.0, 70.0].map(|x| place(&editor, x));
+        let [from, to] = ends.map(|end| editor.viewport.project(end).unwrap());
+        editor.begin_stroke(from, Modifiers::NONE);
+        for part in [0.3, 1.5, 1.0] {
+            editor.go_on_stroke(from.lerp(to, part), 0.1, Modifiers::NONE);
+        }
+        editor.end_stroke(true);
+        let middle_height = place(&editor, 40.0).y;
+        assert!(
+            (middle_height - (ends[0].y + ends[1].y) / 2.0).abs() < 0.3,
+            "{middle_height}"
+        );
+        editor.document = before;
+        // The height of another place.
+        editor.sculpting.brush.tool = Tool::Flatten;
+        editor.begin_stroke(to, Modifiers::COMMAND);
+        assert!(!editor.is_sculpting());
+        editor.begin_stroke(from, Modifiers::NONE);
+        for _ in 0..40 {
+            editor.go_on_stroke(from, 0.1, Modifiers::NONE);
+        }
+        editor.end_drag(true);
+        assert!(
+            (height(&editor) - ends[1].y).abs() < 0.2,
+            "{}",
+            height(&editor)
+        );
         assert!(editor.sculpt_key(Key::CloseBracket));
         assert_eq!(editor.sculpting.brush.radius, 25.0);
         assert!(editor.sculpt_key(Key::Escape) && !editor.sculpts());
@@ -424,7 +513,7 @@ mod tests {
             "{heights}"
         );
         // A road from there to where it is higher or lower rises evenly.
-        let road = json!({"object": "Hills", "tool": "flatten", "points": [[10, 0], [60, 0], [110, 0]], "radius": 10});
+        let road = json!({"object": "Hills", "tool": "ramp", "points": [[10, 0], [60, 0], [110, 0]], "radius": 10});
         let heights = sculpt(road).unwrap();
         let [a, b, c] = [0, 1, 2].map(|index| heights[index].as_f64().unwrap());
         assert!(((a + c) / 2.0 - b).abs() < 0.5, "{heights}");

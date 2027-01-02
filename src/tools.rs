@@ -345,7 +345,7 @@ const TOOLS: &[Tool] = &[
         Changes,
         SculptTerrain,
         sculpt_terrain,
-        "Shapes an object with the shape terrain by one stroke of a brush: raise, lower, smooth, flatten, noise \
+        "Shapes an object with the shape terrain by one stroke of a brush: raise, lower, smooth, flatten, ramp, noise \
          or erode. What is shaped stays when change_terrain changes the hills below. Answers with the new \
          height at each point, in the scene."
     ),
@@ -4543,6 +4543,7 @@ pub mod tests {
         Command::Duplicate => "duplicate_objects",
         Command::Delete => "delete_objects",
         Command::Rename | Command::ToggleHidden(_) | Command::ShowAll => "change_objects",
+        Command::Sculpt => "sculpt_terrain",
         Command::HideSelected => "change_objects",
         Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
         Command::AddSelected(_) | Command::SelectAll => "select_objects",

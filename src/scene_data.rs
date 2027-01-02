@@ -622,8 +622,12 @@ impl SceneData {
     /// terrain below a brush. Everything else would take far too long for each frame. Returns false if
     /// anything else is different.
     fn write_shaped(&mut self, queue: &wgpu::Queue, scene: &Scene) -> bool {
-        if self.keeping[0] != self.keeping[1]
+        // Something else is different then, such as glass that can't be drawn from copies.
+        if self.has_meshes_of(scene)
+            || self.keeping[0] != self.keeping[1]
+            || self.streaming.is_some()
             || self.sources.len() != scene.meshes.len()
+            || see_through(scene).any(|mesh| self.meshes[mesh].repeated.is_some())
             || !self.has_characters_of(scene)
         {
             return false;

@@ -141,6 +141,8 @@ pub enum Command {
     Pilot(Option<usize>),
     /// Pilots the selected camera, or stops.
     TogglePilot,
+    /// Shape the selected terrain with the mouse, or stop that.
+    Sculpt,
     /// Shows exactly the picture of the piloted camera, or everything around it, too.
     ExactView,
     Thirds,
@@ -1660,6 +1662,7 @@ impl Editor {
                     }
                 }
             }
+            Command::Sculpt => self.sculpting.is_on = !self.sculpts() && self.can_sculpt(),
             Command::ShowAll => {
                 for object in &mut self.document.objects {
                     object.hidden = false;
@@ -2780,6 +2783,7 @@ impl Editor {
 
     /// Lets go of the held objects, or puts them back.
     pub fn end_drag(&mut self, keep: bool) {
+        self.end_stroke(keep);
         let Some(drag) = self.drag.take() else { return };
         if let Some(held) = drag.held {
             self.let_go_of_points(held, keep);

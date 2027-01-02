@@ -375,6 +375,13 @@ impl Editor {
             self.reuse_menu(ui, editable);
             menu_line(ui);
             self.movement(ui);
+            menu_line(ui);
+            let name = if self.sculpts() {
+                "Stop Sculpting"
+            } else {
+                "Sculpt Terrain"
+            };
+            self.item(ui, name, "", self.can_sculpt(), Command::Sculpt);
         });
         menu(ui, "Material", |ui| self.material_menu(ui));
         menu(ui, "Mesh", |ui| self.mesh_menu(ui));

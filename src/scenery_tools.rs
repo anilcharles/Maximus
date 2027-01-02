@@ -74,7 +74,8 @@ pub fn change_terrain(editor: &mut Editor, given: ChangeTerrain) -> Result<Outco
 pub struct SculptTerrain {
     /// The name of the terrain.
     object: String,
-    /// flatten makes a road or a place for a house, and noise adds bumps. erode lets rain carve gullies.
+    /// flatten makes a level place such as for a house, ramp goes evenly from the height at the first point to
+    /// that at the last, such as a road, and noise adds bumps. erode lets rain carve gullies.
     tool: Tool,
     /// Where the stroke goes, as x and z in the scene, in meters. One point is a single dab.
     points: Vec<[f32; 2]>,
@@ -82,17 +83,18 @@ pub struct SculptTerrain {
     radius: Option<f32>,
     /// How much of the radius gets weaker towards the edge, from 0 to 1. 0.8 if left out.
     softness: Option<f32>,
-    /// For raise, lower and noise how many meters, up to 1000. 5 if left out. For smooth, flatten and erode
+    /// For raise, lower and noise how many meters, up to 1000. 5 if left out. For smooth, flatten, ramp and erode
     /// how much of it is done, from 0 to 1. 1 if left out.
     amount: Option<f32>,
-    /// Only for flatten: how high the ground gets in the scene, in meters. If left out, it goes evenly from
-    /// the height at the first point to that at the last, like a road.
+    /// Only for flatten: how high the ground gets in the scene, in meters. If left out, as high as it is at
+    /// the first point.
     height: Option<f32>,
 }
 
 pub fn sculpt_terrain(editor: &mut Editor, given: SculptTerrain) -> Result<Outcome, String> {
     needs_editing(editor)?;
     let index = find(editor, &given.object)?;
+    let seed = editor.sculpting.next_rain();
     let object = &editor.document.objects[index];
     let ground = object.ground();
     let ground = ground.ok_or_else(|| format!("{:?} is not a terrain.", given.object))?;
@@ -110,8 +112,8 @@ pub fn sculpt_terrain(editor: &mut Editor, given: SculptTerrain) -> Result<Outco
             return Err(format!("{name} has to be from {low} to {high}."));
         }
     }
-    if !(1..=1000).contains(&given.points.len()) {
-        return Err("A stroke needs 1 to 1000 points.".into());
+    if !(1..=200).contains(&given.points.len()) {
+        return Err("A stroke needs 1 to 200 points.".into());
     }
     let is_near = |value: &f32| value.abs() <= 1e5;
     if !given
@@ -143,7 +145,12 @@ pub fn sculpt_terrain(editor: &mut Editor, given: SculptTerrain) -> Result<Outco
         let mut far = 0.0;
         for (place, way) in path[1..].iter_mut().zip(ways) {
             far += way;
-            place.y = ends[0] + (ends[1] - ends[0]) * far / whole;
+            let rise = if given.tool == Tool::Ramp {
+                ends[1] - ends[0]
+            } else {
+                0.0
+            };
+            place.y = ends[0] + rise * far / whole;
         }
     }
     let stroke = Stroke {
@@ -152,7 +159,7 @@ pub fn sculpt_terrain(editor: &mut Editor, given: SculptTerrain) -> Result<Outco
         radius: radius / (x * z).sqrt(),
         softness,
         amount: if in_meters { amount / y } else { amount },
-        seed: given.points.len() as u64,
+        seed,
     };
     let Some((new, _)) = ground.sculpt(&[stroke], false) else {
         return Err(format!("The stroke is beside {:?}.", given.object));

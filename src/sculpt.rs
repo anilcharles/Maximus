@@ -28,15 +28,17 @@ pub enum Tool {
     Raise,
     Lower,
     Smooth,
-    /// As high as where the stroke began. Between two heights, it makes a ramp.
+    /// As high as where the stroke begins, or as a height that was set.
     Flatten,
+    /// Evenly from the height at the first point to that at the last, such as a road.
+    Ramp,
     Noise,
     /// Rain runs down and takes soil along.
     Erode,
 }
 
 impl Tool {
-    pub const ALL: [(&str, Self, &str); 6] = [
+    pub const ALL: [(&str, Self, &str); 7] = [
         ("Raise", Self::Raise, "Lifts the ground"),
         ("Lower", Self::Lower, "Digs"),
         ("Smooth", Self::Smooth, "Takes bumps and edges away"),
@@ -44,6 +46,11 @@ impl Tool {
             "Flatten",
             Self::Flatten,
             "Makes it as high as where the stroke begins",
+        ),
+        (
+            "Ramp",
+            Self::Ramp,
+            "Makes an even way from where the stroke begins to where it ends",
         ),
         ("Noise", Self::Noise, "Adds bumps"),
         (
@@ -64,6 +71,8 @@ pub struct Brush {
     pub strength: f32,
     /// How much of it gets weaker towards its edge, from 0 to 1.
     pub softness: f32,
+    /// How high `Tool::Flatten` makes the ground in the scene. If nothing, as high as where the stroke begins.
+    pub height: Option<f32>,
 }
 
 impl Default for Brush {
@@ -73,6 +82,7 @@ impl Default for Brush {
             radius: 20.0,
             strength: 0.5,
             softness: 0.8,
+            height: None,
         }
     }
 }
@@ -80,7 +90,7 @@ impl Default for Brush {
 /// One stroke of a brush.
 pub struct Stroke {
     pub tool: Tool,
-    /// Where it goes. The height only counts for `Tool::Flatten`.
+    /// Where it goes. The height only counts for `Tool::Flatten` and `Tool::Ramp`.
     pub path: Vec<Vec3>,
     pub radius: f32,
     pub softness: f32,
@@ -92,29 +102,6 @@ pub struct Stroke {
 }
 
 impl Stroke {
-    /// How much it does at a place, and how high the ground should be for `Tool::Flatten`.
-    fn at(&self, place: Vec2) -> (f32, f32) {
-        let flat = |point: Vec3| vec2(point.x, point.z);
-        let Some(first) = self.path.first() else {
-            return (0.0, 0.0);
-        };
-        let mut best = (place.distance(flat(*first)), first.y);
-        for ends in self.path.windows(2) {
-            let (from, to) = (flat(ends[0]), flat(ends[1]));
-            let way = to - from;
-            let part = (place - from).dot(way) / way.length_squared().max(1e-9);
-            let part = part.clamp(0.0, 1.0);
-            let far = place.distance(from + way * part);
-            if far < best.0 {
-                best = (far, ends[0].y + (ends[1].y - ends[0].y) * part);
-            }
-        }
-        let inner = self.radius * (1.0 - self.softness);
-        let part = (self.radius - best.0) / (self.radius - inner).max(1e-3);
-        let part = part.clamp(0.0, 1.0);
-        (part * part * (3.0 - 2.0 * part), best.1)
-    }
-
     /// The box around it.
     fn corners(&self) -> [Vec2; 2] {
         let points = self.path.iter().map(|point| vec2(point.x, point.z));
@@ -122,6 +109,64 @@ impl Stroke {
             [low.min(at), high.max(at)]
         });
         [low - self.radius, high + self.radius]
+    }
+}
+
+/// What a stroke does at each point of a box.
+struct Reach {
+    low: IVec2,
+    size: IVec2,
+    /// How much, and how high the ground should be for `Tool::Flatten` and `Tool::Ramp`.
+    points: Vec<(f32, f32)>,
+}
+
+impl Reach {
+    fn new(stroke: &Stroke, [low, high]: [IVec2; 2], ground: &Ground) -> Self {
+        let size = high - low + 1;
+        // First the distance to the path.
+        let mut points = vec![(f32::INFINITY, 0.0); (size.x * size.y) as usize];
+        let flat = |point: Vec3| vec2(point.x, point.z);
+        let last = stroke.path.len() - 1;
+        for number in 0..last.max(1) {
+            let (start, end) = (stroke.path[number], stroke.path[(number + 1).min(last)]);
+            let (from, way) = (flat(start), flat(end) - flat(start));
+            // Only the points near this part of the path, or a long one would take forever.
+            let corner = |place: Vec2| place / ground.step + (ground.side - 1) as f32 / 2.0;
+            let least = corner(from.min(from + way) - stroke.radius)
+                .floor()
+                .as_ivec2();
+            let most = corner(from.max(from + way) + stroke.radius)
+                .ceil()
+                .as_ivec2();
+            let (least, most) = (least.max(low), most.min(high));
+            for z in least.y..=most.y {
+                for x in least.x..=most.x {
+                    let place = ground.place(IVec2::new(x, z));
+                    let part = (place - from).dot(way) / way.length_squared().max(1e-9);
+                    let part = part.clamp(0.0, 1.0);
+                    let far = place.distance(from + way * part);
+                    let best = &mut points[((z - low.y) * size.x + x - low.x) as usize];
+                    if far < best.0 {
+                        *best = (far, start.y + (end.y - start.y) * part);
+                    }
+                }
+            }
+        }
+        let inner = stroke.radius * (1.0 - stroke.softness);
+        for (far, _) in &mut points {
+            let part = (stroke.radius - *far) / (stroke.radius - inner).max(1e-3);
+            let part = part.clamp(0.0, 1.0);
+            *far = part * part * (3.0 - 2.0 * part);
+        }
+        Self { low, size, points }
+    }
+
+    fn at(&self, at: IVec2) -> (f32, f32) {
+        let place = at - self.low;
+        if place.cmplt(IVec2::ZERO).any() || place.cmpge(self.size).any() {
+            return (0.0, 0.0);
+        }
+        self.points[(place.y * self.size.x + place.x) as usize]
     }
 }
 
@@ -174,18 +219,19 @@ impl Ground<'_> {
         let low = (low / self.step + half).floor().as_ivec2().max(IVec2::ZERO);
         let high = (high / self.step + half).ceil().as_ivec2();
         let high = high.min(IVec2::splat(last));
-        if low.cmpgt(high).any() {
+        if stroke.path.is_empty() || low.cmpgt(high).any() {
             return None;
         }
+        let reach = Reach::new(stroke, [low, high], self);
         match stroke.tool {
-            Tool::Smooth => self.smooth(stroke, low, high),
-            Tool::Erode => self.erode(stroke, low, high),
+            Tool::Smooth => self.smooth(stroke, &reach, low, high),
+            Tool::Erode => self.erode(stroke, &reach, low, high),
             _ => {
                 for z in low.y..=high.y {
                     for x in low.x..=high.x {
                         let at = IVec2::new(x, z);
                         let place = self.place(at);
-                        let (weight, wanted) = stroke.at(place);
+                        let (weight, wanted) = reach.at(at);
                         if weight <= 0.0 {
                             continue;
                         }
@@ -196,7 +242,7 @@ impl Ground<'_> {
                             * match stroke.tool {
                                 Tool::Raise => 1.0,
                                 Tool::Lower => -1.0,
-                                Tool::Flatten => wanted - *height,
+                                Tool::Flatten | Tool::Ramp => wanted - *height,
                                 _ => bumps(place, stroke.radius, self.step),
                             };
                     }
@@ -206,7 +252,7 @@ impl Ground<'_> {
         Some([low, high])
     }
 
-    fn smooth(&mut self, stroke: &Stroke, low: IVec2, high: IVec2) {
+    fn smooth(&mut self, stroke: &Stroke, reach: &Reach, low: IVec2, high: IVec2) {
         // Small steps at first would take forever in a wide brush.
         let mut far = (stroke.radius / self.step / 6.0).clamp(1.0, 32.0) as i32;
         while far > 0 {
@@ -214,7 +260,7 @@ impl Ground<'_> {
             for z in low.y..=high.y {
                 for x in low.x..=high.x {
                     let at = IVec2::new(x, z);
-                    let weight = stroke.at(self.place(at)).0 * stroke.amount;
+                    let weight = reach.at(at).0 * stroke.amount;
                     if weight <= 0.0 {
                         continue;
                     }
@@ -240,7 +286,7 @@ impl Ground<'_> {
 
     /// Drops run down, take soil along where they are fast, and leave it where they are slow. After
     /// "Implementation of a method for hydraulic erosion" (Beyer, 2015).
-    fn erode(&mut self, stroke: &Stroke, low: IVec2, high: IVec2) {
+    fn erode(&mut self, stroke: &Stroke, reach: &Reach, low: IVec2, high: IVec2) {
         let area = (high - low + 1).as_vec2();
         let drops = (area.x * area.y * 0.35 * stroke.amount.clamp(0.0, 1.0)).ceil();
         let mut random = Random::new(stroke.seed);
@@ -255,7 +301,8 @@ impl Ground<'_> {
                     break;
                 };
                 let next = place + along * self.step;
-                let weight = stroke.at(place).0;
+                let near = (place / self.step + (self.side - 1) as f32 / 2.0).round();
+                let weight = reach.at(near.as_ivec2()).0;
                 // What is outside of the brush stays.
                 if weight <= 0.0 {
                     break;
@@ -280,23 +327,16 @@ impl Ground<'_> {
             }
         }
         // Single points would stay behind as spikes.
-        let calm = Stroke {
-            tool: Tool::Smooth,
-            path: stroke.path.clone(),
-            radius: stroke.radius,
-            softness: stroke.softness,
-            amount: 0.25 * stroke.amount.clamp(0.0, 1.0),
-            seed: 0,
-        };
-        self.smooth_once(&calm, low, high);
+        let amount = 0.25 * stroke.amount.clamp(0.0, 1.0);
+        self.smooth_once(amount, reach, low, high);
     }
 
-    fn smooth_once(&mut self, stroke: &Stroke, low: IVec2, high: IVec2) {
+    fn smooth_once(&mut self, amount: f32, reach: &Reach, low: IVec2, high: IVec2) {
         let before = self.heights.to_vec();
         for z in low.y..=high.y {
             for x in low.x..=high.x {
                 let at = IVec2::new(x, z);
-                let weight = stroke.at(self.place(at)).0 * stroke.amount;
+                let weight = reach.at(at).0 * amount;
                 if weight > 0.0 {
                     let ways = [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y];
                     let sum: f32 = ways.iter().map(|way| before[self.index(at + *way)]).sum();
