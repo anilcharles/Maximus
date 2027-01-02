@@ -160,7 +160,7 @@ impl Skeletons {
         }
     }
 
-    /// An animation moves this object.
+    /// An animation can move this object, or shapes its mesh.
     pub fn moves(&mut self, node: usize) {
         self.moving[node] = true;
     }

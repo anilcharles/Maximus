@@ -312,6 +312,7 @@ pub mod tests {
             joints: Vec::new(),
             base: Mat4::IDENTITY,
             bends: true,
+            face: Default::default(),
         });
         let track = |(name, x): (&str, f32), lifts: [f32; 5]| BoneTrack {
             bone: name.into(),
@@ -326,6 +327,7 @@ pub mod tests {
             scales: Keys::default(),
         };
         let walk = Arc::new(Animation {
+            shapes: Vec::new(),
             name: "Walk".into(),
             length: 1.0,
             tracks: vec![

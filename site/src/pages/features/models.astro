@@ -12,10 +12,11 @@ import editor from '../../assets/editor-models.jpg';
     <div><h2>Keep order</h2><p>Sort models and everything else into folders, and find any of them by name.</p></div>
   </div>
   <section class="wrap aside"><h2>Or shape your own.</h2><p>Press Tab to change the points, edges and faces of a shape. Pull them out, round them off and cut them, right in the scene.</p></section>
-  <Details title={'What can be imported'} note={'The glow of a file\'s own material and shape keys are left out for now, and glass is drawn solid or not at all.'} items={[
+  <Details title={'What can be imported'} note={'The glow of a file\'s own material is left out for now, and glass is drawn solid or not at all.'} items={[
     ['Files', 'glTF, GLB and FBX, one or many at once, from the menu or by dropping them on the window.'],
     ['Textures', 'Color, bumps, roughness and metal come along with the model.'],
     ['Skeletons and animations', 'A character keeps its bones and everything it can do.'],
+    ['Faces', 'Shape keys, also called morph targets, such as a smile or closed eyes, with their animations.'],
     ['Sets of objects', 'A file with several things, such as a set of plants, becomes several objects.'],
     ['Levels of detail', 'If a file holds several versions of a thing, the most detailed one is used, and Maximus makes simpler ones itself.'],
     ['Leaves that glow in the sun', 'Light shines through the leaves of glTF files that say so.'],
