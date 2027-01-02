@@ -65,6 +65,7 @@ mod idle;
 mod impostors;
 mod install;
 mod instancing;
+mod knobs;
 mod lamp_shadows;
 mod last_light;
 mod lens;
@@ -1197,6 +1198,11 @@ struct Arguments {
     camera: Option<String>,
     /// The folder for --export.
     export: Option<String>,
+    /// The file for --budget, see bench.rs.
+    choices: String,
+    settle: u32,
+    timed: u32,
+    keep: bool,
 }
 
 impl Arguments {
@@ -1214,6 +1220,10 @@ impl Arguments {
             device: Device::Gpu,
             camera: None,
             export: None,
+            choices: String::new(),
+            settle: 12,
+            timed: 20,
+            keep: false,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -1227,6 +1237,13 @@ impl Arguments {
                     parsed.export = Some(value()?);
                     parsed.command = Some(arg);
                 }
+                "--budget" => {
+                    parsed.choices = value()?;
+                    parsed.command = Some(arg);
+                }
+                "--settle" => parsed.settle = value()?.parse().map_err(|_| "not a number")?,
+                "--timed" => parsed.timed = value()?.parse().map_err(|_| "not a number")?,
+                "--keep" => parsed.keep = true,
                 "--open" => parsed.file = Some(value()?),
                 "--camera" => parsed.camera = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
@@ -1381,6 +1398,20 @@ impl Arguments {
                 quick: self.quick,
                 size: self.size,
             })?,
+            Some("--budget") => bench::budget(
+                &bench::Options {
+                    dir: self.out.clone().into(),
+                    scenes: self.scenes(),
+                    settings: Vec::new(),
+                    pictures_only: false,
+                    quick: false,
+                    size: self.size,
+                },
+                self.choices.as_ref(),
+                self.settle,
+                self.timed,
+                self.keep,
+            )?,
             Some("--reference") => {
                 let gpu = match self.device {
                     Device::Gpu => pollster::block_on(Gpu::new(Gpu::instance(), None, true)),

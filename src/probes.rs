@@ -267,7 +267,12 @@ impl Probes {
         self.edited_choices = self.edited_choices.saturating_sub(1);
         self.edited = self.edited.saturating_sub(1);
         let remembered = REMEMBERED_FRAMES[usize::from(still && edited == 0)];
-        [0, CHOSEN[edited], remembered, LEAST_REMEMBERED[1 - edited]]
+        [
+            0,
+            [crate::knobs::probes(), CHOSEN[1]][edited],
+            remembered,
+            LEAST_REMEMBERED[1 - edited],
+        ]
     }
 
     /// What the shaders need to know about the next probes to light.

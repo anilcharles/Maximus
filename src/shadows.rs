@@ -51,7 +51,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
         near = far;
         let center = from_sun.transform_point3(camera.position + camera.film() * along);
         // Move in whole texels, for the same reason.
-        let texel = radius * 2.0 / SIZE as f32;
+        let texel = radius * 2.0 / crate::knobs::shadows() as f32;
         let x = (center.x / texel).round() * texel;
         let y = (center.y / texel).round() * texel;
         let projection = rh::proj::directx::orthographic(

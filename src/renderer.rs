@@ -484,7 +484,7 @@ pub struct Renderer {
 impl Renderer {
     /// `format` is what the finished picture is drawn to.
     pub fn new(gpu: &Gpu, scene: Scene, format: Format, size: UVec2) -> Self {
-        Self::with_shadows(gpu, scene, format, size, shadows::SIZE)
+        Self::with_shadows(gpu, scene, format, size, crate::knobs::shadows())
     }
 
     /// For small pictures of single things: takes little memory, has no shadows, and leaves the
@@ -1362,11 +1362,12 @@ impl Renderer {
         };
         self.glows = uniform.look[0].x > 0.0;
         self.write_frame(&uniform);
-        let mut views = [(view_projection, [half_pixel, 0.0]); visibility::VIEWS];
+        let coarse = crate::knobs::coarseness();
+        let mut views = [(view_projection, [half_pixel * coarse, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         let shadows = self.plan_shadows(frame, cascades);
         for (view, (from_sun, texel)) in views[1..].iter_mut().zip(shadows.views) {
-            *view = (from_sun, [0.0, texel]);
+            *view = (from_sun, [0.0, texel * coarse]);
         }
         let sides = views[visibility::FIRST_LAMP_VIEW..].chunks_mut(FACES);
         self.lamp_sides = 0;
@@ -1375,7 +1376,7 @@ impl Renderer {
                 self.lamp_sides |= lamp_shadows::lit_sides(lamp) << (place * FACES);
                 for (view, from_lamp) in sides.iter_mut().zip(lamp_shadows::views(lamp)) {
                     // As detailed as the camera sees it, so that shadows fit what casts them.
-                    *view = (from_lamp, [half_pixel, 0.0]);
+                    *view = (from_lamp, [half_pixel * coarse, 0.0]);
                 }
             }
         }

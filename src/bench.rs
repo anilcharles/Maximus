@@ -499,6 +499,238 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// One choice for every effect, for the frame budget experiment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Choice {
+    /// The width of the sun's shadow maps, or 0 for no shadows.
+    shadows: u32,
+    /// Light probes lit in a frame, or 0 for no bounced light.
+    probes: u32,
+    /// How many times larger than usual the errors of simpler meshes may be.
+    coarseness: u32,
+    gtao: bool,
+    lamp_shadows: bool,
+    scale: u32,
+}
+
+impl Choice {
+    /// Reads what `Display` writes.
+    fn parse(text: &str) -> Option<Self> {
+        let numbers: Vec<u32> = (text.trim().split('/').map(str::parse))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let [shadows, probes, coarseness, gtao, lamp_shadows, scale] = numbers[..] else {
+            return None;
+        };
+        Some(Self {
+            shadows,
+            probes,
+            coarseness,
+            gtao: gtao > 0,
+            lamp_shadows: lamp_shadows > 0,
+            scale,
+        })
+    }
+
+    fn settings(self) -> Settings {
+        let mut settings = Settings::parse("high").expect("a preset");
+        settings.switch("shadows", self.shadows > 0);
+        settings.switch("gi", self.probes > 0);
+        settings.switch("demandprobes", self.probes > 0);
+        settings.switch("gtao", self.gtao);
+        settings.switch("lampshadows", self.lamp_shadows);
+        settings.scale = self.scale;
+        settings
+    }
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Self {
+            shadows,
+            probes,
+            coarseness,
+            ..
+        } = self;
+        let (gtao, lamps) = (u32::from(self.gtao), u32::from(self.lamp_shadows));
+        write!(
+            f,
+            "{shadows}/{probes}/{coarseness}/{gtao}/{lamps}/{}",
+            self.scale
+        )
+    }
+}
+
+/// The frame budget experiment: draws every choice in `file` (one on each line, `#` starts a
+/// comment) at each picture frame of each scene, and writes its time and its distance from two
+/// pictures: the path-traced reference, and the first choice in the file, which is meant to be the
+/// best one. Lines are `scene frame choice`, or only `choice` for every scene and frame.
+pub fn budget(
+    options: &Options,
+    file: &Path,
+    settle: u32,
+    timed: u32,
+    keep: bool,
+) -> Result<(), Box<dyn Error>> {
+    use std::io::Write as _;
+    let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+    fs::create_dir_all(&options.dir)?;
+    let text = fs::read_to_string(file)?;
+    let mut lines = Vec::new();
+    for line in text
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    {
+        let words: Vec<_> = line.split_whitespace().collect();
+        let (place, choice) = match words[..] {
+            [choice] => (None, choice),
+            [scene, frame, choice] => (Some((scene.to_string(), frame.parse::<u32>()?)), choice),
+            _ => return Err(format!("not understood: {line}").into()),
+        };
+        lines.push((
+            place,
+            Choice::parse(choice).ok_or_else(|| format!("not a choice: {choice}"))?,
+        ));
+    }
+    let best = lines.first().ok_or("nothing to draw")?.1;
+    let mut csv = fs::File::create(options.dir.join("budget.csv"))?;
+    writeln!(
+        csv,
+        "scene,frame,choice,gpu_ms,gpu_low,gpu_high,cpu_ms,flip_reference,flip_best,passes"
+    )?;
+    println!("{}", gpu.report());
+    for scene in &options.scenes {
+        let has_lamps = !scenes::by_name(scene)
+            .ok_or("unknown scene")?
+            .lights
+            .is_empty();
+        // Pictures of the best choice, by frame. It comes first, so each is there when it is needed.
+        let mut bests: Vec<(u32, Picture)> = Vec::new();
+        let mut sizes: Vec<u32> = vec![best.shadows.max(1)];
+        for (_, choice) in &lines {
+            if choice.shadows > 0 && !sizes.contains(&choice.shadows) {
+                sizes.push(choice.shadows);
+            }
+        }
+        for size in sizes {
+            crate::knobs::set_shadows(size);
+            let mut bench = Bench {
+                name: scene.clone(),
+                renderer: renderer(&gpu, scene, options.size)?,
+                start: None,
+                canvas: Canvas::new(&gpu, options.size),
+                profiler: Profiler::new(&gpu, timed),
+                gpu: &gpu,
+            };
+            for number in PICTURE_FRAMES {
+                let mut wanted: Vec<Choice> = Vec::new();
+                if size == best.shadows {
+                    wanted.push(best);
+                }
+                for (place, choice) in &lines {
+                    let here = (place.as_ref())
+                        .is_none_or(|(name, frame)| name == scene && *frame == number);
+                    // Without shadows, the size makes no difference, so they are drawn with the first.
+                    let fits =
+                        choice.shadows == size || (choice.shadows == 0 && size == best.shadows);
+                    let lamps = has_lamps || !choice.lamp_shadows || *choice == best;
+                    if here && fits && lamps && (keep || !wanted.contains(choice)) {
+                        wanted.push(*choice);
+                    }
+                }
+                let reference = reference_path(scene, number);
+                let reference = reference
+                    .exists()
+                    .then(|| Picture::load(&reference))
+                    .transpose()?;
+                let mut last: Option<Choice> = None;
+                for (index, choice) in wanted.into_iter().enumerate() {
+                    crate::knobs::set(choice.probes.max(1), choice.coarseness);
+                    let settings = choice.settings();
+                    // Light gathers over many frames, so it needs longer after a jump or another amount.
+                    let longer = last.is_none_or(|last| last.probes != choice.probes);
+                    let settle = if longer { settle * 4 } else { settle };
+                    last = Some(choice);
+                    let first = (number + 1).saturating_sub(settle + timed);
+                    let mut cpu = Vec::new();
+                    for now in first..=number {
+                        let is_timed = now + timed > number;
+                        let time = bench.draw(&bench.frame(now, settings), is_timed)?;
+                        if is_timed {
+                            cpu.push(time);
+                        }
+                    }
+                    let frames = match &mut bench.profiler {
+                        Some(profiler) => profiler.read(&gpu)?,
+                        None => Vec::new(),
+                    };
+                    let mut times: Vec<f64> =
+                        frames.iter().map(|passes| frame_time(passes)).collect();
+                    times.sort_by(f64::total_cmp);
+                    cpu.sort_by(f64::total_cmp);
+                    let at = |times: &[f64], part: f64| {
+                        times
+                            .get((times.len() as f64 * part) as usize)
+                            .copied()
+                            .unwrap_or(f64::NAN)
+                    };
+                    let picture = bench.canvas.read(&gpu)?;
+                    if keep {
+                        let name = choice.to_string().replace('/', "_");
+                        let path = options.dir.join(format!("{scene}-{number}-{name}.png"));
+                        if !path.exists() {
+                            picture.save(&path)?;
+                        }
+                    }
+                    if choice == best && !bests.iter().any(|(frame, _)| *frame == number) {
+                        bests.push((number, picture.clone()));
+                    }
+                    let best_picture = bests
+                        .iter()
+                        .find(|(frame, _)| *frame == number)
+                        .map(|(_, picture)| picture);
+                    let (to_reference, to_best) = std::thread::scope(|scope| {
+                        let other = scope.spawn(|| {
+                            reference
+                                .as_ref()
+                                .map_or(f32::NAN, |reference| error(&picture, reference))
+                        });
+                        let best = best_picture.map_or(f32::NAN, |best| error(&picture, best));
+                        (other.join().unwrap_or(f32::NAN), best)
+                    });
+                    let passes: Vec<_> = (average_passes(&frames).iter())
+                        .map(|(name, time)| format!("{name} {time:.3}"))
+                        .collect();
+                    writeln!(
+                        csv,
+                        "{scene},{number},{choice},{:.4},{:.4},{:.4},{:.4},{to_reference:.5},{to_best:.5},{}",
+                        at(&times, 0.5),
+                        at(&times, 0.1),
+                        at(&times, 0.9),
+                        at(&cpu, 0.5),
+                        passes.join(";")
+                    )?;
+                    if index % 50 == 0 {
+                        csv.flush()?;
+                        println!("{scene} {size} {number}: {index}");
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "flip")]
+fn error(picture: &Picture, other: &Picture) -> f32 {
+    picture.flip(other).map_or(f32::NAN, |(score, _)| score)
+}
+
+#[cfg(not(feature = "flip"))]
+fn error(_: &Picture, _: &Picture) -> f32 {
+    f32::NAN
+}
+
 /// Draws a path-traced picture of a saved scene: what one of its cameras sees, or what the editor shows
 /// when it opens it.
 pub fn picture_of(
