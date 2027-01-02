@@ -112,7 +112,8 @@ def join(objects):
     return bpy.context.view_layer.objects.active
 
 
-def export(name, folder=OUT, **more):
+def export(name, folder=None, **more):
+    folder = folder or OUT
     folder.mkdir(parents=True, exist_ok=True)
     file = folder / f"{name}.glb"
     bpy.ops.export_scene.gltf(filepath=str(file), export_format="GLB", export_image_quality=82,
@@ -200,11 +201,11 @@ def channels(action):
     return action.layers[0].strips[0].channelbags[0]
 
 
-def person(name):
+def person(name, kind="Professions", has_jump=True, images="JPEG"):
     source = PEOPLE[name]
     clear()
     bpy.context.scene.render.fps = 30
-    folder = f"Assets/Avatars/Professions/{source}"
+    folder = f"Assets/Avatars/{kind}/{source}"
     bpy.ops.import_scene.fbx(filepath=str(rocketbox(f"{folder}/Export/{source}.fbx")))
     figure = next(thing for thing in bpy.data.objects if thing.type == "ARMATURE")
     body = next(thing for thing in bpy.data.objects if thing.type == "MESH")
@@ -224,7 +225,8 @@ def person(name):
         take(figure, action, move)
         for thing in new:
             bpy.data.objects.remove(thing)
-    jump(figure)
+    if has_jump:
+        jump(figure)
     for action in list(bpy.data.actions):
         if action.name not in [*MOVES, "Jump"]:
             bpy.data.actions.remove(action)
@@ -241,7 +243,7 @@ def person(name):
     middle.location.z = -0.92
     figure.parent = middle
     shrink(1024)
-    export(name, export_image_format="JPEG", export_animation_mode="ACTIONS", export_force_sampling=True,
+    export(name, export_image_format=images, export_animation_mode="ACTIONS", export_force_sampling=True,
            export_frame_step=2, export_optimize_animation_size=True, export_def_bones=False)
 
 
@@ -251,7 +253,7 @@ def paint(body, folder):
     files = listed.splitlines()
     for material in body.data.materials:
         color = next(file for file in files if f"{material.name}_color" in file)
-        normal = next(file for file in files if f"{material.name}_normal" in file)
+        normal = next((file for file in files if f"{material.name}_normal" in file), None)
         material.use_nodes = True
         nodes, links = material.node_tree.nodes, material.node_tree.links
         nodes.clear()
@@ -263,6 +265,12 @@ def paint(body, folder):
         picture = nodes.new("ShaderNodeTexImage")
         picture.image = load(color)
         links.new(picture.outputs[0], shader.inputs["Base Color"])
+        # Hair and lashes, which have holes.
+        if "opacity" in material.name:
+            picture.image = load_clear(color)
+            links.new(picture.outputs[1], shader.inputs["Alpha"])
+        if normal is None:
+            continue
         bumps = nodes.new("ShaderNodeTexImage")
         bumps.image = load(normal)
         bumps.image.colorspace_settings.name = "Non-Color"
@@ -276,6 +284,14 @@ def load(path):
     file = rocketbox(path).with_suffix(".png")
     if not file.exists():
         Image.open(rocketbox(path)).convert("RGB").resize((1024, 1024)).save(file)
+    return bpy.data.images.load(str(file))
+
+
+def load_clear(path):
+    """With its alpha channel."""
+    file = rocketbox(path).with_suffix(".rgba.png")
+    if not file.exists():
+        Image.open(rocketbox(path)).convert("RGBA").resize((1024, 1024)).save(file)
     return bpy.data.images.load(str(file))
 
 
@@ -591,4 +607,5 @@ def main():
         jobs[name]()
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -877,6 +877,8 @@ Options:
   --open FILE          a saved project to edit, or to make a picture of with
                        --reference. Pictures and measurements show the scene
                        that was open when it was saved
+  --camera NAME        with --reference and --open: the camera of the scene that takes
+                       the picture. Its shape sets the height
   --scene NAMES        an example to look at, or scenes to measure, separated by
                        commas. --bench also measures saved ones, such as
                        forest.json
@@ -907,6 +909,7 @@ struct Arguments {
     samples: u32,
     size: glam::UVec2,
     device: Device,
+    camera: Option<String>,
 }
 
 impl Arguments {
@@ -922,6 +925,7 @@ impl Arguments {
             samples: 1024,
             size: bench::SIZE,
             device: Device::Gpu,
+            camera: None,
         };
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -932,6 +936,7 @@ impl Arguments {
                     parsed.command = Some(arg);
                 }
                 "--open" => parsed.file = Some(value()?),
+                "--camera" => parsed.camera = Some(value()?),
                 "--scene" => parsed.scenes = list(value()?),
                 "--with" => parsed.settings = list(value()?),
                 "--out" => parsed.out = value()?,
@@ -972,6 +977,11 @@ impl Arguments {
         if let Some(name) = parsed.scenes.iter().find(|name| !is_known(name)) {
             let known = scenes::SCENES.map(|(name, ..)| name).join(", ");
             return Err(format!("unknown scene: {name:?} (known: {known})"));
+        }
+        if parsed.camera.is_some()
+            && (parsed.file.is_none() || parsed.command.as_deref() != Some("--reference"))
+        {
+            return Err("--camera needs --reference and --open".into());
         }
         Ok(parsed)
     }
@@ -1047,6 +1057,7 @@ impl Arguments {
                     return bench::picture_of(
                         &gpu,
                         file.as_ref(),
+                        self.camera.as_deref(),
                         self.settings()?,
                         self.samples,
                         self.size,

@@ -237,6 +237,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `docs/every-setting.json` | A scene in which every technique has something to do, to measure them with `--bench --scene docs/every-setting.json` |
 | `docs/outposts.py`, `docs/outposts.json` | Building a game of six levels and an ending, and that game |
 | `docs/valley.py` | Building a valley with a river, a wood and mountains |
+| `docs/city` | Building the sci-fi city, with its towers, trees and people. How is in `compose.py` |
 | `docs/last_light_game.py` | Building the maze that Last Light is played in |
 | `site` | The website |
 
