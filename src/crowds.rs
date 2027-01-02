@@ -22,6 +22,9 @@ pub struct Kind {
     /// The bits of the number.
     pub speed: u32,
     pub repeats: bool,
+    /// What its face does besides that, with the bits of each number.
+    pub face: Vec<(String, u32)>,
+    pub blinks: bool,
 }
 
 /// A character that wants to move.
@@ -165,6 +168,8 @@ mod tests {
             clip,
             speed: 1.0_f32.to_bits(),
             repeats: true,
+            face: Vec::new(),
+            blinks: true,
         };
         Wish {
             kind: Some(kind),

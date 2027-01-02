@@ -538,6 +538,11 @@ impl Character {
         pose_of(&self.playing, &self.rig, time)
     }
 
+    /// How strong each shape of its face is.
+    pub fn face_at(&self, time: f32) -> Vec<f32> {
+        read(&self.playing).face(time, &self.rig)
+    }
+
     /// What moves the vertices that follow each of its joints.
     pub fn joints_at(&self, time: f32) -> Vec<Mat4> {
         self.rig.joints(&self.pose_at(time))
@@ -551,7 +556,8 @@ impl Character {
             // The wind never rests.
             || self.loose.is_empty() && (is_still
             || !playing.changed_after(a.min(b))
-                && playing.pose(a, &self.rig) == playing.pose(b, &self.rig))
+                && playing.pose(a, &self.rig) == playing.pose(b, &self.rig)
+                && playing.face(a, &self.rig) == playing.face(b, &self.rig))
     }
 }
 

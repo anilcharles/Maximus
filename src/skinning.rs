@@ -8,16 +8,16 @@
 use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use wgpu::BufferUsages as Usage;
 
 use crate::{
     cloth::{Breeze, Loose, Net, Stance, Swinging},
-    gfx,
+    faces, gfx,
     mesh::Mesh,
     scene::{Character, Scene},
     scene_data::{MeshRange, rows},
-    skeleton::{SharedPlaying, SkinVertex},
+    skeleton::{Rig, SharedPlaying, SkinVertex},
 };
 
 /// How many vertices each group does.
@@ -32,13 +32,23 @@ struct Job {
     joints: u32,
     joints_before: u32,
     target: u32,
-    padding: [u32; 3],
+    /// Where its shapes start, or `NONE`.
+    shapes: u32,
+    /// How strong those are, in the list of joints, now and before.
+    strengths: u32,
+    strengths_before: u32,
 }
+
+const NONE: u32 = u32::MAX;
+
+/// How many strengths have room in a joint.
+const STRENGTHS: usize = 12;
 
 /// One character of the scene.
 struct Posed {
     meshes: Vec<usize>,
-    /// Its place in the list of joints, and how many it has. Those of the previous frame follow.
+    /// Its place in the list of joints, and how many it has, with what its face does as the last of them.
+    /// Those of the previous frame follow.
     first: usize,
     count: usize,
     /// When it was last drawn, and where its joints were.
@@ -89,6 +99,21 @@ impl Skinning {
                 (sources.len() - mesh.skin.len()) as u32
             });
         }
+        // The same for the shapes of their faces.
+        let mut shapes: Vec<u32> = vec![0];
+        let mut faces: HashMap<(*const Mesh, *const Rig), u32> = HashMap::new();
+        for one in &scene.characters {
+            for mesh in one.meshes.iter().map(|&mesh| &scene.meshes[mesh]) {
+                if !mesh.shapes.is_empty() {
+                    let key = (Arc::as_ptr(mesh), Arc::as_ptr(&one.rig));
+                    faces.entry(key).or_insert_with(|| {
+                        let first = shapes.len();
+                        shapes.extend(faces::packed(mesh, &one.rig.face, first));
+                        first as u32
+                    });
+                }
+            }
+        }
         // Characters that share a net share its vertices too.
         let mut nets: HashMap<*const Net, u32> = HashMap::new();
         for (_, one) in swinging.iter().flatten() {
@@ -103,10 +128,12 @@ impl Skinning {
             .zip(&swinging)
             .map(|(one, swinging)| {
                 let points = swinging.iter().map(|(_, one)| one.net.len());
-                (one.rig.joints.len() + points.sum::<usize>()) * 2
+                let strengths = one.rig.face.shapes.len().div_ceil(STRENGTHS);
+                (one.rig.joints.len() + points.sum::<usize>() + strengths) * 2
             });
         let copy = vec![[Vec4::ZERO; 3]; joints.sum()];
         let sources = gfx::buffer(device, "skins", &sources, Usage::STORAGE);
+        let shapes = gfx::buffer(device, "shapes of faces", &shapes, Usage::STORAGE);
         let joints = gfx::buffer(device, "joints", &copy, Usage::STORAGE | Usage::COPY_DST);
         let mut first = 0;
         let posed = scene
@@ -121,6 +148,8 @@ impl Skinning {
                     places.insert(*mesh, (count, nets[&Arc::as_ptr(&one.net)]));
                     count += one.net.len();
                 }
+                let strengths = count;
+                count += one.rig.face.shapes.len().div_ceil(STRENGTHS);
                 let jobs = one.meshes.iter().map(|&mesh| {
                     let (first_joint, source) = match places.get(&mesh) {
                         Some(&place) => place,
@@ -133,7 +162,16 @@ impl Skinning {
                         joints: (first + first_joint) as u32,
                         joints_before: (first + count + first_joint) as u32,
                         target: range.start,
-                        padding: [0; 3],
+                        shapes: match places.contains_key(&mesh) {
+                            // What swings has points of its own.
+                            true => NONE,
+                            false => {
+                                let key = (Arc::as_ptr(&scene.meshes[mesh]), Arc::as_ptr(&one.rig));
+                                faces.get(&key).copied().unwrap_or(NONE)
+                            }
+                        },
+                        strengths: (first + strengths) as u32,
+                        strengths_before: (first + count + strengths) as u32,
                     };
                     let job_buffer = gfx::buffer(device, "skin job", &[job], Usage::UNIFORM);
                     let bindings = gfx::bind(
@@ -144,6 +182,7 @@ impl Skinning {
                             (1, sources.as_entire_binding()),
                             (2, joints.as_entire_binding()),
                             (3, vertices.as_entire_binding()),
+                            (4, shapes.as_entire_binding()),
                         ],
                     );
                     (bindings, job.count.div_ceil(GROUP))
@@ -206,7 +245,9 @@ impl Skinning {
                 _ => {
                     let mut joints = one.joints_at(previous_time);
                     // What swings wasn't followed back then.
-                    joints.extend(&now[joints.len()..]);
+                    let face = strengths(&one.face_at(previous_time));
+                    joints.extend(&now[joints.len()..now.len() - face.len()]);
+                    joints.extend(face);
                     joints
                 }
             };
@@ -253,8 +294,14 @@ impl Skinning {
 }
 
 impl Posed {
-    /// What moves all vertices: first the bones, then the points of what swings.
+    /// What moves all vertices: first the bones, then the points of what swings, then the face.
     fn joints_at(&mut self, scene: &Scene, one: &Character, time: f32, air: &Breeze) -> Vec<Mat4> {
+        let mut joints = self.bones_at(scene, one, time, air);
+        joints.extend(strengths(&one.face_at(time)));
+        joints
+    }
+
+    fn bones_at(&mut self, scene: &Scene, one: &Character, time: f32, air: &Breeze) -> Vec<Mat4> {
         let mut joints = one.joints_at(time);
         if self.swinging.is_empty() {
             return joints;
@@ -282,6 +329,16 @@ impl Posed {
         });
         joints
     }
+}
+
+/// The strengths of shapes in the place of joints, in the order in which skin.wgsl has their rows.
+fn strengths(face: &[f32]) -> Vec<Mat4> {
+    let packed = face.chunks(STRENGTHS).map(|part| {
+        let at = |index: usize| part.get(index).copied().unwrap_or(0.0);
+        let column = |index: usize| Vec3::new(at(index), at(index + 4), at(index + 8)).extend(0.0);
+        Mat4::from_cols(column(0), column(1), column(2), column(3))
+    });
+    packed.collect()
 }
 
 /// The loose meshes of each character, with nets that are only made where `last` has none that fits.

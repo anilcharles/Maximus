@@ -13,6 +13,7 @@ use image::{RgbaImage, imageops};
 use intel_tex_2::{RgbaSurface, bc7};
 
 use crate::{
+    faces::{self, Face, Shape},
     mesh::Mesh,
     read_files::Stamp,
     scene::{Images, Material},
@@ -86,7 +87,6 @@ fn coarser<'a>(names: impl Iterator<Item = &'a str>) -> Vec<bool> {
 
 const ONE_LEVEL: &str =
     "Only the most detailed level of each object with levels of detail is shown.";
-const NO_SHAPES: &str = "Its shape keys, such as those of a face, are left out.";
 const SEE_THROUGH: &str = "Its see-through parts are either solid or left out.";
 const NO_GLOW: &str = "Its glow is left out.";
 const NO_GLOW_IMAGES: &str = "The images of what glows are left out.";
@@ -611,16 +611,16 @@ impl Model {
                     } else if glow(&material) != Vec3::ZERO && !glows(&material) {
                         note(&mut notes, NO_GLOW);
                     }
-                    if primitive.morph_targets().next().is_some() {
-                        note(&mut notes, NO_SHAPES);
-                    }
-                    let mesh = match &mut rig {
+                    let mut mesh = match &mut rig {
                         Some(rig) => {
                             let follows = nodes.follows(&node, rig, &mut skins, &buffers)?;
                             mesh(&primitive, &buffers, Mat4::IDENTITY, Some(follows))?
                         }
                         None => mesh(&primitive, &buffers, place, None)?,
                     };
+                    if let Some(mesh_of) = node.mesh() {
+                        add_shapes(&mut mesh, &mesh_of, &primitive, &buffers);
+                    }
                     if !mesh.indices.is_empty() {
                         parts.push((mesh, known.material(&material)?));
                     }
@@ -646,6 +646,7 @@ impl Model {
                     joints: Vec::new(),
                     base: Mat4::from_translation(-position),
                     bends: false,
+                    face: Face::default(),
                 };
                 for member in members {
                     let parts = parts_of(&roots[member], Mat4::IDENTITY, Some(&mut rig))?;
@@ -683,10 +684,13 @@ impl Model {
 
 impl Piece {
     /// Puts its parts where the bones are when nothing plays.
-    fn hang_on(&mut self, rig: Rig) {
+    fn hang_on(&mut self, mut rig: Rig) {
+        let meshes: Vec<&Mesh> = self.parts.iter().map(|(mesh, _)| mesh).collect();
+        rig.face = Face::new(&meshes);
         let joints = rig.joints(&rig.rest());
         for (mesh, _) in &mut self.parts {
-            mesh.follow(&joints);
+            let skin = faces::shaped(mesh, &rig.face, &rig.face.usual).into_owned();
+            mesh.follow(&skin, &joints);
         }
         self.rig = Some(Arc::new(rig));
     }
@@ -752,6 +756,14 @@ impl Nodes {
         }
         for node in document.nodes().filter(|node| node.mesh().is_some()) {
             skeletons.has_mesh(node.index());
+            let shapes = node.mesh().into_iter().flat_map(|mesh| mesh.primitives());
+            if shapes
+                .flat_map(|part| part.morph_targets())
+                .next()
+                .is_some()
+            {
+                skeletons.moves(node.index());
+            }
             for joint in node.skin().iter().flat_map(|skin| skin.joints()) {
                 skeletons.join(node.index(), joint.index());
             }
@@ -816,7 +828,12 @@ impl Nodes {
     ) -> Vec<Animation> {
         let animations = document.animations().filter_map(|animation| {
             let mut tracks: Vec<BoneTrack> = Vec::new();
+            let mut shapes = Vec::new();
             for channel in animation.channels() {
+                if channel.target().property() == gltf::animation::Property::MorphTargetWeights {
+                    read_shapes(&channel, buffers, &mut shapes);
+                    continue;
+                }
                 let node = channel.target().node().index();
                 let name = &self.names[node];
                 let known = tracks.iter().position(|track| track.bone == *name);
@@ -833,7 +850,8 @@ impl Nodes {
                 });
                 read_channel(&channel, buffers, &mut tracks[known]);
             }
-            Animation::new(animation.name().unwrap_or_default().to_owned(), tracks)
+            let name = animation.name().unwrap_or_default().to_owned();
+            Animation::new(name, tracks, shapes)
         });
         animations.collect()
     }
@@ -879,7 +897,118 @@ fn read_channel(
             });
             track.rotations = keys.unwrap_or_default();
         }
+        // See `read_shapes`.
         ReadOutputs::MorphTargetWeights(_) => {}
+    }
+}
+
+/// What the shapes of a mesh are called. Programs write it where the format has room for anything.
+fn shape_names(mesh: &gltf::Mesh) -> Vec<String> {
+    let extras = mesh.extras().as_ref();
+    let extras = extras.and_then(|text| serde_json::from_str::<serde_json::Value>(text.get()).ok());
+    let names = extras
+        .as_ref()
+        .and_then(|extras| extras["targetNames"].as_array());
+    let count = mesh.primitives().map(|part| part.morph_targets().count());
+    let name = |index: usize| {
+        let name = names.and_then(|names| names.get(index)?.as_str());
+        name.map_or_else(|| format!("Shape {}", index + 1), str::to_owned)
+    };
+    bones::unlike((0..count.max().unwrap_or(0)).map(name))
+}
+
+/// Adds how strong an animation makes the shapes of a mesh.
+fn read_shapes(
+    channel: &gltf::animation::Channel,
+    buffers: &[gltf::buffer::Data],
+    all: &mut Vec<(String, Keys<f32>)>,
+) {
+    use gltf::animation::{Interpolation, util::ReadOutputs};
+    let Some(mesh) = channel.target().node().mesh() else {
+        return;
+    };
+    let reader = channel.reader(|buffer| buffers.get(buffer.index()).map(|data| &data[..]));
+    let (Some(times), Some(ReadOutputs::MorphTargetWeights(values))) =
+        (reader.read_inputs(), reader.read_outputs())
+    else {
+        return;
+    };
+    let times: Vec<f32> = times.collect();
+    let values: Vec<f32> = values.into_f32().collect();
+    let way = channel.sampler().interpolation();
+    let names = shape_names(&mesh);
+    for (shape, name) in names.iter().enumerate() {
+        // At each time there is one for each shape.
+        let own = values.iter().copied().skip(shape).step_by(names.len());
+        let own: Vec<f32> = own.collect();
+        let keys = match way {
+            Interpolation::CubicSpline => bones::without_curves(&times, &own),
+            _ => Some((times.clone(), own)),
+        };
+        let keys = keys.and_then(|(times, values)| {
+            Keys::new(times, values, way == Interpolation::Step)
+                .filter(|keys| keys.values.iter().all(|value| value.is_finite()))
+        });
+        if let Some(keys) = keys
+            && !all.iter().any(|(known, _)| known == name)
+        {
+            all.push((name.clone(), keys));
+        }
+    }
+}
+
+/// Gives a mesh the shapes that its points can go towards.
+fn add_shapes(
+    mesh: &mut Mesh,
+    source: &gltf::Mesh,
+    primitive: &gltf::Primitive,
+    buffers: &[gltf::buffer::Data],
+) {
+    let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| &data[..]));
+    // Without directions in the file, every corner of a triangle became a point of its own.
+    let count = reader
+        .read_positions()
+        .map_or(0, |positions| positions.count());
+    let has_normals = (reader.read_normals()).is_some_and(|normals| normals.count() == count);
+    let corners: Option<Vec<u32>> = match has_normals {
+        true => None,
+        false => Some(match reader.read_indices() {
+            Some(indices) => indices.into_u32().collect(),
+            None => (0..count as u32).collect(),
+        }),
+    };
+    let point = |vertex: usize| {
+        let corner = |corners: &Vec<u32>| corners.get(vertex).map(|&point| point as usize);
+        corners.as_ref().map_or(Some(vertex), corner)
+    };
+    // A part of a character that is also read without its bones stays as it is.
+    if mesh.skin.is_empty() {
+        return;
+    }
+    let names = shape_names(source);
+    let usual = source.weights().unwrap_or_default();
+    let shapes = reader.read_morph_targets().zip(&names).enumerate();
+    for (index, ((positions, normals, _), name)) in shapes {
+        let positions: Vec<Vec3> = positions.into_iter().flatten().map(Vec3::from).collect();
+        let normals: Option<Vec<Vec3>> = normals
+            .filter(|_| has_normals)
+            .map(|normals| normals.map(Vec3::from).collect());
+        let get = |all: &[Vec3], vertex| {
+            let way = point(vertex).and_then(|point| all.get(point));
+            way.copied().unwrap_or_default()
+        };
+        let turned = normals
+            .as_ref()
+            .map(|normals| |vertex: usize| get(normals, vertex));
+        let turned = turned
+            .as_ref()
+            .map(|turned| turned as &dyn Fn(usize) -> Vec3);
+        let mut shape = Shape::new(name, mesh, |vertex| get(&positions, vertex), turned);
+        let usual = usual.get(index).copied().filter(|usual| usual.is_finite());
+        shape.usual = usual.unwrap_or(0.0);
+        if !shape.moves.is_empty() {
+            mesh.shapes.push(shape);
+        }
     }
 }
 
@@ -1407,6 +1536,98 @@ pub mod tests {
         let path = dir.join("person.gltf");
         fs::write(&path, file.to_string()).unwrap();
         path
+    }
+
+    /// The same pillar with a face: in "Lean", its shape "Bulge" gets as strong as the seconds that passed,
+    /// and each of its points then is that many meters further out. Its shape "Blink" does the same to them.
+    pub fn write_pillar_with_face(name: &str) -> PathBuf {
+        let path = write_pillar(name);
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let out = file["meshes"][0]["primitives"][0]["attributes"]["NORMAL"].clone();
+        let shape = serde_json::json!({ "POSITION": out });
+        file["meshes"][0]["primitives"][0]["targets"] = serde_json::json!([shape, shape]);
+        file["meshes"][0]["extras"] = serde_json::json!({ "targetNames": ["Bulge", "Blink"] });
+        // One number for each shape at each of two times: 0, 0, 1 and 0.
+        let bytes = bytemuck::cast_slice::<f32, u8>(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]).to_vec();
+        fs::write(path.with_file_name("face.bin"), &bytes).unwrap();
+        let mut add = |list: &str, one| {
+            let list = file[list].as_array_mut().unwrap();
+            list.push(one);
+            list.len() - 1
+        };
+        let buffer = add(
+            "buffers",
+            serde_json::json!({ "uri": "face.bin", "byteLength": 24 }),
+        );
+        let view = serde_json::json!({ "buffer": buffer, "byteLength": 24 });
+        let view = add("bufferViews", view);
+        let mut accessor = |offset: usize, count: usize| {
+            let one = serde_json::json!({
+                "bufferView": view, "byteOffset": offset, "componentType": 5126, "count": count,
+                "type": "SCALAR", "min": [0.0], "max": [1.0]
+            });
+            add("accessors", one)
+        };
+        let (values, times) = (accessor(0, 4), accessor(16, 2));
+        let lean = &mut file["animations"][0];
+        let samplers = lean["samplers"].as_array_mut().unwrap();
+        samplers.push(serde_json::json!({ "input": times, "output": values }));
+        let sampler = samplers.len() - 1;
+        let channel = serde_json::json!({
+            "sampler": sampler, "target": { "node": 3, "path": "weights" }
+        });
+        lean["channels"].as_array_mut().unwrap().push(channel);
+        fs::write(&path, file.to_string()).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_face_and_its_animations_are_read() {
+        let path = write_pillar_with_face("face");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["meshes"][0]["weights"] = serde_json::json!([0.0, 0.25]);
+        fs::write(&path, file.to_string()).unwrap();
+        let model = Model::read(&path, None).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let piece = &model.pieces[0];
+        let rig = piece.rig.as_ref().unwrap();
+        assert_eq!(rig.face.shapes, ["Bulge", "Blink"]);
+        assert!(rig.face.can_blink() && !rig.face.can_talk());
+        let (mesh, _) = &piece.parts[0];
+        let keys = &model.animations[0].shapes;
+        assert_eq!(keys[0].0, "Bulge");
+        assert_eq!(keys[0].1.values, [0.0, 1.0]);
+        assert_eq!(keys[1].1.values, [0.0, 0.0]);
+        let skin = crate::faces::shaped(mesh, &rig.face, &[0.5, 0.0]);
+        // The file says that it blinks a bit when nothing plays.
+        assert_eq!(rig.face.usual, [0.0, 0.25]);
+        for (moved, own) in skin.iter().zip(&mesh.skin) {
+            let [moved_to, from, out] =
+                [moved.position, own.position, own.normal].map(glam::Vec3::from);
+            assert!(moved_to.distance(from + out * 0.5) < 1e-5);
+            // Each side stays flat.
+            assert!(glam::Vec3::from(moved.normal).distance(out) < 1e-3);
+        }
+    }
+
+    #[test]
+    fn parts_of_a_character_with_faces_are_read_without_bones_too() {
+        let path = write_pillar_with_face("face-parts");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["scenes"][0]["nodes"] = serde_json::json!([0, 3, 4]);
+        let hat = serde_json::json!({ "name": "Hat", "mesh": 0, "skin": 0 });
+        file["nodes"].as_array_mut().unwrap().push(hat);
+        fs::write(&path, file.to_string()).unwrap();
+        let model = Model::read(&path, None).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        let shapes = model
+            .pieces
+            .iter()
+            .map(|piece| piece.parts[0].0.shapes.len());
+        assert_eq!(shapes.collect::<Vec<_>>(), [0, 0, 2]);
     }
 
     /// The same pillar, whose only material has a name.

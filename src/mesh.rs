@@ -8,7 +8,7 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, vec3};
 
-use crate::{foliage, random::Random, skeleton::SkinVertex};
+use crate::{faces::Shape, foliage, random::Random, skeleton::SkinVertex};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -26,6 +26,8 @@ pub struct Mesh {
     /// What each vertex is before its bones move it. Empty if it has none. `vertices` are where the
     /// bones hold them when nothing plays.
     pub skin: Vec<SkinVertex>,
+    /// What the points of `skin` can go towards, such as a smile.
+    pub shapes: Vec<Shape>,
     /// What the file calls its material, to tell the parts of a model apart. Can be empty.
     pub name: String,
     /// Drawn from behind as well, for thin things such as leaves.
@@ -139,9 +141,10 @@ impl Mesh {
         self.grid(first, 1, sides);
     }
 
-    /// Puts its vertices where the bones that it follows are.
-    pub fn follow(&mut self, joints: &[Mat4]) {
-        bend(&mut self.vertices, &self.skin, joints);
+    /// Puts its vertices where the bones that it follows are. `skin` is its own, or how its shapes change
+    /// that.
+    pub fn follow(&mut self, skin: &[SkinVertex], joints: &[Mat4]) {
+        bend(&mut self.vertices, skin, joints);
         let first = self.skin.first().map(|skin| skin.joints[0] as usize);
         if first.is_some_and(|joint| joints[joint].determinant() < 0.0) {
             // A mirrored mesh would be inside out.
@@ -281,7 +284,8 @@ impl Mesh {
     }
 
     /// How far each vertex goes if every bone moves another way, against the size of the mesh. An arm
-    /// that is straight now needs its elbow once it bends, so simpler versions have to keep this too.
+    /// that is straight now needs its elbow once it bends, so simpler versions have to keep this too. The
+    /// same goes for the shapes of a face.
     fn ways_of_bones(&self) -> Vec<Vec3> {
         const WAY: f32 = 0.15;
         let random = &mut Random::new(1);
@@ -295,7 +299,20 @@ impl Mesh {
             let pairs = pairs.map(|(joint, weight)| ways[joint as usize] * f32::from(weight));
             pairs.sum::<Vec3>() / f32::from(u16::MAX)
         });
-        bent.collect()
+        let mut bent: Vec<_> = bent.collect();
+        let start = [Vec3::INFINITY, Vec3::NEG_INFINITY];
+        let [low, high] = (self.skin.iter()).fold(start, |[low, high], vertex| {
+            let position = vertex.position.into();
+            [low.min(position), high.max(position)]
+        });
+        let size = (high - low).max_element().max(1e-6);
+        for shape in &self.shapes {
+            let strength = random.between(0.5, 1.0) / size;
+            for one in &shape.moves {
+                bent[one.vertex as usize] += one.position * strength;
+            }
+        }
+        bent
     }
 
     /// Keeps half of the pieces each time, and makes them larger so that they cover as much as
@@ -344,15 +361,17 @@ impl Mesh {
         corners.iter().map(distance).fold(0.0, f32::max)
     }
 
-    /// Without simpler versions, and with every vertex where its bones move it.
-    pub fn bent(&self, joints: &[Mat4]) -> Self {
+    /// Without simpler versions, and with every vertex where its bones move it. `skin` is its own, or how
+    /// its shapes change that.
+    pub fn bent(&self, skin: &[SkinVertex], joints: &[Mat4]) -> Self {
         let mut vertices = self.own_vertices().to_vec();
-        bend(&mut vertices, &self.skin, joints);
+        bend(&mut vertices, skin, joints);
         Self {
             uvs: self.uvs[..self.uvs.len().min(vertices.len())].to_vec(),
             vertices,
             indices: self.indices.clone(),
             skin: Vec::new(),
+            shapes: Vec::new(),
             lods: Vec::new(),
             name: self.name.clone(),
             ..*self

@@ -6820,8 +6820,11 @@ mod tests {
     fn bent(mut scene: Scene, time: f32) -> Scene {
         for character in std::mem::take(&mut scene.characters) {
             let joints = character.joints_at(time);
+            let face = character.face_at(time);
             for mesh in character.meshes {
-                let own = scene.meshes[mesh].bent(&joints);
+                let own = &scene.meshes[mesh];
+                let skin = crate::faces::shaped(own, &character.rig.face, &face);
+                let own = own.bent(&skin, &joints);
                 scene.meshes[mesh] = Arc::new(own);
             }
         }
@@ -6835,10 +6838,12 @@ mod tests {
         let size = SIZE * 3;
         let canvas = Canvas::new(&gpu, size);
         let mut library = Library::new();
-        let file = crate::model::tests::write_pillar("bent");
+        let file = crate::model::tests::write_pillar_with_face("bent");
         let mut pillar = library.import(&file).unwrap().0.remove(0);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
-        pillar.animator.as_mut().unwrap().clip = "Lean".into();
+        let animator = pillar.animator.as_mut().unwrap();
+        animator.clip = "Lean".into();
+        animator.face.insert("Bulge".into(), -0.1);
         pillar.position = Vec3::new(0.5, 0.0, 0.5);
         let mut document = Document::default();
         document.objects.push(pillar.clone());
