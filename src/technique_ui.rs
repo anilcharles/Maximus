@@ -27,6 +27,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "demandprobes",
             "simpleleaves",
             "reflections",
+            "rayreflections",
             "subsurface",
         ],
     ),
@@ -65,9 +66,10 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
 const LAMPS: &str = "lampshadows";
 const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
-const NEEDS: [(&str, &str); 4] = [
+const NEEDS: [(&str, &str); 5] = [
     ("simpleleaves", "gi"),
     ("demandprobes", "gi"),
+    ("rayreflections", "reflections"),
     ("virtualshadows", "shadows"),
     ("showclusters", "virtualizedgeometry"),
 ];
@@ -105,6 +107,11 @@ pub fn cost(name: &str) -> (&'static str, Color32, String) {
         "volumetrics" => more("0.4 to 2.3 ms"),
         "contactshadows" => more("0.2 to 1.6 ms"),
         "reflections" => more("0.5 to 2.2 ms"),
+        "rayreflections" => (
+            "Not timed yet",
+            DIM,
+            "Up to three rays for each pixel that mirrors what is not in the picture.".into(),
+        ),
         "depthoffield" => more("1.8 to 3.6 ms"),
         "motionblur" => more("0.9 to 2.1 ms"),
         "film" => more("0.8 ms"),
@@ -195,7 +202,7 @@ fn difference(seconds: f32) -> (String, Color32) {
 }
 
 /// The passes that only some techniques need. Two share the last ones.
-const PASSES: [(&str, &[&str]); 14] = [
+const PASSES: [(&str, &[&str]); 15] = [
     ("shadows", &["shadow 1", "shadow 2", "shadow 3", "shadow 4"]),
     (
         "virtualshadows",
@@ -221,6 +228,7 @@ const PASSES: [(&str, &[&str]); 14] = [
         "reflections",
         &["closest depth", "reflections", "keep picture"],
     ),
+    ("rayreflections", &["reflection rays", "blur reflections"]),
     ("subsurface", &["subsurface"]),
     (
         "volumetrics",
