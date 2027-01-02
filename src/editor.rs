@@ -434,12 +434,17 @@ impl FrameRate {
         [known(self.each), self.processor, known(self.work)]
     }
 
+    /// How many frames were drawn in a second, if others are made up.
+    pub fn drawn_of_them(&self) -> Option<f32> {
+        (self.shown > 1.0 && self.each > 0.0).then(|| 1.0 / (self.each * self.shown))
+    }
+
     /// The frame rate alone says little about a setting: it stops at what the screen can show. The
     /// longer of the two times mostly tells what slows the scene down.
     pub fn text(&self) -> Option<String> {
         let mut text = (self.each > 0.0).then(|| format!("{:.0} fps", 1.0 / self.each))?;
-        if self.shown > 1.0 {
-            text += &format!("  {:.0} drawn", 1.0 / (self.each * self.shown));
+        if let Some(drawn) = self.drawn_of_them() {
+            text += &format!("  {drawn:.0} drawn");
         }
         if let Some(processor) = self.processor {
             text += &format!("  CPU {:.1} ms", processor * 1000.0);

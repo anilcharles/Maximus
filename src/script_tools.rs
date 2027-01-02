@@ -748,17 +748,15 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
     };
     let mut ahead = play_ahead(editor, given.seconds, (&given.keys, &given.mouse), &watch)?;
     let mut answer = json!({});
-    let mut things = Vec::new();
+    let (mut things, mut missing) = (Vec::new(), Vec::new());
     for name in &given.objects {
         // The game may be in another scene by now.
         let objects = &ahead.document(editor).objects;
         let place = objects.iter().position(|object| object.name == *name);
-        let place = place.ok_or_else(|| match ahead.went_to.last() {
-            Some(scene) => {
-                format!("No object is called {name:?} in {scene}, where the game is then.")
-            }
-            None => format!("No object is called {name:?}."),
-        })?;
+        let Some(place) = place else {
+            missing.push(name.as_str());
+            continue;
+        };
         let physics = ahead.physics.as_ref();
         let document = ahead.document(editor);
         things.push(where_now(document, physics, place, Moves::Game, ahead.time));
@@ -767,6 +765,9 @@ pub fn try_game(editor: &mut Editor, given: TryGame) -> Result<Outcome, String> 
         answer["path"] = std::mem::take(&mut ahead.path).into();
     }
     answer["objects"] = things.into();
+    if !missing.is_empty() {
+        answer["not_found"] = missing.into();
+    }
     answer["sounds"] = shown_orders(ahead.document(editor), &ahead.sounds);
     if let Some(game) = &mut ahead.game {
         answer["shown"] = game.shown().into();

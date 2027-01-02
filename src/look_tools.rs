@@ -1,7 +1,10 @@
 //! What AI tools see of a scene without a picture: what is at a point, how things move while the
 //! scene plays, how sounds are, and what drawing costs. Also what stands on the ground.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 use glam::{Quat, UVec2, Vec2, Vec3};
 use schemars::JsonSchema;
@@ -218,7 +221,8 @@ pub struct StandObjects {
     /// of these: to stack things, call this once for each layer.
     objects: Vec<String>,
     /// Keeps them as they are to each other, for a building or a car that is made of several objects: all move by
-    /// the same amount, until the lowest of them are nowhere above the ground.
+    /// the same amount, until what stands lowest is nowhere above the ground, also at its corners. Smoke, lights and
+    /// the like move along. The answer says how far the ground then reaches up into it on a slope.
     #[serde(default)]
     together: bool,
     /// How many meters of them are in the ground, for the roots of a tree or a house on a slope. 0 if left out.
@@ -258,7 +262,7 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
     let sky = others.map(|object| box_of(editor, object)[1].y);
     let sky = sky.filter(|y| y.is_finite()).fold(0.0, f32::max) + 1.0;
     let mut changed = Vec::new();
-    let mut lowest = f32::INFINITY;
+    let mut parts = Vec::new();
     let began = Instant::now();
     let (mut moved, mut nothing) = (Vec::new(), Vec::new());
     for &place in &places {
@@ -266,11 +270,9 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
         let name = &object.name;
         let stands =
             (object.has_surface() && object.shape != Shape::Terrain) || object.shape == Shape::Lamp;
-        if object.shape != Shape::Terrain && !stands && given.together {
-            // Such as the smoke of a chimney. It moves along.
-            continue;
-        }
-        if !stands {
+        // Such as the smoke of a chimney, which moves along with the house.
+        let goes_along = given.together && object.shape != Shape::Terrain;
+        if !stands && !goes_along {
             return Err(format!("{name:?} is nothing that stands on the ground."));
         }
         if object
@@ -282,11 +284,16 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
                 "{name:?} has keys for its position in a clip, which decide where it is."
             ));
         }
+        if given.together {
+            if stands {
+                parts.push((place, box_of(editor, object)));
+            }
+            continue;
+        }
         if began.elapsed() > LONGEST_LOOK {
             return Err(TOO_SLOW.into());
         }
-        let [low, high] = box_of(editor, object);
-        lowest = lowest.min(low.y);
+        let [_, high] = box_of(editor, object);
         // From its top, so that a thing in a house doesn't land on the roof. What is below the ground
         // altogether comes up.
         let [from, sky] = [high.y + 0.01, sky].map(|y| object.position.with_y(y));
@@ -318,27 +325,28 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
         changed.push((place, object));
     }
     if given.together {
-        let parts = changed.iter().map(|(place, object): &(usize, Object)| {
-            let before = &editor.document.objects[*place];
-            let low = box_of(editor, before)[0].y;
-            (low, object.position.y - before.position.y)
-        });
-        let parts: Vec<_> = parts.collect();
-        // What stands on the ground, and not a roof or a door handle.
-        let stands = parts.iter().filter(|(low, _)| *low < lowest + 0.1);
-        let by = stands.map(|(_, by)| *by).fold(f32::INFINITY, f32::min);
-        if !by.is_finite() {
-            return Err("There is nothing below the lowest of them.".into());
-        }
-        let on: std::collections::BTreeSet<_> = moved
-            .iter()
-            .map(|one| one["on"].as_str().unwrap_or_default().to_string())
-            .collect();
+        let Some(ground) = ground_below(editor, &parts, &places, sky)? else {
+            return Err(
+                "There is nothing below them, or none of them can stand on the ground.".into(),
+            );
+        };
+        let by = ground.by - given.sink;
         for &place in &places {
-            editor.document.objects[place].position.y += by;
+            let mut object = editor.document.objects[place].clone();
+            object.position.y += by;
+            object.check()?;
+            changed.push((place, object));
+        }
+        for (place, object) in changed {
+            editor.document.objects[place] = object;
         }
         let what = format!("Put {} objects on the ground together", places.len());
-        let answer = json!({ "moved_up_by": shown(&by), "objects": places.len(), "on": on });
+        let answer = json!({
+            "moved_up_by": shown(&by),
+            "objects": places.len(),
+            "on": ground.on,
+            "ground_reaches_up_into_it": shown(&(ground.most - by).max(0.0)),
+        });
         return Ok(Outcome::Done(what, answer));
     }
     for (place, object) in changed {
@@ -351,6 +359,69 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
     };
     let answer = json!({ "moved": moved, "nothing_below": nothing });
     Ok(Outcome::Done(what, answer))
+}
+
+/// What is below the lowest parts of a building.
+struct Ground {
+    /// How far the building goes up until it is nowhere above the ground, and until it is nowhere in it.
+    by: f32,
+    most: f32,
+    /// The names of what it stands on.
+    on: BTreeSet<String>,
+}
+
+fn ground_below(
+    editor: &Editor,
+    parts: &[(usize, [Vec3; 2])],
+    without: &[usize],
+    sky: f32,
+) -> Result<Option<Ground>, String> {
+    let began = Instant::now();
+    let lowest = (parts.iter().map(|(_, [low, _])| low.y)).fold(f32::INFINITY, f32::min);
+    let mut ground: Option<Ground> = None;
+    // What stands on the ground, and not a roof or a door handle.
+    let stand = parts.iter().filter(|(_, [low, _])| low.y < lowest + 0.1);
+    for (place, [low, high]) in stand {
+        // Its corners, the middles of its sides and its own middle. Not quite at the edge, where a thing
+        // beside it could be.
+        let middle = editor.document.objects[*place].position;
+        let steps = [0.01, 0.5, 0.99];
+        let around = steps
+            .iter()
+            .flat_map(|x| steps.map(|z| Vec3::new(*x, 0.0, z)));
+        let places = around.map(|part| *low + (*high - *low) * part);
+        for place in places.chain([middle]) {
+            if began.elapsed() > LONGEST_LOOK {
+                return Err(
+                    "This takes too long, because there are so many triangles here. Use \
+                            find_surface for a few places below it, then change_objects."
+                        .into(),
+                );
+            }
+            let found = [high.y + 0.01, sky].into_iter().find_map(|y| {
+                editor
+                    .hit_from(place.with_y(y), Vec3::NEG_Y, |index, object| {
+                        stops_rays(object) && !without.contains(&index)
+                    })
+                    .map(|(index, far)| (index, y - far))
+            });
+            let Some((index, height)) = found else {
+                continue;
+            };
+            let up = height - low.y;
+            let ground = ground.get_or_insert(Ground {
+                by: up,
+                most: up,
+                on: BTreeSet::new(),
+            });
+            ground.by = ground.by.min(up);
+            ground.most = ground.most.max(up);
+            ground
+                .on
+                .insert(editor.document.objects[index].name.clone());
+        }
+    }
+    Ok(ground)
 }
 
 /// The lowest and highest x, y and z that an object reaches, before it moves.
@@ -542,7 +613,7 @@ pub fn list_techniques(editor: &mut Editor, _: Nothing) -> Result<Outcome, Strin
     })))
 }
 
-/// How long the speed is measured, and how long to wait for a window that draws nothing.
+/// How long to wait until the picture has settled, and how long to wait for a window that draws nothing.
 const MEASURED: Duration = Duration::from_secs(3);
 const LONGEST: Duration = Duration::from_secs(20);
 
@@ -602,6 +673,10 @@ pub fn measure_speed(editor: &mut Editor, _: Nothing) -> Result<Outcome, String>
         "viewport": [size.x.round(), size.y.round()],
         "vsync": editor.vsync,
     });
+    if let Some(drawn) = editor.frame_rate.drawn_of_them() {
+        answer["drawn_per_second"] = drawn.round().into();
+        answer["made_up_frames"] = "Frame Generation shows more frames than are drawn.".into();
+    }
     if editor.vsync {
         answer["note"] = "VSync limits the frames per second, so compare cpu_ms and gpu_ms.".into();
     }
@@ -955,12 +1030,22 @@ mod tests {
         for (object, before) in places.iter().zip([302.0, 303.1, 301.5, 301.5]) {
             assert!((object.position.y - before - up).abs() < 1e-3);
         }
-        let below = json!({ "below": [[3098, 900, 100], [3102, 900, 100]], "without": ["Left", "Right", "Roof"] });
+        let feet = [3098.0, 3102.0].into_iter().flat_map(|x| {
+            let sides = [-0.098, 0.0, 0.098].into_iter();
+            sides.flat_map(move |by| [-1.96, 0.0, 1.96].map(|z| json!([x + by, 900, 100.0 + z])))
+        });
+        let below =
+            json!({ "below": feet.collect::<Vec<_>>(), "without": ["Left", "Right", "Roof"] });
         let below = call(&mut editor, "find_surface", below).unwrap();
         let heights = below["below"].as_array().unwrap().iter();
         let heights = heights.map(|one| one["position"][1].as_f64().unwrap() as f32);
         let lowest = heights.fold(f32::INFINITY, f32::min);
         assert!((300.0 + up - lowest).abs() < 0.02, "{answer} {below}");
+        // It is a slope, so some of the ground is higher.
+        assert!(
+            answer["ground_reaches_up_into_it"].as_f64().unwrap() > 0.01,
+            "{answer}"
+        );
     }
 
     #[test]
@@ -1074,7 +1159,7 @@ mod tests {
         // Nothing was drawn yet.
         assert!(ask(&mut editor).unwrap().again.is_some());
         for _ in 0..30 {
-            editor.frame_rate.count(1.0 / 50.0, Some(0.003));
+            editor.frame_rate.count(1.0 / 50.0, Some(0.003), 1);
         }
         let answer = ask(&mut editor).unwrap();
         let answer: Value = serde_json::from_str(&answer.text).unwrap();

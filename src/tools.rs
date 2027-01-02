@@ -227,7 +227,8 @@ const TOOLS: &[Tool] = &[
         "Says which object is at points of a picture, straight below places, or along lines, with the exact \
          position and the way that the surface faces. Use it to find out what something in a picture is, how high \
          the ground is, where a wall begins, or if one thing can be seen from another. An answer is null where \
-         nothing is. Glows, smoke, decals and the sky don't count. Looks at the scene as the editor shows it now."
+         nothing is. Glows, smoke, decals and the sky don't count. Works while the scene is stopped. \
+         get_game says where things are in a scene that plays."
     ),
     tool!(
         "stand_objects",
