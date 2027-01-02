@@ -6206,35 +6206,33 @@ mod tests {
             return;
         }
         // Everything in the demo and the stress test is simple enough to be drawn whole.
-        for name in ["outdoor"] {
-            let scene = crate::scenes::by_name(name).unwrap();
-            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
-            let canvas = Canvas::new(&gpu, SIZE);
-            let mut frame = frame(&renderer, 0.0);
-            frame.settings =
-                Settings::parse("none+sun+sky+culling+lod+virtualizedgeometry").unwrap();
-            let mut draw = |size: f32| {
-                renderer.prepare_clusters();
-                let virtualized = renderer.shared.virtualized.as_mut().unwrap();
-                assert!(virtualized.draw_small(size));
-                renderer.number = 0;
-                renderer.previous = None;
-                renderer.draw(&canvas.view, &frame, None);
-                let virtualized = renderer.shared.virtualized.as_ref().unwrap();
-                (
-                    canvas.read(&gpu).unwrap(),
-                    virtualized.counts(&gpu),
-                    virtualized.small(&gpu),
-                )
-            };
-            let (usual, counts, none) = draw(0.0);
-            let (shader, same_counts, some) = draw(64.0);
-            assert_eq!((none, counts), (0, same_counts), "{name}");
-            let difference = usual.difference(&shader);
-            println!("{name}: {some} of {} clusters, {difference}", counts.0);
-            assert!(some > 0, "{name}");
-            assert!(difference < 1.0, "{name}: {difference}");
-        }
+        let name = "outdoor";
+        let scene = crate::scenes::by_name(name).unwrap();
+        let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, SIZE);
+        let canvas = Canvas::new(&gpu, SIZE);
+        let mut frame = frame(&renderer, 0.0);
+        frame.settings = Settings::parse("none+sun+sky+culling+lod+virtualizedgeometry").unwrap();
+        let mut draw = |size: f32| {
+            renderer.prepare_clusters();
+            let virtualized = renderer.shared.virtualized.as_mut().unwrap();
+            assert!(virtualized.draw_small(size));
+            renderer.number = 0;
+            renderer.previous = None;
+            renderer.draw(&canvas.view, &frame, None);
+            let virtualized = renderer.shared.virtualized.as_ref().unwrap();
+            (
+                canvas.read(&gpu).unwrap(),
+                virtualized.counts(&gpu),
+                virtualized.small(&gpu),
+            )
+        };
+        let (usual, counts, none) = draw(0.0);
+        let (shader, same_counts, some) = draw(64.0);
+        assert_eq!((none, counts), (0, same_counts), "{name}");
+        let difference = usual.difference(&shader);
+        println!("{name}: {some} of {} clusters, {difference}", counts.0);
+        assert!(some > 0, "{name}");
+        assert!(difference < 1.0, "{name}: {difference}");
     }
 
     #[test]
