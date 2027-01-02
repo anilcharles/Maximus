@@ -27,7 +27,8 @@ failed `virtual_texturing_draws_the_same_with_fewer_pixels`, `virtual_shadows_ar
 `exposure_gets_used_to_the_light`, `rays_to_lamps_follow_edits` and `an_edited_scene_looks_like_a_new_one`.
 
 Two more check upscaling: that it comes closer to a picture with 16 times as many pixels, and that it keeps a
-detailed sky sharp.
+detailed sky sharp. On a GeForce RTX graphics card, they check NVIDIA DLSS too, and one more that made-up frames lie between
+those that were drawn: `./get-dlss.sh`, then `cargo test --features dlss -- --ignored upscaling made_up_pictures`.
 One checks that upright lines stay upright in a camera that looks up, and one that a 360° picture shows every side.
 
 Do these by hand:

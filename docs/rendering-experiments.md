@@ -70,6 +70,7 @@ Confirmed with `maximus --gpu-info` on the Mac (macOS 27.4, wgpu 31), on 29 Dece
 |---|---|---|
 | `objc2-metal-fx` 0.3.2 (MetalFX) | Zlib, Apache-2.0 or MIT | In use on macOS. It shares wgpu's textures. Its commands need an encoder of their own, submitted between wgpu's |
 | `wgpu-ffx` 0.1.0 (FSR 3 upscaler) | MIT | Needs wgpu 29, and Maximus uses 31. Its authors call it experimental. Needs a port, or a wait for an update |
+| `dlss_wgpu` 7.0 (NVIDIA DLSS 310.9) | MIT or Apache-2.0, but DLSS itself has [NVIDIA's license](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt), which is not open source | Optional, on Linux and Windows. `get-dlss.sh` downloads DLSS. Never in a release, see [NVIDIA DLSS](#nvidia-dlss) |
 | `gltf` 1.4 | MIT or Apache-2.0 | In use, to read models. `image` 0.25, which it uses too, resizes their textures and reads the PNG and JPEG images of materials and the images of FBX files |
 | `ufbx` 0.11 (ufbx, in C) | MIT or public domain | In use, to read FBX models. It is compiled with the engine |
 | `exr` 1 | BSD-3-Clause | In use, to read EXR images with a single channel beside FBX files |
@@ -217,6 +218,28 @@ So it is closer to the truth, except at 100% in a moving scene with few edges: t
 little softer than without it. It was not compared with MetalFX.
 
 Ghosting, flicker and light leaking have not been measured yet.
+
+### NVIDIA DLSS
+
+`cargo run --release --features dlss` after `./get-dlss.sh`, on a GeForce RTX graphics card with Vulkan. The Render tab then has a menu
+with the modes of DLSS in place of the resolution, and one for frame generation. `--with high+dlss+scale67+frames4` does the same.
+
+- **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
+- **Frame Generation** shows one to five made-up frames for each that is drawn, as many as the graphics card can. They look
+  smoother, but a game answers no faster: the frame that was drawn is held back until the made-up ones were shown.
+
+Not built:
+
+- **Ray Reconstruction**, which cleans up rays. It wants the noisy light of each ray, which no pass here gives out as it asks.
+- **Reflex**, which shortens the wait between a key and the picture. NVIDIA requires it in what is released with Frame Generation.
+
+Before anyone gets a build with DLSS in it, NVIDIA's license and guides ask for this:
+
+- Written approval by NVIDIA of its marks, and of naming it on a website.
+- The logo on the start screen or in the credits, and the notice that is in the About window already.
+- NVIDIA's list for a release names an application id from them. Until then, `src/dlss/ngx.rs` has an id of our own, which they allow.
+- Reflex, as above, and a notice to NVIDIA before something is sold.
+- A license for those who get it that protects NVIDIA's files, which MIT alone does not do.
 
 ### Presets
 
