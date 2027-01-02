@@ -155,6 +155,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/cloth.rs` | Cloaks, skirts and hair that swing as a character moves and in the wind |
 | `src/skinning.rs` | Bending their meshes on the graphics card |
 | `src/mcp.rs` | The server that AI tools connect to |
+| `src/agents.rs`, `src/agents_ui.rs` | AI agents that run in the editor: starting them, and their panel |
+| `src/terminal.rs`, `src/terminal_ui.rs` | The terminal they run in, and how it looks |
 | `src/tools.rs` | What AI tools can do in the editor |
 | `src/mesh_tools.rs` | How AI tools model |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |

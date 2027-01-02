@@ -3996,6 +3996,8 @@ pub mod tests {
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",
+        // An agent must not start another one, or get a terminal.
+        Command::ShowAgents => "",
         // What runs on the computer is up to the person.
         Command::InstallUpdate | Command::GoBack => "",
         Command::Material(Act::New(_) | Act::NewFunction | Act::FromImage(..) | Act::Instance(..)) => "add_material",

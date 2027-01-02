@@ -3,6 +3,8 @@
 // Otherwise a black window opens with it. While working on the engine, that one is useful.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
+mod agents_ui;
 mod air;
 mod animation;
 mod app_icon;
@@ -148,6 +150,8 @@ mod synth_player;
 mod synth_ui;
 mod technique_ui;
 mod templates;
+mod terminal;
+mod terminal_ui;
 mod terrain;
 mod texture_cache;
 mod timeline;
@@ -221,7 +225,7 @@ struct App {
     last_frame: Instant,
     /// Until when nothing has to be drawn, unless something happens.
     sleeps_until: Option<Instant>,
-    /// Takes the calls of AI tools, while they may connect.
+    /// Takes the calls of AI tools outside of the editor, while they may connect.
     server: Option<mcp::Server>,
     /// What the last server was started for, whether that worked or not.
     server_for: Option<(u16, u32)>,
@@ -229,7 +233,11 @@ struct App {
 }
 
 impl App {
-    fn new(editor: Editor, waker: EventLoopProxy<()>) -> Self {
+    fn new(mut editor: Editor, waker: EventLoopProxy<()>) -> Self {
+        let wakes = waker.clone();
+        editor.agents.wake_with(move || {
+            let _ = wakes.send_event(());
+        });
         let interface = egui::Context::default();
         widgets::apply_style(&interface);
         // A second pass for one frame would do everything twice.
@@ -280,7 +288,7 @@ impl App {
                 };
             }
         }
-        let (Some(server), Some(target)) = (&self.server, &self.target) else {
+        let Some(target) = &self.target else {
             return;
         };
         // Nobody else changes what the person holds or types in. Only the front window has a text
@@ -296,7 +304,11 @@ impl App {
         }
         // One event can stand for several calls, so none may be left without a new one.
         let start = Instant::now();
-        while let Some(call) = server.next_call() {
+        loop {
+            let outside = self.server.as_ref().and_then(mcp::Server::next_call);
+            let Some(call) = outside.or_else(|| self.editor.agents.next_call()) else {
+                break;
+            };
             self.sleeps_until = None;
             let editor = &mut self.editor;
             call.run(|tool, given| {
@@ -508,16 +520,19 @@ impl App {
         let mut request = None;
         let mut events = input.take_egui_input(&window);
         editor.take_tab(&context, &mut events);
-        if editor.gives_keys_to_game() && !context.text_edit_focused() {
+        if editor.is_in_terminal(&context) {
+            terminal_ui::use_shift_keys(&mut events.events, || input.clipboard_text());
+        }
+        if editor.gives_keys_to_game() && !editor.is_typing(&context) {
             events.events.retain(is_for_editor);
         }
         // Esc ends typing before the frame starts, and should do nothing else then.
-        let was_typing = context.text_edit_focused();
+        let was_typing = editor.is_typing(&context);
         let was_flying = editor.flying;
         let output = context.run_ui(events, |ui| {
             let leaves = was_typing && ui.input(|input| input.key_pressed(egui::Key::Escape));
             let busy = leaves
-                || ui.ctx().text_edit_focused()
+                || editor.is_typing(ui.ctx())
                 || editor.shown_graph().is_some() && editor.materials.menu.is_some();
             // While the camera's speeds are open, they can be tried.
             let can_walk = !busy && (editor.shows_speeds || !egui::Popup::is_any_open(ui.ctx()));
@@ -570,7 +585,7 @@ impl App {
     /// A key or a button of the mouse for the scripts of the game. Letting go always counts, or it
     /// would be held forever.
     fn game_button(&mut self, button: Button, pressed: bool) {
-        let is_free = self.editor.gives_keys_to_game() && !self.interface.text_edit_focused();
+        let is_free = self.editor.gives_keys_to_game() && !self.editor.is_typing(&self.interface);
         if let Some(game) = &mut self.editor.game
             && (is_free || !pressed)
         {
@@ -725,7 +740,10 @@ impl ApplicationHandler for App {
                     game.input.held.clear();
                 }
                 // A forgotten text field would keep AI tools waiting.
-                if self.server.is_some() {
+                // A terminal doesn't.
+                if self.interface.text_edit_focused()
+                    && (self.server.is_some() || self.editor.agents.need_server())
+                {
                     self.interface.memory_mut(|memory| {
                         if let Some(field) = memory.focused() {
                             memory.surrender_focus(field);
@@ -799,6 +817,11 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Not in `frame`, which doesn't run while the window is minimized.
         self.serve_ai_tools();
+        let editor = &mut self.editor;
+        editor.agents.go_on();
+        if editor.agents.take_news() {
+            self.sleeps_until = None;
+        }
         self.editor.keep_unsaved();
         if let Some(until) = self.sleeps_until.filter(|until| *until > Instant::now()) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(until));

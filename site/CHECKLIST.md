@@ -33,6 +33,8 @@ Go through this for every change to the website before calling it done.
      `--bench --pictures-only --quick --with none+sun+lights+sky+shadows+culling+lod+gtao+film+volumetrics+lampshadows+contactshadows`.
      Water, smoke and sparks only show in realtime. The looks are those of `src/sky.rs`
    - `peaks.jpg` is a part of the summit at the top, 2720x1700 pixels from 900, 230
+   - `editor-agents.jpg`: a copy of Indoor at a scale of 2.2 on Static, with a sphere selected, and the Agents panel open
+     with all three agents installed
    - `ai-tools.jpg`: Settings > AI Tools, switched off so that it shows no key
    - `balls.jpg`: `docs/materials.py` says how
    - `editor-search.jpg`: Old Yard in Path Traced, with the search open and `light` typed

@@ -16,6 +16,7 @@ use glam::{Mat4, Quat, Vec3, Vec4Swizzles};
 use winit::window::Window;
 
 use crate::{
+    agents::Agents,
     animation::{Moves, nearest_angles},
     attached,
     camera::{Camera, NEAR},
@@ -166,6 +167,8 @@ pub enum Command {
     Find,
     /// Folds the panel at the bottom up to its tabs, or opens it.
     FoldBelow,
+    /// Opens the panel where AI agents run, or closes it.
+    ShowAgents,
     /// Something for the mesh of the selected object.
     Mesh(MeshCommand),
     Animate(Action),
@@ -628,6 +631,8 @@ pub struct Editor {
     remember_settings: bool,
     /// Whether AI tools can connect, and how.
     pub ai_tools: AiTools,
+    /// The AI agents that run in the editor.
+    pub agents: Agents,
     /// New versions of Maximus.
     pub updates: Updates,
     pub demos: Demos,
@@ -758,6 +763,7 @@ impl Editor {
             changed: false,
             triangles: 0,
             ai_tools: AiTools::new(&preferences),
+            agents: Agents::new(preferences.agents),
             updates: Updates::new(&preferences, preferences_file.as_deref()),
             demos: Demos::new(preferences_file.as_deref()),
             recovery: Recovery::new(
@@ -838,6 +844,7 @@ impl Editor {
         known.scroll_speed =
             (self.walk.scrolling != USUAL_SCROLLING).then_some(self.walk.scrolling);
         known.folded_below = self.is_below_folded;
+        known.agents = self.agents.open;
         known.ai_tools = self.ai_tools.on;
         known.ai_port = self.ai_tools.unusual_port();
         known.no_update_checks = !self.updates.automatic;
@@ -1078,6 +1085,14 @@ impl Editor {
         // The first time, it only starts the download.
         let leaves_document =
             leaves_document && (command != Command::OpenDemo || self.demos.scene().is_some());
+        let ends = matches!(
+            command,
+            Command::Quit | Command::InstallUpdate | Command::GoBack
+        );
+        if ends && !std::mem::take(&mut self.agents.may_end) && self.agents.are_busy() {
+            self.agents.leaving = Some(command);
+            return None;
+        }
         if leaves_document && self.is_unsaved() {
             self.waiting = Some(command);
             return None;
@@ -1181,6 +1196,10 @@ impl Editor {
                     Some(_) => None,
                     None => Some(Finder::default()),
                 };
+            }
+            Command::ShowAgents => {
+                self.agents.open = !self.agents.open;
+                self.agents.wants_focus = self.agents.open;
             }
             Command::FoldBelow => self.is_below_folded = !self.is_below_folded,
             Command::ShowStart => {
@@ -2670,6 +2689,7 @@ fn shortcut(key: Key, modifiers: Modifiers) -> Option<Command> {
         (true, false, Key::D) => Command::Duplicate,
         (true, false, Key::K) => Command::Find,
         (true, false, Key::B) => Command::FoldBelow,
+        (true, true, Key::B) => Command::ShowAgents,
         (true, false, Key::A) => Command::SelectAll,
         (true, true, Key::I) => Command::Material(Act::Import(None)),
         (_, false, Key::Delete | Key::Backspace) => Command::Delete,
