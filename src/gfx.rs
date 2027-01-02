@@ -10,7 +10,9 @@ use wgpu::{BufferUsages, TextureUsages as Usage};
 use crate::{materials::Graphs, profiler::Profiler, settings::Settings, virtual_textures};
 
 /// What shaders can ask for with `//#use` and its name.
-const PARTS: [(&str, &str); 12] = [
+const PARTS: [(&str, &str); 14] = [
+    ("weather", include_str!("shaders/weather.wgsl")),
+    ("roofs", include_str!("shaders/roofs.wgsl")),
     ("fluid", include_str!("shaders/fluid.wgsl")),
     ("tracks", include_str!("shaders/tracks.wgsl")),
     ("rays", include_str!("shaders/rays.wgsl")),
@@ -88,12 +90,16 @@ pub fn full_source(extra: &str, source: &str) -> String {
         full += &format!("const HAS_PATCHES = {};\n", uses("patches"));
     }
     full += extra;
+    let has_weather = uses("rays") && extra.contains("const HAS_WEATHER = true");
     for (name, file) in PARTS {
-        if uses(name) {
+        if uses(name) || name == "weather" && has_weather {
             full += file;
         }
     }
     full += source;
+    if has_weather {
+        full = full.replace("//#weather ", "");
+    }
     if uses("tracks") {
         full = full.replace("//#tracks ", "");
     }

@@ -208,6 +208,22 @@ impl Emitter {
         steady + bursts.map(|burst| 1.5 * burst.amount.max(0.0)).sum::<f32>()
     }
 
+    /// How much of what fell is on the ground, from 0 to 1, if it takes `times` seconds to gather and to go.
+    pub fn gathered(&self, time: f32, [gathers, goes]: [f64; 2]) -> f32 {
+        let time = f64::from(time);
+        let mut left = 0.0;
+        for flow in self.flows().iter().filter(|flow| flow.since <= time) {
+            let full = match flow.rate / self.rate_of_one() {
+                amount if amount > 0.0 => (0.6 + 0.4 * amount).min(1.0),
+                _ => 0.0,
+            };
+            let pace = if full > left { gathers } else { goes };
+            let past = flow.until.min(time) - flow.since;
+            left = full + (left - full) * (-past / pace).exp();
+        }
+        left as f32
+    }
+
     /// If it matters what is in their way.
     pub fn hits(&self) -> bool {
         self.settings.on_hit != OnHit::Pass && self.kind != Kind::Dust

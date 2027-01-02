@@ -48,6 +48,7 @@ use crate::{
     visibility::{self, Visibility},
     voxels::{self, VoxelTrees},
     water::{self, Water},
+    weather::{self, Roofs, Wetting},
 };
 
 pub const MOTION_FORMAT: Format = Format::Rg16Float;
@@ -102,6 +103,7 @@ pub struct FrameUniform {
     wind: Vec4,
     look: [Vec4; 3],
     lens: Vec4,
+    weather: Vec4,
 }
 
 impl FrameUniform {
@@ -209,6 +211,8 @@ struct Targets {
     air: Option<Air>,
     /// Only if there are some in the scene.
     decals: Option<Decals>,
+    /// Only if something is wet or has snow on it.
+    wetting: Option<Wetting>,
     /// The light that `subsurface` spreads.
     matte: wgpu::TextureView,
     subsurface: Option<Subsurface>,
@@ -395,6 +399,10 @@ pub struct Renderer {
     water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
+    /// Made when something is wet or has snow on it.
+    weather_pipeline: Option<wgpu::RenderPipeline>,
+    /// What is above the ground. Only then, and with rays.
+    roofs: Option<Roofs>,
     /// Only for the window.
     brighter: Option<Brighter>,
     /// What is pressed into soft ground.
@@ -579,6 +587,8 @@ impl Renderer {
             sky_irradiance: None,
             gbuffer_bindings: bind_gbuffer(device, &gbuffer_pipelines, &shared),
             decal_pipeline: None,
+            weather_pipeline: None,
+            roofs: None,
             glass_pipelines: None,
             water_pipeline: None,
             subsurface_pipeline: None,
@@ -879,7 +889,9 @@ impl Renderer {
         let many_lights = many_lights && settings.has("lights") && !self.scene.lights.is_empty();
         let mut settings = settings;
         settings.switch("manylights", many_lights);
-        let collides = self.scene.particles_hit() && World::is_possible(&self.device);
+        let has_weather = self.scene.graphs.weather;
+        let collides =
+            (self.scene.particles_hit() || has_weather) && World::is_possible(&self.device);
         // The shadows of lamps show single leaves.
         let simple = bounces && settings.has("simpleleaves") && !many_lights;
         // A picture without rays, such as the preview of a camera, leaves those of the others alone.
@@ -987,6 +999,21 @@ impl Renderer {
             let decals = Decals::new(&self.device, pipeline, &self.decal_inputs());
             self.targets.decals = Some(decals);
         }
+        if !has_weather {
+            (self.targets.wetting, self.roofs) = (None, None);
+        } else if self.targets.wetting.is_none() {
+            let device = &self.device;
+            let pipeline = self.weather_pipeline.get_or_insert_with(|| {
+                let [color, normal, _] = GBUFFER_FORMATS;
+                weather::create_pipeline(device, [color, normal])
+            });
+            let pipeline = pipeline.clone();
+            let wetting = Wetting::new(device, pipeline, &self.weather_inputs());
+            self.targets.wetting = Some(wetting);
+        }
+        if has_weather && self.roofs.is_none() && self.shared.world.is_some() {
+            self.roofs = Some(Roofs::new(&self.device));
+        }
         if self.targets.subsurface.is_none() && settings.has("subsurface") {
             let device = &self.device;
             let pipeline = self
@@ -1064,6 +1091,17 @@ impl Renderer {
             lit: &targets.hdr,
             depth: &targets.depth,
             motion: &targets.gbuffer[2],
+        }
+    }
+
+    fn weather_inputs(&self) -> weather::Inputs<'_> {
+        let [color, normal, _] = &self.targets.gbuffer;
+        weather::Inputs {
+            frame_buffer: &self.shared.frame_buffer,
+            color,
+            normal,
+            depth: &self.targets.depth,
+            roofs: self.roofs.as_ref(),
         }
     }
 
@@ -1291,6 +1329,11 @@ impl Renderer {
             ),
             wind: (sky.weather.wind().extend(previous.time)).extend(self.detail_of_images()),
             look: self.look(&sky, film_tone, frame),
+            weather: {
+                let cover = weather::cover(&self.scene, frame.time);
+                let has_roofs = f32::from(u8::from(self.roofs.is_some()));
+                Vec4::new(cover.wet, cover.snow, cover.drops, has_roofs)
+            },
             lens: {
                 let slope = frame.camera.slopes(1.0).y;
                 let blur = frame.camera.aperture / (4.0 * slope);
@@ -1547,7 +1590,7 @@ impl Renderer {
         }
         // The probes needed them in their places already.
         let is_placed = bounce && self.shared.probes.is_some();
-        if (many_lights || self.scene.particles_hit())
+        if (many_lights || self.scene.particles_hit() || self.scene.graphs.weather)
             && !is_placed
             && let Some(world) = &mut self.shared.world
         {
@@ -1649,6 +1692,17 @@ impl Renderer {
         }
         if let Some(decals) = &self.targets.decals {
             decals.draw(encoder, &self.decal_inputs(), &mut profiler);
+        }
+        if uniform.weather.x > 0.0 || uniform.weather.y > 0.0 {
+            if let Some((roofs, world)) = self.roofs.as_mut().zip(self.shared.world.as_ref()) {
+                let card = (&self.device, &self.queue);
+                let (camera, version) = (frame.camera.position, self.edits);
+                roofs.find(card, encoder, world, camera, version, &mut profiler);
+            }
+            if let Some(wetting) = &self.targets.wetting {
+                let inputs = self.weather_inputs();
+                wetting.draw(&self.device, encoder, &inputs, &mut profiler);
+            }
         }
         if let Some((shadows, target)) =
             (self.shared.virtual_shadows.as_mut()).zip(self.targets.sun.as_ref())
@@ -2593,6 +2647,7 @@ impl Targets {
             pyramid,
             air,
             decals: None,
+            wetting: None,
             matte,
             subsurface: None,
             water: None,
@@ -6145,6 +6200,77 @@ mod tests {
         let end = average(&draw(&mut renderer, "+autoexposure"));
         println!("into the light in path tracer: {first}, {later}, then {end}");
         assert!(first > later + 1.0 && later > end + 1.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn rain_and_snow_stay_on_what_is_below_the_sky() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects[0].color = [0.35, 0.3, 0.25];
+        document.objects[0].roughness = 0.8;
+        document.objects[1].turning = 0.0;
+        document.objects[1].position.x = -1.2;
+        let mut add = |shape, position: [f32; 3], scale: [f32; 3], color| {
+            let mut object = Object::new(shape);
+            object.position = position.into();
+            object.scale = scale.into();
+            object.color = color;
+            document.objects.push(object);
+        };
+        add(
+            Shape::Cube,
+            [0.0, 1.5, -3.5],
+            [9.0, 3.0, 0.3],
+            [0.5, 0.2, 0.12],
+        );
+        add(Shape::Sphere, [0.6, 0.5, 0.6], [1.0; 3], [0.1, 0.25, 0.5]);
+        // A roof, and something below it.
+        add(Shape::Cube, [2.6, 2.0, -1.2], [2.6, 0.12, 2.6], [0.4; 3]);
+        add(Shape::Cube, [2.6, 0.3, -1.2], [0.6; 3], [0.5, 0.4, 0.1]);
+        let camera = Camera::new(Vec3::new(0.8, 2.3, 6.0), Vec3::new(0.6, 0.7, 0.0));
+        let look = |renderer: &Renderer, settings: &str| Frame {
+            camera,
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(renderer, 0.0)
+        };
+        let usual = "none+sun+sky+culling+lod+shadows+gtao";
+        let reflecting = "none+sun+sky+culling+lod+shadows+gtao+reflections+gi+upscaling";
+        let draw = |renderer: &mut Renderer, settings: &str, name: &str| {
+            renderer.draw_settled(&canvas.view, &look(renderer, settings));
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, &format!("weather-{name}"));
+            picture
+        };
+        let mut edited = fresh(&gpu, &library, &document, size);
+        let dry = draw(&mut edited, usual, "dry");
+        for (name, wet, snow) in [("wet", 1.0, 0.0), ("snow", 0.0, 0.8), ("both", 0.5, 0.3)] {
+            (document.world.weather.wet, document.world.weather.snow) = (wet, snow);
+            let mut renderer = fresh(&gpu, &library, &document, size);
+            let picture = draw(&mut renderer, usual, name);
+            let scene = library.scene(&document, Moves::Game);
+            assert!(edited.edit(scene, 0.0).is_ok());
+            let after = draw(&mut edited, usual, "edited").difference(&picture);
+            draw(&mut renderer, reflecting, &format!("{name}-reflecting"));
+            let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+            let view = look(&renderer, "none+sun+sky+shadows+gtao");
+            reference
+                .draw(&gpu, &mut renderer, &canvas.view, &view, 32)
+                .unwrap();
+            let traced = canvas.read(&gpu).unwrap();
+            save_for_a_look(&traced, &format!("weather-{name}-traced"));
+            let change = picture.difference(&dry);
+            let other = picture.difference(&traced);
+            println!("{name}: changes {change}, path tracer {other}, edited {after}");
+            assert!(change > 3.0 && after < 0.5, "{change}, {after}");
+        }
+        document.world.weather = Default::default();
+        let scene = library.scene(&document, Moves::Game);
+        assert!(edited.edit(scene, 0.0).is_ok());
+        assert!(draw(&mut edited, usual, "dry-again").difference(&dry) < 0.1);
     }
 
     #[test]

@@ -75,6 +75,9 @@ struct Frame {
     // z: 1 if the usual shadow map of the sun is needed, also with virtual shadow maps
     // w: 1 if so many lamps overlap that Many Lights only looks at some of them for each pixel
     lens: vec4f,
+    // How much there is on what lies below the sky, each from 0 to 1. x: water, y: snow, z: how many drops fall
+    // into it. w: 1 if it is known what has a roof
+    weather: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

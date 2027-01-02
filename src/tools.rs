@@ -1492,6 +1492,18 @@ const WORLD: &[Field] = &[
         "Where the wind blows to, in degrees: 0 is +z, 90 is +x.",
     ),
     field(
+        "wet",
+        Kind::Number(0.0, 1.0),
+        "How wet all surfaces are that have nothing above them: darker, shining, and with puddles on level \
+         ground from about 0.5. Rain with settles does it by itself.",
+    ),
+    field(
+        "snow",
+        Kind::Number(0.0, 1.0),
+        "How much snow lies on all that faces up and has nothing above it. Snow with settles does it by \
+         itself.",
+    ),
+    field(
         "exposure",
         Kind::Number(0.05, 10.0),
         "How bright the whole picture is.",

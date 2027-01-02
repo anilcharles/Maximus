@@ -194,6 +194,7 @@ mod volumes;
 mod voxels;
 mod walk;
 mod water;
+mod weather;
 mod widgets;
 mod window_target;
 #[cfg(windows)]

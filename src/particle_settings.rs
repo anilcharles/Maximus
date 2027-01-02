@@ -110,6 +110,9 @@ pub struct ParticleSettings {
     /// How many times as fine as usual the cells of a volume are.
     #[serde(skip_serializing_if = "is_one")]
     pub detail: f32,
+    /// Rain makes surfaces wet, and snow lies on them. See weather.rs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub settles: bool,
 }
 
 fn is_one(value: &f32) -> bool {
@@ -139,6 +142,7 @@ impl Default for ParticleSettings {
             around_camera: false,
             volume: false,
             detail: 1.0,
+            settles: false,
         }
     }
 }
@@ -184,6 +188,7 @@ impl ParticleSettings {
                 drag: 1.2,
                 on_hit: OnHit::Vanish,
                 around_camera: true,
+                settles: true,
                 ..plain
             },
             Kind::Snow => Self {
@@ -192,6 +197,7 @@ impl ParticleSettings {
                 swirl: 0.3,
                 on_hit: OnHit::Stay,
                 around_camera: true,
+                settles: true,
                 ..plain
             },
         }

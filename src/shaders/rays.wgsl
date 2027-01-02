@@ -175,6 +175,36 @@ fn hit_patch(
 }
 
 fn trace(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
+    let is_there = trace_dry(origin, direction, mask, hit);
+    //#weather if is_there && (*hit).emission <= 0.0 && !(*hit).see_through {
+    //#weather     rain_on(hit);
+    //#weather }
+    return is_there;
+}
+
+// What rain and snow left on it, if nothing is above it.
+//#weather fn rain_on(hit: ptr<function, Hit>) {
+//#weather     if max(frame.weather.x, frame.weather.y) <= 0.0 || (*hit).surface.normal.y < -0.35 {
+//#weather         return;
+//#weather     }
+//#weather     let start = (*hit).surface.position + (*hit).flat_normal * 0.01 + vec3f(0.0, 0.12, 0.0);
+//#weather     var query: ray_query;
+//#weather     let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_CULL_NO_OPAQUE;
+//#weather     rayQueryInitialize(&query, world,
+//#weather         RayDesc(flags, NOT_GLOWING | GLASS, 0.0, 5000.0, start, vec3f(0.0, 1.0, 0.0)));
+//#weather     while rayQueryProceed(&query) {}
+//#weather     if rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE {
+//#weather         return;
+//#weather     }
+//#weather     let surface = (*hit).surface;
+//#weather     let made = weathered(surface.position, surface.normal, surface.color, surface.roughness, surface.metallic, 1.0);
+//#weather     (*hit).surface.normal = made.normal;
+//#weather     (*hit).surface.color = made.color;
+//#weather     (*hit).surface.roughness = made.roughness;
+//#weather     (*hit).surface.metallic = made.metallic;
+//#weather }
+
+fn trace_dry(origin: vec3f, direction: vec3f, mask: u32, hit: ptr<function, Hit>) -> bool {
     var query: ray_query;
     rayQueryInitialize(&query, world, RayDesc(0u, mask, 0.0, 1.0e5, origin, direction));
     while rayQueryProceed(&query) {
