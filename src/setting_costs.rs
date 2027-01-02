@@ -20,11 +20,23 @@ impl Gains {
 
 /// These change the light that is gathered over many frames, so it takes longer until frames take as
 /// long as they will. They come last.
-const SLOW: [&str; 6] = ["sun", "lights", "sky", "gi", "demandprobes", "simpleleaves"];
+/// Parts of the scene load while the last two are used.
+const SLOW: [&str; 8] = [
+    "sun",
+    "lights",
+    "sky",
+    "gi",
+    "demandprobes",
+    "simpleleaves",
+    "streaming",
+    "virtualtexturing",
+];
 /// Without these, a huge scene can take a minute for one frame. Switching the others on there can need
 /// more memory than there is.
 const RISKY_OFF: [&str; 2] = ["culling", "lod"];
-const RISKY_ON: [&str; 5] = [
+const RISKY_ON: [&str; 7] = [
+    "gi",
+    "simpleleaves",
     "virtualizedgeometry",
     "hierarchicalinstancing",
     "streaming",
@@ -41,6 +53,10 @@ const LEFT_OUT: usize = 3;
 /// How many times count, or fewer if that takes too long.
 const TIMES: usize = 7;
 const LONGEST: Duration = Duration::from_secs(3);
+/// A technique that isn't ready by then, such as voxels of very many trees, gets no number.
+const LOADS: Duration = Duration::from_secs(40);
+/// What Resolution is with Upscaling, if it is 100% without.
+const SMALLER: u32 = 67;
 /// Without any time for so long, there won't be one.
 const GIVES_UP: Duration = Duration::from_secs(90);
 
@@ -51,6 +67,8 @@ pub struct Measuring {
     /// Even ones are the usual settings, odd ones have a technique switched.
     step: usize,
     since: Option<Instant>,
+    /// Since when the technique gets ready.
+    loads_since: Option<Instant>,
     left_out: usize,
     times: Vec<f32>,
     /// The result of each step.
@@ -78,6 +96,7 @@ impl Measuring {
             names,
             step: 0,
             since: None,
+            loads_since: None,
             left_out: 0,
             times: Vec::new(),
             known: Vec::new(),
@@ -109,7 +128,14 @@ impl Measuring {
         let mut settings = self.usual;
         if self.step % 2 == 1 {
             let name = self.names[self.step / 2];
-            settings.switch(name, !settings.has(name));
+            let is_on = settings.has(name);
+            settings.switch(name, !is_on);
+            // It saves time because fewer pixels are drawn.
+            if name == "upscaling" && is_on {
+                settings.scale = 100;
+            } else if name == "upscaling" && settings.scale == 100 {
+                settings.scale = SMALLER;
+            }
         }
         settings
     }
@@ -117,6 +143,23 @@ impl Measuring {
     /// True if nothing was timed for so long that it makes no sense to wait.
     pub fn is_stuck(&self, now: Instant) -> bool {
         self.since.is_some_and(|since| now - since > GIVES_UP)
+    }
+
+    /// Call instead of `add` while a technique isn't ready, and the scene is drawn without it.
+    pub fn loads(&mut self, now: Instant) {
+        let since = *self.loads_since.get_or_insert(now);
+        (self.since, self.left_out) = (Some(now), 0);
+        self.times.clear();
+        if now - since > LOADS && self.step % 2 == 1 {
+            self.known.push(f32::NAN);
+            self.next();
+        }
+    }
+
+    fn next(&mut self) {
+        self.times.clear();
+        (self.since, self.loads_since, self.left_out) = (None, None, 0);
+        self.step += 1;
     }
 
     /// Call with how long the graphics card worked on a frame. Returns all results after the last one.
@@ -135,9 +178,7 @@ impl Measuring {
         }
         self.times.sort_by(f32::total_cmp);
         self.known.push(self.times[self.times.len() / 2]);
-        self.times.clear();
-        (self.since, self.left_out) = (None, 0);
-        self.step += 1;
+        self.next();
         (self.step == self.steps()).then(|| self.gains())
     }
 
@@ -149,7 +190,7 @@ impl Measuring {
             let more = steps[1] - usual;
             (*name, if self.usual.has(name) { -more } else { more })
         });
-        Gains(gains.collect())
+        Gains(gains.filter(|(_, time)| time.is_finite()).collect())
     }
 }
 
@@ -190,6 +231,40 @@ mod tests {
         }
         assert_eq!(gains.of("film"), None);
         assert!(frame < 400, "{frame}");
+    }
+
+    #[test]
+    fn a_technique_is_measured_once_it_is_ready() {
+        let usual = Settings::parse("high").unwrap();
+        for loads in [1, 100] {
+            let mut measuring = Measuring::new(usual, |name| name == "voxeltrees");
+            let start = Instant::now();
+            let mut now = start;
+            let mut first = None;
+            let gains = loop {
+                let is_on = measuring.settings(now).has("voxeltrees");
+                now += Duration::from_millis(50);
+                let first = *first.get_or_insert(now);
+                if is_on && now - first < Duration::from_secs(loads) {
+                    measuring.loads(now);
+                } else if let Some(gains) = measuring.add(if is_on { 0.01 } else { 0.02 }, now) {
+                    break gains;
+                }
+            };
+            let known = gains.of("voxeltrees");
+            assert_eq!(known.is_some(), loads == 1, "{known:?}");
+            assert!(known.is_none_or(|time| (time + 0.01).abs() < 1e-5));
+        }
+    }
+
+    #[test]
+    fn upscaling_is_measured_with_fewer_pixels() {
+        for (usual, switched) in [("high", 100), ("high-upscaling+scale100", SMALLER)] {
+            let mut measuring =
+                Measuring::new(Settings::parse(usual).unwrap(), |name| name == "upscaling");
+            measuring.next();
+            assert_eq!(measuring.settings(Instant::now()).scale, switched);
+        }
     }
 
     #[test]

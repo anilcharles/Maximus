@@ -397,6 +397,7 @@ in High without demand-driven probes and the two widest grids of probes. Below z
 
 | Setting | outdoor | night | stress | indoor | every-setting |
 |---|---|---|---|---|---|
+| Sun, measured a day later | 1.7 | 0.9 | 0.8 | 0.7 | 1.1 |
 | Sun shadows | 1.8 | 1.2 | 0.8 | 0.9 | 1.1 |
 | GTAO | 0.9 | 0.9 | 0.7 | 1.0 | 1.1 |
 | Bounced light | 3.5 | 1.7 | 2.8 | 1.7 | 1.9 |
@@ -949,6 +950,7 @@ something to do stays until the scene is edited, so that nothing starts anew eac
 
 While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
 For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs".
+Red is the time that a technique takes, and green is the time that it saves.
 
 **Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
 compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets

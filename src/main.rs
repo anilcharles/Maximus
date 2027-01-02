@@ -517,6 +517,7 @@ impl App {
             // Made-up pictures would take time of the graphics card too.
             settings.frames = 1;
         }
+        target.renderer.is_trying = self.editor.measuring.is_some();
         let frame = Frame {
             camera: self.editor.camera,
             time: self.editor.shown_time(),
@@ -603,8 +604,11 @@ impl App {
             if path_trace.is_some() {
                 self.editor.frame_rate.forget_work();
             } else if let Some(work) = target.work_time() {
-                self.editor.frame_rate.worked(work.whole);
-                self.editor.timed(&work, Instant::now());
+                if self.editor.measuring.is_none() {
+                    self.editor.frame_rate.worked(work.whole);
+                }
+                let is_ready = target.renderer.is_ready();
+                self.editor.timed(&work, is_ready, Instant::now());
             }
         } else {
             self.editor.frame_rate = FrameRate::default();

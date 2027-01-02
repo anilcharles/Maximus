@@ -6,7 +6,7 @@ use egui::{Align, Color32, Frame, Margin, Popup, Rect, Response, Sense, Ui, Vec2
 
 use crate::{
     dlss::{self, MODES},
-    editor::{Command, Editor, Page, Tab},
+    editor::{Command, Editor, Level, Mode, Page, Tab},
     editor_ui::{Technique, capitalized, preset_name, presets, technique, why_not},
     profiler::Work,
     setting_costs::{Measuring, can_measure},
@@ -82,65 +82,67 @@ pub const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "fil
 pub fn cost(name: &str) -> (&'static str, Color32, String) {
     let measured = "Measured on a Mac with an M1 Max at 2560 × 1440, not in this scene";
     let text = |text: &str| format!("{measured}: {text}");
-    let more = |tag: &'static str| (tag, WARNING, text("how much longer a frame takes with it."));
+    let more = |tag: &'static str| (tag, HALT, text("how much longer a frame takes with it."));
     let less = |tag: &'static str| (tag, GO, text("how much sooner a frame is ready with it."));
     match name {
-        "sun" => more("+0.7 to 1.7 ms"),
-        "lights" => more("LIGHTS"),
-        "sky" => more("SKY"),
-        "shadows" => more("+0.8 to 1.8 ms"),
-        "gtao" => more("+0.7 to 1.1 ms"),
+        "sun" => more("0.7 to 1.7 ms"),
+        "shadows" => more("0.8 to 1.8 ms"),
+        "gtao" => more("0.7 to 1.1 ms"),
         "gi" => (
-            "+1.7 to 3.5 ms",
-            WARNING,
+            "1.7 to 3.5 ms",
+            HALT,
             text(
                 "how much longer a frame takes with it. That was before it reached further than 43 m.",
             ),
         ),
-        LAMPS => more("+1.1 to 2.2 ms"),
+        LAMPS => more("1.1 to 2.2 ms"),
         EVERY_LAMP => (
-            "+5 ms",
-            WARNING,
+            "5 ms",
+            HALT,
             text("how much longer a frame takes than with Lamp Shadows, for 160 lamps."),
         ),
-        "virtualshadows" => more("+0 to 6.1 ms"),
-        "volumetrics" => more("+0.4 to 2.3 ms"),
-        "contactshadows" => more("+0.2 to 1.6 ms"),
-        "reflections" => more("+0.5 to 2.2 ms"),
-        "depthoffield" => more("+1.8 to 3.6 ms"),
-        "motionblur" => more("+0.9 to 2.1 ms"),
-        "film" => more("+0.8 ms"),
-        "subsurface" => more("+0.3 ms"),
-        "autoexposure" => more("+0.1 to 0.2 ms"),
+        "virtualshadows" => more("0 to 6.1 ms"),
+        "volumetrics" => more("0.4 to 2.3 ms"),
+        "contactshadows" => more("0.2 to 1.6 ms"),
+        "reflections" => more("0.5 to 2.2 ms"),
+        "depthoffield" => more("1.8 to 3.6 ms"),
+        "motionblur" => more("0.9 to 2.1 ms"),
+        "film" => more("0.8 ms"),
+        "subsurface" => more("0.3 ms"),
+        "autoexposure" => more("0.1 to 0.2 ms"),
         "wind" => (
-            "+0 to 3 ms",
-            WARNING,
+            "0 to 3 ms",
+            HALT,
             text("nothing in small scenes, and the most among very many plants."),
         ),
         "virtualtexturing" => (
-            "+0 to 14 ms",
-            WARNING,
+            "0 to 14 ms",
+            HALT,
             text(
                 "nothing in small scenes, and the most in a large landscape. It needs less graphics memory.",
             ),
         ),
-        "culling" => less("up to −3.2 ms"),
-        "lod" => less("up to −11.7 ms"),
-        "clusters" => less("up to −3.4 ms"),
+        "culling" => less("up to 3.2 ms"),
+        "lod" => (
+            "up to 277 ms",
+            GO,
+            text("that was in a large landscape. In small scenes it was up to 11.7 ms."),
+        ),
+        "clusters" => less("up to 3.4 ms"),
         "upscaling" => (
-            "−0.7 to −3.4 ms",
+            "0.7 to 3.4 ms",
             GO,
             text("with Resolution at 67%. At 100% it takes time and makes edges smooth."),
         ),
         "occlusion" => (
-            "up to −32 ms",
+            "up to 32 ms",
             GO,
             text(
                 "that was in a large landscape. In small scenes, a frame takes up to 0.4 ms longer.",
             ),
         ),
         "impostors" => (
-            "up to −9 ms",
+            "up to 9 ms",
             GO,
             text(
                 "that was in a large landscape, and even more while the camera moved. In small scenes, a \
@@ -148,42 +150,47 @@ pub fn cost(name: &str) -> (&'static str, Color32, String) {
             ),
         ),
         "streaming" => (
-            "−9 to +61 ms",
-            DIM,
+            "up to 61 ms",
+            HALT,
             text(
-                "nothing in small scenes. In a large landscape it was faster while the camera stood \
-                 still, and slower while it moved. It needs less graphics memory.",
+                "nothing in small scenes. In a large landscape it took that long while the camera moved, and \
+                 saved 9 ms while it stood still. It needs less graphics memory.",
             ),
         ),
         "voxeltrees" => (
-            "up to −14 ms",
+            "up to 14 ms",
             GO,
             text("that was in a forest with detailed trees. Simple scenes take as long as before."),
         ),
         "demandprobes" => (
-            "up to −1.5 ms",
+            "up to 1.5 ms",
             GO,
             text("that was outdoors. Indoors, a frame takes as long as before."),
         ),
         "virtualizedgeometry" => (
-            "+0.1 to 1.3 ms",
-            WARNING,
-            text("how much longer a frame takes. It also needs clearly more graphics memory."),
+            "up to 8 ms",
+            GO,
+            text(
+                "that was in a large landscape. In small scenes, a frame takes up to 1.3 ms longer. It also needs clearly more graphics memory.",
+            ),
         ),
-        "simpleleaves" => less("LEAVES"),
-        "hierarchicalinstancing" => more("TWIGS"),
-        "showclusters" => more("SHOW"),
-        _ => unreachable!("every technique was measured"),
+        _ => (
+            "Not timed yet",
+            DIM,
+            "Nobody has timed it on a Mac with an M1 Max. Measure Every Setting shows how many \
+             milliseconds it takes or saves in this scene."
+                .into(),
+        ),
     }
 }
 
-/// How much more, or less, of it there is. Small differences are chance.
+/// What takes time is red, and what saves time is green. Small differences are chance.
 fn difference(seconds: f32) -> (String, Color32) {
     let time = (seconds * 10_000.0).round() / 10.0;
     match time {
         0.0 => ("0.0 ms".into(), DIM),
-        more if more > 0.0 => (format!("+{more:.1} ms"), WARNING),
-        less => (format!("−{:.1} ms", -less), GO),
+        more if more > 0.0 => (format!("{more:.1} ms"), HALT),
+        less => (format!("{:.1} ms", -less), GO),
     }
 }
 
@@ -314,6 +321,17 @@ impl Pointed {
 /// How long it stays marked, in seconds.
 const POINTED: f32 = 1.6;
 
+/// What frames have to have in common so that their times can be compared.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Seen {
+    preset: &'static str,
+    scale: u32,
+    /// Of the viewport, in points.
+    size: [u32; 2],
+    triangles: usize,
+    lamps: usize,
+}
+
 impl Editor {
     /// Opens the Render tab at a technique, and marks it for a moment.
     pub fn show_technique(&mut self, name: &'static str) {
@@ -330,17 +348,41 @@ impl Editor {
         self.tab == Tab::Render && !self.is_path_tracing()
     }
 
+    /// Static doesn't draw one frame after the other.
+    fn can_measure_costs(&self) -> bool {
+        self.shows_costs() && self.mode() == Mode::Realtime
+    }
+
     /// What a technique adds to a frame, if that was measured as the scene is drawn now.
     pub fn gain(&self, name: &str) -> Option<f32> {
-        let (gains, preset, scale) = self.gains.as_ref()?;
-        let fits = *preset == self.base_preset && *scale == self.drawn_scale();
+        let (gains, seen) = self.gains.as_ref()?;
+        let fits = *seen == self.comparable();
         gains.of(name).filter(|_| fits && !self.is_path_tracing())
+    }
+
+    fn comparable(&self) -> Seen {
+        let size = self.viewport.rect.size();
+        Seen {
+            preset: self.base_preset,
+            scale: self.drawn_scale(),
+            size: [size.x.round() as u32, size.y.round() as u32],
+            triangles: self.triangles,
+            lamps: self.scene().lights.len(),
+        }
     }
 
     /// What the next frame is drawn with while techniques are measured.
     pub fn measured_settings(&mut self, now: Instant) -> Option<Settings> {
-        let goes_on = self.shows_costs() && self.is_scene_seen();
+        let goes_on = self.can_measure_costs() && self.is_scene_seen();
         let usual = self.settings;
+        let now_seen = (self.comparable(), self.camera);
+        if self.measuring.is_some() && self.measured_from != Some(now_seen) {
+            self.measuring = None;
+            self.say(
+                Level::Info,
+                "Measuring stopped, because the picture changed. Keep the camera still meanwhile.",
+            );
+        }
         // It ends if the person changes something, as the times before that don't fit any more.
         self.measuring
             .take_if(|measuring| !goes_on || measuring.usual() != usual || measuring.is_stuck(now));
@@ -348,13 +390,15 @@ impl Editor {
     }
 
     /// A frame was timed.
-    pub fn timed(&mut self, work: &Work, now: Instant) {
+    pub fn timed(&mut self, work: &Work, is_ready: bool, now: Instant) {
         let Some(measuring) = &mut self.measuring else {
             self.costs.add(work);
             return;
         };
-        if let Some(gains) = measuring.add(work.whole, now) {
-            self.gains = Some((gains, self.base_preset, self.drawn_scale()));
+        if !is_ready {
+            measuring.loads(now);
+        } else if let Some(gains) = measuring.add(work.whole, now) {
+            self.gains = Some((gains, self.comparable()));
             self.measuring = None;
         }
     }
@@ -367,14 +411,15 @@ impl Editor {
                 && can_measure(name, self.settings, self.triangles)
         };
         self.measuring = Some(Measuring::new(self.settings, works));
+        self.measured_from = Some((self.comparable(), self.camera));
     }
 
     /// Measures every technique, or shows how far that is.
     fn measure_row(&mut self, ui: &mut Ui) {
         let Some(measuring) = &self.measuring else {
             let about = "Switches every setting off and on for a moment, and shows how many \
-                         milliseconds it adds to a frame of this scene, or saves. That takes about half a \
-                         minute, and the picture flickers meanwhile.";
+                         milliseconds it adds to a frame of this scene, in red, or saves, in green. That takes about half a \
+                         minute, and the picture flickers meanwhile. Keep the camera still.";
             if ui
                 .button("Measure Every Setting")
                 .on_hover_text(about)
@@ -411,8 +456,8 @@ impl Editor {
         }
         if let Some(time) = self.gain(name) {
             let (tag, color) = difference(time);
-            let why = "How much longer the graphics card works on a frame with it than without it, \
-                       measured in this scene when you chose Measure. Below zero, it saves time.";
+            let why = "Measured in this scene when you chose Measure. Red is how much longer the graphics \
+                       card works on a frame with it, and green is how much time it saves.";
             return (tag, color, why.into());
         }
         if let Some(time) = self
@@ -422,7 +467,10 @@ impl Editor {
         {
             let why = "How long the graphics card works on it in this scene, measured now. It works \
                        on several things at once, so a frame can get less faster than that without it.";
-            return (milliseconds(time), TEXT, why.into());
+            return (milliseconds(time), HALT, why.into());
+        }
+        if self.is_path_tracing() {
+            return (String::new(), DIM, String::new());
         }
         let (tag, color, why) = cost(name);
         (tag.into(), color, why)
@@ -470,7 +518,7 @@ impl Editor {
         if self.is_path_tracing() {
             self.path_sections(ui);
         }
-        if !self.is_path_tracing() && !is_searching(ui) {
+        if self.can_measure_costs() && !is_searching(ui) {
             Frame::new()
                 .inner_margin(Margin::symmetric(8, 8))
                 .show(ui, |ui| self.measure_row(ui));
@@ -831,7 +879,7 @@ mod tests {
         assert!((editor.costs.of("depthoffield").unwrap() - 0.003).abs() < 1e-6);
         // It was measured before it was switched off.
         editor.set_technique("gtao", false);
-        assert_eq!(editor.tag("gtao").0, "+0.7 to 1.1 ms");
+        assert_eq!(editor.tag("gtao").0, "0.7 to 1.1 ms");
         editor.idle = vec![("gtao", "Why not.")];
         assert_eq!(editor.tag("gtao").0, "0 ms, no effect");
         assert_eq!(editor.why_idle("gtao"), Some("Why not."));
