@@ -263,16 +263,17 @@ Since these measurements, the images of materials are read as finely as for the 
 blurry. That was not measured with DLSS. With our own shader at 50%, it brought a floor and a cube with detailed images from 25.3 to 13.9 away from
 the truth, where nothing moved. Our own shader and MetalFX don't do it yet, because it was not checked for flicker.
 
-Frame Generation on the same kind of card and driver, on top of Quality (67%) and the High preset, at 2560×1440, on 2027-01-02. Frames a second, drawn and shown:
+Frame Generation on the same kind of card and driver, on top of Quality (67%) and the High preset, on 2027-01-02. Frames a second, drawn and shown.
+The runs at 4K were quick ones:
 
-| Frame Generation | Forest | Forest with Voxel Trees | `outdoor` |
-|---|---|---|---|
-| Off | 83 | 123 | 328 |
-| 2x | 72, **145** | 101, **203** | 209, **419** |
-| 3x | 68, **205** | | 179, **537** |
-| 4x | 65, **260** | 87, **349** | 156, **625** |
-| 5x | 62, **308** | | 139, **694** |
-| 6x | 59, **353** | 77, **459** | 125, **749** |
+| Frame Generation | Forest, 1440p | Forest with Voxel Trees, 1440p | `outdoor`, 1440p | Forest, 4K | Forest with Voxel Trees, 4K | `outdoor`, 4K |
+|---|---|---|---|---|---|---|
+| Off | 83 | 123 | 328 | 62 | 84 | 222 |
+| 2x | 72, **145** | 101, **203** | 209, **419** | 55, **109** | 71, **143** | 150, **300** |
+| 3x | 68, **205** | | 179, **537** | 51, **154** | | 127, **381** |
+| 4x | 65, **260** | 87, **349** | 156, **625** | 48, **193** | 61, **243** | 110, **440** |
+| 5x | 62, **308** | | 139, **694** | 46, **228** | | 97, **485** |
+| 6x | 59, **353** | 77, **459** | 125, **749** | 43, **259** | 53, **318** | 87, **521** |
 
 A test compares made-up frames with what really is there at that moment, with 50 ms between two drawn ones at 1280×720. From 0 to 255, they were 5.0 to 5.6
 away from the truth in `outdoor`, where the closer drawn frame was 14.0 to 21.3 away, and 0.5 to 0.6 in `indoor`, where it was 0.6 to 1.5 away.
