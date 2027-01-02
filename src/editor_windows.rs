@@ -832,6 +832,7 @@ impl Editor {
             return self.check_file_window();
         }
         self.new_project_dialog(ctx);
+        self.export_dialog(ctx);
         self.closing_dialog(ctx);
         self.shader_window(ctx);
         self.delete_scene_dialog(ctx);
@@ -873,6 +874,7 @@ impl Editor {
     pub fn is_asking(&self) -> bool {
         self.waiting.is_some()
             || self.new_project.is_some()
+            || self.export_window.is_some()
             || self.file_window.is_some()
             || self.alert.is_some()
             || self.show_about

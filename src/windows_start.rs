@@ -43,7 +43,7 @@ pub fn prepare() {
         // Maximus goes on without its other threads.
         if std::thread::current().name() == Some("main") {
             let text = why.payload_as_str().unwrap_or("unknown reason");
-            say(&format!("Maximus has to close: {text}"));
+            say(&format!("{} has to close: {text}", name()));
         }
     }));
 }
@@ -66,13 +66,21 @@ pub fn fit(window: WindowAttributes, screen: Option<MonitorHandle>) -> WindowAtt
         .with_maximized(is_small)
 }
 
+/// What this program is called. An exported game isn't called Maximus.
+fn name() -> String {
+    let program = std::env::current_exe().ok();
+    let program = program.filter(|_| crate::player::files().is_some());
+    let name = program.as_deref().and_then(std::path::Path::file_stem);
+    name.map_or("Maximus".into(), |name| name.to_string_lossy().into())
+}
+
 /// Shows why Maximus ends, if there is no other place for it.
 pub fn say(text: &str) {
     // An update waits until a version that doesn't start ends, to put the one before back.
     if !has_output() && std::env::var_os(install::STARTS).is_none() {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("Maximus")
+            .set_title(name())
             .set_description(text)
             .show();
     }

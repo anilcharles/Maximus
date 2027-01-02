@@ -198,6 +198,11 @@ Do these by hand:
    Choose Game > Add Player and Game > Add Ready-Made Object > Add Enemy in a new scene and play: the enemy comes and attacks until the game starts again.
    Put a long, low wall between them: it goes around. Close a ring of walls around the player: it gets in only after a script moves one away.
    Change its speed in the Inspector and play. Add New Game Rules, which need no object, and play.
+   Open `docs/outposts.json`, save a copy and choose Game > Export Game: type a name with an umlaut, choose an icon, export and press
+   Play there. The game starts in full screen with its name and icon, and with the first level, whichever was open. Press Esc, change
+   the quality, the volume and Full Screen with the keys and with the mouse, go on playing, switch to another window and back, quit
+   and start it again: what was chosen is still there. Move the folder somewhere else, where it has to start too. Export again over
+   it, and once more without an icon. Do this on each system that the change is about.
    Open `docs/arena.json` and shoot with E: new waves come, and points are counted.
    Add each other ready-made object and play: a character walks around and looks at the player, a pickup is taken, a door opens, and a
    spawner brings enemies. Save the enemy as a reusable object with a right click, drag it from Assets into the scene twice, change the

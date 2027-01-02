@@ -29,6 +29,11 @@ const MOST_TRIES: u32 = 2;
 
 /// Finds a library that comes with the program, in a folder with this name.
 pub fn beside(name: &str, file: &str) -> Option<PathBuf> {
+    folder_beside(name, &Path::new("lib").join(file)).map(|folder| folder.join("lib").join(file))
+}
+
+/// Finds a folder that comes with the program and has this file in it.
+pub fn folder_beside(name: &str, file: &Path) -> Option<PathBuf> {
     let program = std::env::current_exe().ok()?.canonicalize().ok()?;
     // Next to a released program, in the target folder, and inside of a Mac app. Tests are
     // some folders further down.
@@ -37,9 +42,7 @@ pub fn beside(name: &str, file: &str) -> Option<PathBuf> {
     let target = (program.ancestors().skip(2))
         .find(|folder| folder.ends_with("target"))
         .map(|folder| folder.join(name));
-    ([near, app].into_iter().chain(target))
-        .map(|folder| folder.join("lib").join(file))
-        .find(|file| file.is_file())
+    ([near, app].into_iter().chain(target)).find(|folder| folder.join(file).is_file())
 }
 
 /// Where this Maximus is: the app on a Mac, and the program file elsewhere.
@@ -173,7 +176,7 @@ fn remove(folder: &Path) -> io::Result<()> {
 }
 
 /// On Windows, a virus scanner can hold a new file for a moment.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = if cfg!(windows) { 20 } else { 1 };
     loop {
         let result = fs::rename(from, to);
