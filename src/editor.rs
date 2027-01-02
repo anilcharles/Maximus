@@ -548,7 +548,9 @@ pub struct Editor {
     sent: Document,
     sent_moves: Moves,
     /// How many objects are one building with the selected one: for which object, and after how many steps.
-    building: Option<(usize, usize, Object, usize)>,
+    building: Option<(usize, [usize; 3], Object, usize)>,
+    /// How many changes were made. `undo` forgets the oldest.
+    steps_made: usize,
     pub undo: Vec<Document>,
     pub redo: Vec<Document>,
     /// The last one is the main one, which the inspector shows.
@@ -777,6 +779,7 @@ impl Editor {
             path: None,
             example: None,
             building: None,
+            steps_made: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             selected: vec![1],
@@ -1073,7 +1076,8 @@ impl Editor {
 
     /// How many other objects are one building with this one. Looked for again once something changed.
     pub fn building_around(&mut self, index: usize) -> usize {
-        let (steps, object) = (self.undo.len(), &self.document.objects[index]);
+        let steps = [self.steps_made, self.undo.len(), self.redo.len()];
+        let object = &self.document.objects[index];
         if let Some((known, then, own, count)) = &self.building
             && (*known, *then) == (index, steps)
             && own == object
@@ -1172,6 +1176,7 @@ impl Editor {
     pub fn keep_step(&mut self) {
         if self.document != self.last {
             let before = std::mem::replace(&mut self.last, self.document.clone());
+            self.steps_made += 1;
             self.undo.push(before);
             // Enough steps to go back, without ever filling the memory.
             while self.undo.len() > 200

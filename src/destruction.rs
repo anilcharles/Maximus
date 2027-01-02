@@ -79,6 +79,8 @@ pub enum Breakage {
     Broke(usize),
     /// Who was hit, for how much, and by which object.
     Hit(usize, f32, usize),
+    /// The explosion of an object hurts who is near: which, where, how far it reaches and how much.
+    Blast(usize, Vec3, f32, f32),
 }
 
 /// How far an explosion can reach, in meters.
@@ -167,6 +169,8 @@ struct Chunk {
     /// In which step it came to rest, and began to shrink.
     rests_since: u32,
     shrinks_since: Option<u32>,
+    /// Where it lay before it was woken, until it moves away from there.
+    lay: Option<([Vec3; 2], Vec3)>,
 }
 
 /// Steel bars that still hold two parts together after the concrete broke.
@@ -181,6 +185,7 @@ struct Bar {
 /// Something that explodes when it is hit.
 struct Explosive {
     radius: f32,
+    damage: f32,
     is_gone: bool,
 }
 
@@ -202,6 +207,8 @@ pub struct Breaking {
     fuses: Vec<(u32, usize)>,
     /// Where something broke or came to rest, for whoever looks for a way.
     changed: Vec<[Vec3; 2]>,
+    /// Where something went away or began to fall, so that what lies there can't stay.
+    gone_from: Vec<[Vec3; 2]>,
     /// The last clouds of dust: when, where and how large.
     puffs: VecDeque<(f32, Vec3, f32)>,
     /// What was heard a moment ago, with the step in which it was.
@@ -259,6 +266,14 @@ fn rectangle(middle: Vec3, normal: Vec3, size: Vec3) -> Patch {
         normal,
         spread,
     }
+}
+
+/// The corners of the box around everything that belongs to a body.
+fn box_of(world: &PhysicsWorld, handle: RigidBodyHandle) -> Option<[Vec3; 2]> {
+    let own = world.bodies.get(handle)?.colliders().iter();
+    let boxes = own.filter_map(|collider| Some(world.colliders.get(*collider)?.compute_aabb()));
+    let boxes = boxes.map(|one| [plain(one.mins), plain(one.maxs)]);
+    boxes.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
 }
 
 /// How many objects are one building with this one, without it. Found without playing.
@@ -327,6 +342,15 @@ pub fn building(document: &Document, library: &Library, index: usize) -> usize {
 }
 
 impl Breaking {
+    /// For a scene where nothing breaks, but something explodes.
+    pub fn empty(rubble: Rubble) -> Self {
+        Self {
+            random: Some(Random::new(11)),
+            rubble,
+            ..Self::default()
+        }
+    }
+
     /// Nothing if nothing in the scene can break or explode. `bodies` are those of the objects.
     pub fn new(
         document: &Document,
@@ -334,11 +358,7 @@ impl Breaking {
         world: &mut PhysicsWorld,
         bodies: &[Option<RigidBodyHandle>],
     ) -> Option<Self> {
-        let mut new = Self {
-            random: Some(Random::new(11)),
-            rubble: document.world.rubble,
-            ..Self::default()
-        };
+        let mut new = Self::empty(document.world.rubble);
         library.cuts.start();
         let mut standing = Vec::new();
         for (index, object) in document.objects.iter().enumerate() {
@@ -348,6 +368,7 @@ impl Breaking {
             if object.explodes > 0.0 && object.body != Body::None {
                 let explosive = Explosive {
                     radius: object.explodes,
+                    damage: object.explosion_damage,
                     is_gone: false,
                 };
                 new.explosives.insert(index, explosive);
@@ -356,6 +377,10 @@ impl Breaking {
                 continue;
             };
             let body = &world.bodies[handle];
+            // What is hidden holds nothing up. Loose things are kept for their copies.
+            if object.hidden && !body.is_dynamic() {
+                continue;
+            }
             if body.is_kinematic() {
                 continue;
             }
@@ -454,6 +479,7 @@ impl Breaking {
             is_lasting: true,
             rests_since: 0,
             shrinks_since: None,
+            lay: None,
         });
         self.of_body.insert(handle, chunk);
         for piece in pieces {
@@ -631,6 +657,7 @@ impl Breaking {
                 is_lasting: true,
                 rests_since: 0,
                 shrinks_since: None,
+                lay: None,
             });
             self.of_body.insert(handle, chunk);
             let own = pieces.clone().map(|piece| {
@@ -1044,6 +1071,19 @@ impl Breaking {
         };
         let (number, pieces) = (self.of_object[&object], part.pieces.clone());
         let mut touched: Vec<u32> = Vec::new();
+        let chunk = self
+            .chunks
+            .get(self.pieces[pieces.start as usize].chunk as usize);
+        let corners = world.colliders.iter().filter(|(_, collider)| {
+            marked(collider.user_data).is_some_and(|(own, _)| own == object)
+        });
+        let corners = corners.map(|(_, collider)| collider.compute_aabb());
+        let corners: Vec<_> = corners
+            .map(|one| [plain(one.mins), plain(one.maxs)])
+            .collect();
+        if chunk.is_some() {
+            self.gone_from.extend(corners);
+        }
         for piece in pieces {
             touched.extend(self.take_piece(world, piece));
         }
@@ -1085,6 +1125,13 @@ impl Breaking {
         Some(number)
     }
 
+    /// It is shown again, so it can explode again.
+    pub fn bring_back(&mut self, object: usize) {
+        if let Some(explosive) = self.explosives.get_mut(&object) {
+            explosive.is_gone = false;
+        }
+    }
+
     /// Another one of something loose, as new.
     pub fn copy(
         &mut self,
@@ -1096,9 +1143,10 @@ impl Breaking {
         self.of_object.remove(&to);
         self.explosives.remove(&to);
         if let Some(explosive) = self.explosives.get(&from) {
-            let radius = explosive.radius;
+            let (radius, damage) = (explosive.radius, explosive.damage);
             let explosive = Explosive {
                 radius,
+                damage,
                 is_gone: false,
             };
             self.explosives.insert(to, explosive);
@@ -1140,6 +1188,10 @@ impl Breaking {
         for (_, object) in due.collect::<Vec<_>>() {
             self.set_off(world, object);
         }
+        if now == 1 {
+            // How strong a building has to be to stand is found out while it is whole.
+            self.check_loads(world, BTreeMap::new(), time);
+        }
         let pushes = self.hit(world, time);
         self.tear_bars(world);
         while let Some((at, radius)) = self.waiting.pop_front() {
@@ -1148,6 +1200,7 @@ impl Breaking {
         self.check_loads(world, pushes, time);
         self.rest(world);
         self.shrink(world);
+        self.let_fall(world);
         self.tell();
     }
 
@@ -1370,7 +1423,7 @@ impl Breaking {
         let Some(radius) = self.explosives.get(&object).filter(|one| !one.is_gone) else {
             return false;
         };
-        let radius = radius.radius;
+        let (radius, damage) = (radius.radius, radius.damage);
         let pieces = self.part_of(object).map(|part| part.pieces.clone());
         let pieces = pieces.filter(|pieces| pieces.len() > 1);
         // The middle of what is left of it.
@@ -1415,6 +1468,9 @@ impl Breaking {
         if self.part_of(object).is_none() {
             self.news.push(Breakage::Broke(object));
         }
+        if damage > 0.0 {
+            self.news.push(Breakage::Blast(object, at, radius, damage));
+        }
         self.waiting.push_back((at, radius));
         true
     }
@@ -1433,7 +1489,7 @@ impl Breaking {
         self.wake(world, at, radius + NEAR);
         let mut near: BTreeMap<u32, Vec<(u32, f32, Vec3)>> = BTreeMap::new();
         for (number, chunk) in self.chunks.iter().enumerate() {
-            if chunk.pieces.is_empty() {
+            if chunk.pieces.is_empty() || !world.bodies[chunk.handle].is_enabled() {
                 continue;
             }
             let place = world.bodies[chunk.handle].position();
@@ -1668,6 +1724,19 @@ impl Breaking {
             let at = plain(place * vector(first));
             self.sounds(Noises::Rumbles, at, (falls / 150_000.0).sqrt());
         }
+        // What lay on it falls too.
+        for group in &leaving {
+            let middles = group.iter().map(|piece| {
+                let piece = &self.pieces[*piece as usize];
+                let size = (piece.mass / 1000.0).cbrt().max(0.3);
+                (plain(place * vector(piece.middle)), size)
+            });
+            let corners = middles.fold([Vec3::MAX, Vec3::MIN], |[low, high], (at, size)| {
+                [low.min(at - size), high.max(at + size)]
+            });
+            self.gone_from.push(corners);
+            self.changed.push(corners);
+        }
         for group in leaving {
             let body = RigidBodyBuilder::dynamic()
                 .pose(place)
@@ -1693,6 +1762,7 @@ impl Breaking {
                 is_lasting: false,
                 rests_since: 0,
                 shrinks_since: None,
+                lay: None,
             });
             self.of_body.insert(new, number);
             opened.extend(parts);
@@ -1938,14 +2008,21 @@ impl Breaking {
                 lost.extend(chunk.pieces.iter().copied());
                 continue;
             }
+            // Once it moved away, what lay on it follows.
+            if let Some((corners, _)) =
+                (chunk.lay).take_if(|(_, at)| at.distance(plain(body.center_of_mass())) > 0.08)
+            {
+                self.gone_from.push(corners);
+            }
             let is_slow = body.is_sleeping()
                 || body.linvel().length() < SLOW && body.angvel().length() < 2.0 * SLOW;
             chunk.slow_steps = if is_slow { chunk.slow_steps + hurry } else { 0 };
             if chunk.slow_steps > SLOW_STEPS {
                 (chunk.is_resting, chunk.rests_since) = (true, self.steps);
                 body.set_body_type(RigidBodyType::Fixed, false);
-                let at = plain(body.center_of_mass());
-                self.changed.push([at - 1.0, at + 1.0]);
+                chunk.lay = None;
+                let handle = chunk.handle;
+                self.changed.extend(box_of(world, handle));
             }
         }
         for piece in lost {
@@ -1981,6 +2058,9 @@ impl Breaking {
                 count -= pieces;
                 let chunk = &mut self.chunks[number];
                 chunk.shrinks_since = Some(now);
+                let corners = box_of(world, chunk.handle);
+                self.changed.extend(corners);
+                self.gone_from.extend(corners);
                 if let Some(body) = world.bodies.get_mut(chunk.handle) {
                     body.set_enabled(false);
                 }
@@ -2016,13 +2096,52 @@ impl Breaking {
         }
     }
 
+    /// Wakes what lay on something that is gone.
+    fn let_fall(&mut self, world: &mut PhysicsWorld) {
+        let gone = std::mem::take(&mut self.gone_from);
+        if gone.is_empty() {
+            return;
+        }
+        let meets = |corners: [Vec3; 2]| {
+            gone.iter().any(|[low, high]| {
+                corners[0].cmple(*high + 0.15).all() && corners[1].cmpge(*low - 0.15).all()
+            })
+        };
+        let lies = |chunk: &&mut Chunk| chunk.is_resting && chunk.shrinks_since.is_none();
+        for chunk in self.chunks.iter_mut().filter(lies) {
+            let Some(corners) = box_of(world, chunk.handle).filter(|corners| meets(*corners))
+            else {
+                continue;
+            };
+            let body = &mut world.bodies[chunk.handle];
+            body.set_body_type(RigidBodyType::Dynamic, true);
+            chunk.lay = Some((corners, plain(body.center_of_mass())));
+            (chunk.is_resting, chunk.slow_steps) = (false, 0);
+        }
+        // Crates and the like.
+        let sleeping = world
+            .bodies
+            .iter()
+            .filter(|(_, body)| body.is_dynamic() && body.is_sleeping());
+        let sleeping: Vec<_> = sleeping.map(|(handle, _)| handle).collect();
+        for handle in sleeping {
+            if box_of(world, handle).is_some_and(meets) {
+                world.bodies[handle].wake_up(true);
+            }
+        }
+    }
+
     /// Lets rubble move again that is as near as `far`.
     pub fn wake(&mut self, world: &mut PhysicsWorld, at: Vec3, far: f32) {
         let lies = |chunk: &&mut Chunk| chunk.is_resting && chunk.shrinks_since.is_none();
         for chunk in self.chunks.iter_mut().filter(lies) {
-            let body = &mut world.bodies[chunk.handle];
+            let body = &world.bodies[chunk.handle];
             let size = (body.mass() / 2000.0).max(0.0).cbrt();
             if plain(body.center_of_mass()).distance(at) < far + size {
+                let middle = plain(body.center_of_mass());
+                let corners = box_of(world, chunk.handle);
+                chunk.lay = corners.map(|corners| (corners, middle));
+                let body = &mut world.bodies[chunk.handle];
                 body.set_body_type(RigidBodyType::Dynamic, true);
                 (chunk.is_resting, chunk.slow_steps) = (false, 0);
             }
@@ -2239,6 +2358,14 @@ pub mod tests {
         let gone = [1, 2, 3, 4].map(|index| physics.is_broken(index));
         assert_eq!(gone, [true, true, true, false]);
         assert!(!physics.set_off(1));
+        let blasts = physics.take_news().into_iter();
+        let blasts = blasts.filter(|one| matches!(one, Breakage::Blast(..)));
+        assert_eq!(blasts.count(), 3);
+        // Shown again, it is as new.
+        physics.set_hidden(1, true);
+        physics.set_hidden(1, false);
+        physics.advance(2.1);
+        assert!(!physics.is_broken(1) && physics.set_off(1));
     }
 
     #[test]
@@ -2285,6 +2412,49 @@ pub mod tests {
             "{} of {before}",
             left(&physics)
         );
+    }
+
+    #[test]
+    fn nothing_stays_in_the_air_when_what_it_lay_on_goes() {
+        let mut document = Document::default();
+        let ground = Object {
+            scale: Vec3::splat(80.0),
+            ..Object::new(Shape::Plane)
+        };
+        let stone = |name: &str, y: f32, size: Vec3| Object {
+            name: name.into(),
+            position: vec3(0.0, y, 0.0),
+            scale: size,
+            body: Body::Moving,
+            mass: 1000.0,
+            breaks: Some(Breaks::default()),
+            ..Object::new(Shape::Cube)
+        };
+        let low = stone("Low", 0.5, vec3(2.0, 1.0, 2.0));
+        document.objects = vec![ground, low, stone("High", 1.2, vec3(1.0, 0.4, 1.0))];
+        let mut physics = start(&document);
+        physics.advance(4.0);
+        // As if it was rubble that came to rest.
+        physics.breaking_mut().unwrap().chunks[1].is_lasting = false;
+        physics.advance(8.0);
+        let high = |physics: &Physics| physics.place_now(2).unwrap().0.y;
+        assert!((high(&physics) - 1.2).abs() < 0.1, "{}", high(&physics));
+        assert!(physics.breaking().unwrap().chunks[1].is_resting);
+        physics.set_hidden(1, true);
+        physics.advance(11.0);
+        assert!(high(&physics) < 0.4, "{}", high(&physics));
+    }
+
+    #[test]
+    fn a_building_that_is_hit_at_once_falls_too() {
+        let document = house(1, [1, 1]);
+        let mut physics = start(&document);
+        for x in [0.0, 4.0] {
+            physics.explode(vec3(x, 1.4, 2.25), 7.0);
+        }
+        physics.advance(4.0);
+        let [all, gone] = fallen(&physics);
+        assert!(gone > all / 2, "{gone} of {all}");
     }
 
     #[test]

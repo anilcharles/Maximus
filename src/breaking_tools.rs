@@ -40,6 +40,9 @@ pub struct ChangeBreaking {
     inside: Option<String>,
     /// How far its explosion reaches when something hits it, in meters, up to 50. 0 if it doesn't explode.
     explodes: Option<f32>,
+    /// How much health that takes from everything with a script in the middle of it, less further away. Usually
+    /// 80. Walls protect.
+    explosion_damage: Option<f32>,
     /// Explosions to try on the scene as it is then, without showing them. Nothing stays broken. Answers with
     /// how many pieces fell. Scripts don't run.
     explosions: Option<Vec<Explosion>>,
@@ -151,6 +154,7 @@ fn change(document: &mut Document, place: usize, given: &ChangeBreaking) -> Resu
         }
         object.explodes = radius;
     }
+    object.explosion_damage = given.explosion_damage.unwrap_or(object.explosion_damage);
     object.check()?;
     document.objects[place] = object;
     Ok(())

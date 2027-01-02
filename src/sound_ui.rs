@@ -542,8 +542,8 @@ impl Editor {
                 "",
                 hint,
             );
-            let hint = "As soon as the scene plays. Otherwise a script starts it with \
-                        me.start_sound()";
+            let hint = "As soon as the scene plays. Otherwise it starts when the object breaks or explodes, \
+                        or when a script says me.start_sound()";
             check_row(ui, "At Start", NAMES, &mut own.starts, usual.starts, hint);
             let hint = "Equally loud wherever the camera is, such as music";
             let everywhere = usual.everywhere;

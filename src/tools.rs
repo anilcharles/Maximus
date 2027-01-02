@@ -105,7 +105,7 @@ play. Write only what is different. Rules of the game, such as points and waves,
 it, and go on no object. While the person plays, get_game says what goes on.
 
 Movement: simple motions such as turning are properties of an object. Clips have keys (add_clip, set_keys), \
-which replace those values. With the body moving, an object falls and collides while the scene plays, \
+which replace those values. change_breaking lets buildings collapse and things explode. With the body moving, an object falls and collides while the scene plays, \
 whatever its motions and keys say. change_characters chooses animations of models with a skeleton, \
 puts things in their hands, and lets cloaks, skirts and hair swing. get_scene and get_objects give the places from before playing, so use try_game \
 or a picture with a time to see where things went.
@@ -4789,6 +4789,7 @@ pub mod tests {
             // For change_breaking.
             breaks: _,
             explodes: _,
+            explosion_damage: _,
         } = Object::default();
         assert_eq!(names(WORLD), known(shown(&Lighting::default())));
         assert_eq!(names(PATHS), known(shown(&PathSettings::default())));

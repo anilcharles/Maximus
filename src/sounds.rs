@@ -506,7 +506,7 @@ pub struct ObjectSound {
     pub sound: Option<u32>,
     pub volume: f32,
     pub pitch: f32,
-    /// As soon as the scene plays. Otherwise a script starts it.
+    /// As soon as the scene plays. Otherwise a script starts it, or that its object breaks.
     pub starts: bool,
     /// It is equally loud everywhere, such as music.
     pub everywhere: bool,

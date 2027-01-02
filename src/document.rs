@@ -362,6 +362,9 @@ pub struct Object {
     /// How far its explosion reaches when something hits it, in meters. 0 if it doesn't explode.
     #[serde(skip_serializing_if = "is_zero")]
     pub explodes: f32,
+    /// How much health that takes from who is in the middle of it.
+    #[serde(skip_serializing_if = "is_usual_damage")]
+    pub explosion_damage: f32,
     /// For sounds that come back from it.
     #[serde(skip_serializing_if = "SoundsLike::is_automatic")]
     pub sounds_like: SoundsLike,
@@ -436,6 +439,13 @@ pub struct Object {
     pub own: Vec<String>,
 }
 
+/// What an explosion usually takes from who is in the middle of it.
+const EXPLOSION_DAMAGE: f32 = 80.0;
+
+fn is_usual_damage(value: &f32) -> bool {
+    *value == EXPLOSION_DAMAGE
+}
+
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
@@ -480,6 +490,7 @@ impl Default for Object {
             bounce: 0.0,
             breaks: None,
             explodes: 0.0,
+            explosion_damage: EXPLOSION_DAMAGE,
             sounds_like: SoundsLike::Automatic,
             power: 8.0,
             reach: 15.0,
@@ -682,6 +693,9 @@ impl Object {
         if let Some(breaks) = &self.breaks {
             (breaks.check()).map_err(|error| format!("{:?} {error}", self.name))?;
         }
+        if !(0.0..=100_000.0).contains(&self.explosion_damage) {
+            return Err(format!("{} has an impossible explosion.", self.name));
+        }
         if !destruction::RADII.contains(&self.explodes) {
             return Err(format!("{:?} has an impossible explosion", self.name));
         }
@@ -861,6 +875,7 @@ impl Object {
             mass,
             bounce,
             explodes,
+            explosion_damage,
             sounds_like
         );
         match (&mut self.breaks, &before.breaks, &after.breaks) {

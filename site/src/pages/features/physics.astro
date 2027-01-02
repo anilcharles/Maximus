@@ -8,7 +8,7 @@ import after from '../../assets/editor-physics-after.jpg';
 <Feature id="physics" docs="#build" how="How to let things fall">
   <div class="wrap big"><Shot first src={falling} alt="A scene plays in the Maximus editor: crates and barrels fall into a brick yard" /></div>
   <div class="wrap facts">
-    <div><h2>One setting</h2><p>Set Body to Moving, and a thing falls, rolls and pushes others. Everything else stays where it is.</p></div>
+    <div><h2>One setting</h2><p>Set Body to Moving, and a thing falls, rolls and pushes others. Everything else stays where it is, until you let it break.</p></div>
     <div><h2>Weight and bounce</h2><p>Say how heavy something is and how much it bounces.</p></div>
     <div><h2>Push it from code</h2><p>Scripts can push things, notice when they touch and find what is in the way. The player pushes what is loose.</p></div>
   </div>
@@ -18,7 +18,7 @@ import after from '../../assets/editor-physics-after.jpg';
   </section>
   <Details title={'What an object can be'} items={[
     ['None', 'Others go through it, such as a hologram or a curtain of light.'],
-    ['Fixed', 'Stays in place and holds others up: floors, walls, stairs.'],
+    ['Fixed', 'Stays in place unless it breaks, and holds others up: floors, walls, stairs.'],
     ['Moving', 'Falls, rolls, tips over and pushes what it meets.'],
     ['Mass', 'A feather or an anvil. Heavy things push light ones away.'],
     ['Bounce', 'From a sandbag to a rubber ball.'],

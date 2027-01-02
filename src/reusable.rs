@@ -99,6 +99,7 @@ parts! {
     "bounce" "Bounce" bounce;
     "breaks" "Breakable" breaks;
     "explodes" "Explosive" explodes;
+    "explosion_damage" "Explosion Damage" explosion_damage;
     "sounds_like" "Sounds Like" sounds_like;
     "power" "Intensity" power;
     "reach" "Range" reach;

@@ -158,4 +158,17 @@ pub fn breaking_settings(ui: &mut Ui, object: &mut Object, pieces: Pieces, mater
     if reset {
         object.explodes = 0.0;
     }
+    if object.explodes > 0.0 {
+        let usual = Object::new(Shape::Cube).explosion_damage;
+        let damage = &mut object.explosion_damage;
+        let reset = property(ui, "Damage", *damage != usual, |ui| {
+            value_bar(ui, damage, 0.0..=500.0, false, "", Some(usual)).on_hover_text(
+                "How much health its explosion takes from everything with a script in the middle of it, and less \
+                 further away. Walls protect",
+            );
+        });
+        if reset {
+            object.explosion_damage = usual;
+        }
+    }
 }

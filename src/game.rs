@@ -823,6 +823,11 @@ impl Game {
                         let object = host.number(object);
                         running.call::<u32, ()>("maximus_broke", object)?;
                     }
+                    Breakage::Blast(by, at, radius, damage) => {
+                        let given = (host.number(by), at.x, at.y, at.z, radius, damage);
+                        running
+                            .call::<(u32, f32, f32, f32, f32, f32), ()>("maximus_blast", given)?;
+                    }
                     Breakage::Hit(who, damage, by) => {
                         // What somebody holds doesn't hurt them.
                         let owner = host.characters.hold(by).map(|hold| hold.owner);
@@ -4495,6 +4500,7 @@ impl Script for Who {
         if me.name() == "Near" && before < 0.3 && self.time >= 0.3 {
             explosion_by(me, vec3(0.0, 0.5, 0.0), 4.0, 50.0);
         }
+        if me.name() == "Barrel" && before < 0.3 && self.time >= 0.3 { me.explode(); }
     }
     fn hurt(&mut self, me: Object, damage: f32, _by: Object) {
         self.health -= damage;
@@ -4532,7 +4538,14 @@ impl Script for Who {
         document.objects.truncate(1);
         document.objects.extend(objects);
         let id = document.add_script("test", Some(code));
-        document.attach(&[1, 2, 4, 6], id).unwrap();
+        document.objects.extend([
+            Object {
+                explodes: 4.0,
+                ..named("Barrel", vec3(40.0, 0.5, 0.0))
+            },
+            named("Beside", vec3(42.0, 0.6, 0.0)),
+        ]);
+        document.attach(&[1, 2, 4, 6, 7, 8], id).unwrap();
         let mut test = Test::of(document);
         test.play(3.0);
         assert_eq!(test.game().take_error(), None);
@@ -4541,6 +4554,7 @@ impl Script for Who {
             .collect();
         let has = |text: &str| said.iter().any(|one| one == text);
         assert!(has("Open a bit") && has("Walker much"), "{said:?}");
+        assert!(has("Beside a bit") && has("Barrel broke 0"), "{said:?}");
         assert!(
             said.iter().any(|one| one.starts_with("Near broke ")),
             "{said:?}"

@@ -58,7 +58,7 @@ pub struct ChangeSounds {
     #[serde(default)]
     sounds: Vec<Changed>,
     /// Objects that play a sound, or stop doing so. What can be set: sound (the name of one), volume, pitch,
-    /// starts (false waits for a script), everywhere (equally loud wherever the camera is, such as
+    /// starts (false waits for a script, or until the object breaks), everywhere (equally loud wherever the camera is, such as
     /// music), group (the name of one of the Mixer, or null for that of the sound), around (null, or an
     /// object with wait, distance and above, for a sound that plays again and again around the camera, such as
     /// birds: wait has the least and the most seconds in between, distance the same in meters from the camera,

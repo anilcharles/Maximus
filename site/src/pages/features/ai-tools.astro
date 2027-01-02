@@ -10,7 +10,7 @@ import { TOOLS } from '../../engine';
 const SORTED: [string, RegExp][] = [
   ['Sound', /sound|Mixer/i], ['Animation', /animation|characters/i], ['Code and play', /script|player|game|Play the scene|console/i],
   ['Pictures and cameras', /picture|Render|camera|rendering/i], ['Materials', /material|nodes|image/i], ['Landscapes and places', /procedural|terrain|volume|sun/i],
-  ['Models and shapes', /model|mesh/i], ['Objects', /objects?|folders|at a point|Look at the scene/i], ['Projects', /project|scenes/i], ['The editor', /./],
+  ['Models and shapes', /model|mesh/i], ['Objects', /breaks|particles|objects?|folders|at a point|Look at the scene/i], ['Projects', /project|scenes/i], ['The editor', /./],
 ];
 const areas = new Map<string, string[]>();
 for (const tool of TOOLS) {

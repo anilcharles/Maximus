@@ -23,7 +23,7 @@ pub trait Script: Settings {
     #[allow(unused_variables)]
     fn touched(&mut self, me: Object, other: Object) {}
 
-    /// When something called `hurt` for this object. It comes at the end of the same moment.
+    /// When something called `hurt` for this object, an Explosion reached it, or rubble fell on it. It comes at the end of the same moment.
     #[allow(unused_variables)]
     fn hurt(&mut self, me: Object, damage: f32, by: Object) {}
 
@@ -2502,6 +2502,11 @@ pub fn explosion(place: Vec3, radius: f32) {
 /// The same, and it calls `hurt` for everything with a script, with this damage in the middle and less further
 /// away. Who is behind a wall is spared.
 pub fn explosion_by(by: Object, place: Vec3, radius: f32, damage: f32) {
+    hurt_around(by, place, radius, damage);
+    explosion(place, radius);
+}
+
+fn hurt_around(by: Object, place: Vec3, radius: f32, damage: f32) {
     let mut known = HashSet::new();
     for script in all() {
         let who = script.object;
@@ -2517,7 +2522,6 @@ pub fn explosion_by(by: Object, place: Vec3, radius: f32, damage: f32) {
             who.hurt(damage * (1.0 - far / radius), by);
         }
     }
-    explosion(place, radius);
 }
 
 /// The first thing from a place in one direction, up to `far` meters away. `without` is not hit,
@@ -3415,6 +3419,12 @@ extern "C" fn maximus_broke(object: u32) {
             script.script.borrow_mut().broke(Object(object));
         }
     }
+    do_later();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn maximus_blast(by: u32, x: f32, y: f32, z: f32, radius: f32, damage: f32) {
+    hurt_around(Object(by), vec3(x, y, z), radius, damage);
     do_later();
 }
 

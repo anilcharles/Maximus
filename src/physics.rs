@@ -33,7 +33,7 @@ use rapier3d::{
 use crate::{
     animation::{Animated, Moves, Property},
     destruction::{self, Breakage, Breaking},
-    document::{Body, Document, Library, Object, Shape},
+    document::{Body, Document, Library, Object, Rubble, Shape},
     game::Game,
     limbs::Limbs,
     ragdoll::{LIMBS, Ragdoll},
@@ -123,6 +123,8 @@ pub struct Physics {
     lying: BTreeMap<usize, Ragdoll>,
     /// What can break or explode, if anything can.
     breaking: Option<Box<Breaking>>,
+    /// What happens to rubble, for explosions in a scene where nothing breaks.
+    rubble: Rubble,
 }
 
 /// How much higher the step is that something would stand on a little further ahead, if there is one and
@@ -354,6 +356,7 @@ impl Physics {
             routes: Routes::default(),
             lying: BTreeMap::new(),
             breaking,
+            rubble: document.world.rubble,
         })
     }
 
@@ -474,7 +477,9 @@ impl Physics {
 
     /// Where an object is that physics moves, at its size. Nearly nothing is left of its size once it broke.
     fn shown(&self, index: usize, time: f32) -> Option<Mat4> {
-        let scale = self.scale(index);
+        // Its size when the game began, which keys can change.
+        let own = self.falling.get(index).and_then(|falling| falling.as_ref());
+        let scale = own.map_or_else(|| self.scale(index), |falling| falling.scale);
         if let Some(breaking) = &self.breaking
             && let Some(place) = breaking.object_place(&self.world, index, scale, self.part(time))
         {
@@ -490,6 +495,11 @@ impl Physics {
         self.breaking.as_deref()
     }
 
+    #[cfg(test)]
+    pub fn breaking_mut(&mut self) -> Option<&mut Breaking> {
+        self.breaking.as_deref_mut()
+    }
+
     /// Where a piece of something breakable is, for the scene. Before it broke, it is too small to be seen.
     pub fn placed_piece(&self, piece: u32) -> Option<Box<Placed>> {
         let breaking = self.breaking.as_ref()?;
@@ -500,7 +510,10 @@ impl Physics {
 
     /// An explosion that breaks and pushes away what is as near as `radius`, at the end of this step.
     pub fn explode(&mut self, at: Vec3, radius: f32) {
-        let breaking = self.breaking.get_or_insert_default();
+        let rubble = self.rubble;
+        let breaking = self
+            .breaking
+            .get_or_insert_with(|| Box::new(Breaking::empty(rubble)));
         breaking.explode(at, radius);
     }
 
@@ -1027,6 +1040,8 @@ impl Physics {
     pub fn set_hidden(&mut self, index: usize, hidden: bool) {
         if let Some(breaking) = self.breaking.as_mut().filter(|_| hidden) {
             breaking.take_away(&mut self.world, index);
+        } else if let Some(breaking) = &mut self.breaking {
+            breaking.bring_back(index);
         }
         if let Some(handle) = self.handle(index) {
             self.world.bodies[handle].set_enabled(!hidden);
