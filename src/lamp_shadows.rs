@@ -133,7 +133,7 @@ impl LampShadows {
                 "lamp shadows",
                 &self.parts[index],
                 &self.bindings[index],
-                (data, visibility, FIRST_LAMP_VIEW + index),
+                (data, visibility, FIRST_LAMP_VIEW + index, None),
                 timer,
             );
         }

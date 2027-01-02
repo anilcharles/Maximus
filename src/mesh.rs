@@ -200,6 +200,11 @@ impl Mesh {
         self
     }
 
+    /// True if it is made of many loose leaves or blades.
+    pub fn is_loose(&self) -> bool {
+        self.piece.is_some()
+    }
+
     /// Takes the simpler versions away again, to use less memory.
     pub fn without_lods(mut self) -> Self {
         let count = self.own_vertices().len();

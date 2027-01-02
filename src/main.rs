@@ -165,6 +165,7 @@ mod virtual_textures;
 mod virtualized_geometry;
 mod visibility;
 mod volumes;
+mod voxels;
 mod walk;
 mod water;
 mod widgets;
