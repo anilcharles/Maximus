@@ -944,10 +944,16 @@ automatic exposure as well. The technique is called `film` and is on in every pr
 
 Many techniques need something in the scene to work on. Before each frame, `src/idle.rs` looks for those that can't change
 the picture, such as fog without `Fog` and `Clouds`, subsurface scattering without skin or wax, or shadows while the sun gives no
-light. They are left out as if they were switched off, and the Render tab says **No effect** beside them, and why. One that had
+light. They are left out as if they were switched off, and the Render tab says **0 ms, no effect** beside them, and why. One that had
 something to do stays until the scene is edited, so that nothing starts anew each time fog comes and goes.
 
 While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
+For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs".
+
+**Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
+compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets
+warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory keeps the number from the M1 Max.
+On a slow graphics card, or while something else uses it, differences can be chance.
 
 ### Cheaper ambient occlusion and far shadows
 

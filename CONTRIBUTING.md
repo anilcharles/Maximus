@@ -218,6 +218,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
+| `src/setting_costs.rs` | How many milliseconds each technique adds to a frame of the open scene, by switching one after the other |
 | `src/idle.rs` | Which techniques can't change the picture of a scene, and why |
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/path_methods.rs` | What each method of path tracing remembers. Their shaders are in `src/shaders/path_methods/` |
