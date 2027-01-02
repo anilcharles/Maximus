@@ -34,6 +34,16 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "Measure: click two points, or drag from one to the other",
             ),
             ("Click", "Select"),
+            (
+                "Drag while sculpting terrain",
+                "Shape it. Shift smooths, and ⌘ raises instead of lowering or the other way around",
+            ),
+            (
+                "⌘ + click while flattening",
+                "Take the height of that place",
+            ),
+            ("Alt + drag while sculpting", "Turn around the scene"),
+            ("[ / ] while sculpting terrain", "Smaller or larger brush"),
             ("Shift or ⌘ + click", "Add to what is selected, or take out"),
             ("Shift + drag", "Select what has its middle in a box"),
             (
@@ -52,7 +62,7 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "Esc",
-                "Put back what is dragged, clear what is measured, end a box, stop piloting, or select nothing",
+                "Put back what is dragged or shaped, stop sculpting, clear what is measured, end a box, stop piloting, or select nothing",
             ),
             (
                 "Click the right mouse button",

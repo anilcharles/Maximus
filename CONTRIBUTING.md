@@ -124,6 +124,8 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/procedural_ui.rs` | How it looks in the inspector |
 | `src/procedural_tools.rs` | What AI tools can do with it |
 | `src/terrain.rs` | Terrain: hills carved by water, and their material |
+| `src/sculpt.rs` | Brushes that shape terrain, and how what was shaped is saved |
+| `src/sculpt_ui.rs` | Shaping terrain with the mouse, and its rows in the inspector |
 | `src/volumes.rs` | Post process volumes: places with their own fog, exposure, look and echo |
 | `src/scenery_ui.rs` | How both look in the inspector |
 | `src/scenery_tools.rs` | What AI tools can do with them |

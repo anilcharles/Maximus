@@ -47,7 +47,10 @@ use crate::{
     },
     scene::Scene,
     scene_tabs::SceneAct,
-    scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
+    scenery_tools::{
+        ChangeTerrain, ChangeVolume, SculptTerrain, change_terrain, change_volume, sculpt_terrain,
+        shown_scenery,
+    },
     scenes::SCENES,
     screen_tools::{ChangeScreens, change_screens, screen_asset, shown_screens},
     script_tools::{
@@ -90,7 +93,7 @@ list_material_nodes, change_material_nodes. change_world sets the sun, the sky, 
 
 Shapes: add_objects for simple ones, add_mesh from points, edit_mesh to model any of them.
 
-Landscapes and places: change_terrain for an object with the shape terrain, and stand_objects to put things on it. For a forest or a meadow use one with the \
+Landscapes and places: change_terrain for an object with the shape terrain, sculpt_terrain for a hill, a road or a level place where you want it, and stand_objects to put things on it. For a forest or a meadow use one with the \
 shape generator and change_generator instead of hundreds of objects. \
 The shape volume with change_volume gives a place its own fog and look.
 
@@ -335,6 +338,16 @@ const TOOLS: &[Tool] = &[
         "Changes an object with the shape terrain: hills with a valley and a river bed, made from a few \
          numbers. Water just below 0 fills the river. What isn't named stays as it is. What generators place on it follows. Answers with \
          all its numbers. If anything is wrong, nothing is changed."
+    ),
+    tool!(
+        "sculpt_terrain",
+        "Shape a terrain",
+        Changes,
+        SculptTerrain,
+        sculpt_terrain,
+        "Shapes an object with the shape terrain by one stroke of a brush: raise, lower, smooth, flatten, ramp, noise \
+         or erode. What is shaped stays when change_terrain changes the hills below. Answers with the new \
+         height at each point, in the scene."
     ),
     tool!(
         "change_volume",
@@ -4530,6 +4543,7 @@ pub mod tests {
         Command::Duplicate => "duplicate_objects",
         Command::Delete => "delete_objects",
         Command::Rename | Command::ToggleHidden(_) | Command::ShowAll => "change_objects",
+        Command::Sculpt => "sculpt_terrain",
         Command::HideSelected => "change_objects",
         Command::Select(_) | Command::ToggleSelected(_) => "select_objects",
         Command::AddSelected(_) | Command::SelectAll => "select_objects",

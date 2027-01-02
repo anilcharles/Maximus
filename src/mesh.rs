@@ -200,6 +200,33 @@ impl Mesh {
         self
     }
 
+    /// True if only the places and directions of its points differ from another one, also in its simpler
+    /// versions.
+    pub fn has_triangles_of(&self, other: &Self) -> bool {
+        self.vertices.len() == other.vertices.len()
+            && [self.cutout, self.two_sided, self.tiled]
+                == [other.cutout, other.two_sided, other.tiled]
+            && self.skin.is_empty()
+            && other.skin.is_empty()
+            && self.uvs == other.uvs
+            && self.indices == other.indices
+            && self.lods.len() == other.lods.len()
+            && (self.lods.iter().zip(&other.lods))
+                .all(|(a, b)| a.error == b.error && a.indices == b.indices)
+    }
+
+    /// The simpler versions of another mesh that has the same triangles, if they fit. That is quick, and
+    /// good enough while it is being shaped.
+    pub fn with_lods_of(mut self, other: &Self) -> Self {
+        let count = self.vertices.len();
+        if other.vertices.len() != count || other.indices != self.indices {
+            return self.with_lods();
+        }
+        self.own_vertices = Some(count);
+        self.lods.clone_from(&other.lods);
+        self
+    }
+
     /// True if it is made of many loose leaves or blades.
     pub fn is_loose(&self) -> bool {
         self.piece.is_some()

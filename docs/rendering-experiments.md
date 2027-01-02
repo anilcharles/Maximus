@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, simple leaves for light rays, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
+| Geometry | Terrain carved by water and shaped by hand. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, simple leaves for light rays, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. Upscaling now does the
@@ -173,6 +173,15 @@ sent to the graphics card in one write instead of 600.
 A terrain is lifted and carved by the water that runs down it: the stream power law, solved as in Braun and
 Willett (2013) and used for mountains as in Cordonnier et al. (2016). Its parts have simpler versions that
 share their edges, so there are no cracks. A drawing test compares it with the path tracer.
+
+It can be shaped by hand with seven brushes: raise, lower, smooth, flatten, ramp, noise and erode, which lets drops of rain
+run down and carry soil as in Beyer (2015). What was shaped is kept apart from the hills, as a height to add at each
+point, so it stays when a number of the hills changes, and the hills aren't computed again for a stroke. Only the
+parts below the brush are made anew. What generators place on it waits until the mouse is let go. With points 1 m apart and a radius of 20 m, that took about 4 ms a frame on
+500 × 500 m and 10 ms on 1 × 1 km on a cloud computer, and about 20 to 30 ms once when the mouse is let go. Only
+the points of those parts are sent to the graphics card, which took 0.5 ms instead of 24 to 40 ms for the whole scene
+of 537,000 triangles. Their ray structures are also built again in each frame. On the cloud's software graphics card that took
+about 0.2 s; it hasn't been timed on a real one.
 
 A mesh had at most 5 simpler versions, each with about half the triangles of the one before. A fir with 446,074
 triangles still had 23,374 on the horizon. Since 31 December 2026
