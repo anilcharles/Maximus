@@ -78,14 +78,23 @@ pub const NOT_TRACED: &str = "Does nothing in Path Traced.";
 /// What a path-traced picture has too.
 pub const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
 
-/// What is known about the speed of a technique: how many milliseconds a frame of High takes more with
-/// it, in the scenes of docs/rendering-experiments.md, which has every number. Shown until it is
-/// measured in the open scene.
-pub fn cost(name: &str) -> (&'static str, Color32, String) {
-    let measured = "Measured on a Mac with an M1 Max, not in this scene";
-    let text = |text: &str| format!("{measured}: {text}");
-    let more = |tag: &'static str| (tag, HALT, text("how much longer a frame takes with it."));
-    let less = |tag: &'static str| (tag, GO, text("how much sooner a frame is ready with it."));
+/// What a technique takes or saves in the scenes of docs/rendering-experiments.md, in words.
+pub fn elsewhere(name: &str) -> String {
+    let (tag, color, why) = cost(name);
+    let does = match color {
+        HALT => "took",
+        GO => "saved",
+        _ => return why,
+    };
+    format!("In other scenes, on a Mac with an M1 Max, it {does} {tag}: {why}")
+}
+
+/// How many milliseconds a frame of High takes more or less with a technique in those scenes. That says
+/// little about others, so it is no number to show beside it.
+fn cost(name: &str) -> (&'static str, Color32, String) {
+    let text = |text: &str| text.to_string();
+    let more = |tag: &'static str| (tag, HALT, text("that is how much longer a frame took."));
+    let less = |tag: &'static str| (tag, GO, text("that is how much sooner a frame was ready."));
     match name {
         "sun" => more("0.7 to 1.7 ms"),
         "shadows" => more("0.8 to 1.8 ms"),
@@ -184,9 +193,7 @@ pub fn cost(name: &str) -> (&'static str, Color32, String) {
         _ => (
             "Not timed yet",
             DIM,
-            "Nobody has timed it on a Mac with an M1 Max. Measure Every Setting shows how many \
-             milliseconds it takes or saves in this scene."
-                .into(),
+            "It was not timed in other scenes yet.".into(),
         ),
     }
 }
@@ -382,34 +389,60 @@ impl Editor {
 
     /// What the next frame is drawn with while techniques are measured.
     pub fn measured_settings(&mut self, now: Instant) -> Option<Settings> {
-        let goes_on = self.can_measure_costs() && self.is_scene_seen();
-        let usual = self.settings;
-        let now_seen = (self.comparable(), self.camera);
-        if self.measuring.is_some() && self.measured_from != Some(now_seen) {
-            self.measuring = None;
-            self.say(
-                Level::Info,
-                "Measuring stopped, because the picture changed. Keep the camera still meanwhile.",
-            );
-        }
-        // It ends if the person changes something, as the times before that don't fit any more.
-        self.measuring
-            .take_if(|measuring| !goes_on || measuring.usual() != usual || measuring.is_stuck(now));
-        self.measuring.as_mut().map(|one| one.settings(now))
+        let mut measuring = self.measuring.take()?;
+        let why = if self.mode() != Mode::Realtime || !self.is_scene_seen() {
+            "the scene isn't shown in Realtime any more"
+        } else if measuring.is_stuck(now) {
+            "the picture never stood still"
+        } else {
+            let (seen, camera) = (self.comparable(), self.camera);
+            if self.measured_from.is_none_or(|(known, _)| known != seen) {
+                // Nothing that is known fits any more.
+                measuring = self.new_measuring();
+            } else if measuring.usual() != self.settings {
+                measuring.change(self.settings, |name| self.is_measurable(name));
+            } else if self.measured_from != Some((seen, camera)) {
+                measuring.disturb();
+            }
+            self.measured_from = Some((seen, camera));
+            if measuring.is_done() {
+                return None;
+            }
+            let settings = measuring.settings(now);
+            self.measuring = Some(measuring);
+            return Some(settings);
+        };
+        let text = format!("Measuring stopped, because {why}.");
+        self.say(Level::Warning, text);
+        None
     }
 
     /// A frame was timed.
     pub fn timed(&mut self, work: &Work, is_ready: bool, now: Instant) {
+        let seen = self.comparable();
         let Some(measuring) = &mut self.measuring else {
             self.costs.add(work);
             return;
         };
         if !is_ready {
             measuring.loads(now);
-        } else if let Some(gains) = measuring.add(work.whole, now) {
-            self.gains = Some((gains, self.comparable()));
-            self.measuring = None;
+        } else if let Some((name, time)) = measuring.add(work.whole, now) {
+            let known = self.gains.take().filter(|(_, known)| *known == seen);
+            let mut gains = known.map(|(gains, _)| gains).unwrap_or_default();
+            gains.set(name, time);
+            self.gains = Some((gains, seen));
         }
+    }
+
+    fn is_measurable(&self, name: &str) -> bool {
+        self.can(name)
+            && needed_by(name).is_none_or(|needed| self.has(needed))
+            && self.why_idle(name).is_none()
+            && can_measure(name, self.settings, self.triangles)
+    }
+
+    fn new_measuring(&self) -> Measuring {
+        Measuring::new(self.settings, |name| self.is_measurable(name))
     }
 
     fn start_measuring(&mut self) {
@@ -417,13 +450,7 @@ impl Editor {
         if self.mode() != Mode::Realtime {
             self.set_mode(Mode::Realtime);
         }
-        let works = |name: &str| {
-            self.can(name)
-                && needed_by(name).is_none_or(|needed| self.has(needed))
-                && self.why_idle(name).is_none()
-                && can_measure(name, self.settings, self.triangles)
-        };
-        self.measuring = Some(Measuring::new(self.settings, works));
+        self.measuring = Some(self.new_measuring());
         self.measured_from = Some((self.comparable(), self.camera));
     }
 
@@ -432,7 +459,7 @@ impl Editor {
         let Some(measuring) = &self.measuring else {
             let about = "Switches every setting off and on for a moment, and shows how many \
                          milliseconds it adds to a frame of this scene, in red, or saves, in green. That takes about half a \
-                         minute, and the picture flickers meanwhile. Keep the camera still.";
+                         minute, and the picture flickers meanwhile. It waits while the camera moves.";
             if ui
                 .button("Measure Every Setting")
                 .on_hover_text(about)
@@ -491,8 +518,11 @@ impl Editor {
         if self.is_path_tracing() {
             return (String::new(), DIM, String::new());
         }
-        let (tag, color, why) = cost(name);
-        (tag.into(), color, why)
+        let why = format!(
+            "Measure Every Setting finds out for this scene. {}",
+            elsewhere(name)
+        );
+        ("Not measured".into(), DIM, why)
     }
 
     fn set_technique(&mut self, name: &str, on: bool) {
@@ -831,6 +861,7 @@ fn words_of(technique: &Technique) -> String {
 mod tests {
     use super::*;
     use crate::editor::Mode;
+    use crate::setting_costs::Gains;
 
     #[test]
     fn every_technique_is_in_one_group() {
@@ -856,6 +887,36 @@ mod tests {
         assert!(editor.settings.has("gtao"));
         editor.set_mode(Mode::Static);
         assert!(editor.is_working("gtao"));
+    }
+
+    #[test]
+    fn only_times_of_this_scene_are_shown() {
+        let mut editor = Editor::new(None, None);
+        for (name, _) in TECHNIQUES {
+            assert_eq!(editor.tag(name).0, "Not measured", "{name}");
+            assert!(!elsewhere(name).is_empty());
+        }
+        let mut gains = Gains::default();
+        gains.set("streaming", 0.0);
+        editor.gains = Some((gains, editor.comparable()));
+        assert_eq!(editor.tag("streaming").0, "0.0 ms");
+        editor.triangles += 1;
+        assert_eq!(editor.tag("streaming").0, "Not measured");
+    }
+
+    #[test]
+    fn measuring_goes_on_after_a_change() {
+        let mut editor = Editor::new(None, None);
+        editor.show_start = false;
+        editor.start_measuring();
+        let now = Instant::now();
+        editor.settings.switch("streaming", true);
+        assert!(editor.measured_settings(now).unwrap().has("streaming"));
+        editor.camera.position.x += 1.0;
+        editor.tab = Tab::World;
+        assert!(editor.measured_settings(now).is_some());
+        editor.set_mode(Mode::Static);
+        assert!(editor.measured_settings(now).is_none() && editor.measuring.is_none());
     }
 
     #[test]
@@ -913,7 +974,7 @@ mod tests {
         assert!((editor.costs.of("depthoffield").unwrap() - 0.003).abs() < 1e-6);
         // It was measured before it was switched off.
         editor.set_technique("gtao", false);
-        assert_eq!(editor.tag("gtao").0, "0.7 to 1.1 ms");
+        assert_eq!(editor.tag("gtao").0, "Not measured");
         editor.idle = vec![("gtao", "Why not.")];
         assert_eq!(editor.tag("gtao").0, "0 ms, no effect");
         assert_eq!(editor.why_idle("gtao"), Some("Why not."));

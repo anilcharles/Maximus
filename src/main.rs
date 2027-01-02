@@ -542,6 +542,7 @@ impl App {
         self.editor.can_hdr = target.show_brighter(self.editor.hdr, self.editor.hdr_limit);
         let is_measured = self.editor.measured_since.is_some();
         let times = self.editor.show_frame_rate || self.editor.shows_costs() || is_measured;
+        let times = times || self.editor.measuring.is_some();
         if !target.time_frames(times) && self.editor.measuring.take().is_some() {
             let text = "This graphics card can't tell how long it works.";
             self.editor.say(Level::Warning, text);

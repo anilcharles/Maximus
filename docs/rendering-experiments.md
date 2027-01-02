@@ -976,12 +976,15 @@ light. They are left out as if they were switched off, and the Render tab says *
 something to do stays until the scene is edited, so that nothing starts anew each time fog comes and goes.
 
 While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
-For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs", or **Not timed yet**.
+For the others, and those that are off, it says **Not measured**, and what other scenes took on the M1 Max ("What every setting costs")
+while the mouse is over them: World Streaming took up to 61 ms in a large landscape, and nothing in `indoor`.
 Red is the time that a technique takes, and green is the time that it saves.
 
 **Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
 compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets
-warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory keeps the number from the M1 Max.
+warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory is left out.
+Each result is shown as soon as it is there. When the camera moves or a setting changes, the current technique starts anew.
+Results are forgotten when the scene, the preset or the size of the picture changes.
 On a slow graphics card, or while something else uses it, differences can be chance. It always measures Realtime, and changes to it from Path Traced or Static.
 
 ### Cheaper ambient occlusion and far shadows

@@ -28,11 +28,10 @@ use crate::{
     sound_tools::find_sound,
     synth_player::{self, Clip, Clips},
     synth_ui::{BARS, FRAMES, TONES, bars, tones},
-    technique_ui::{GROUPS, PATH_TRACED, cost, needed_by, presets_with},
+    technique_ui::{GROUPS, PATH_TRACED, elsewhere, needed_by, presets_with},
     tools::{
         Nothing, Outcome, asset_file, find_all, needs_editing, needs_list, point, seen_from, shown,
     },
-    widgets::{GO, HALT},
 };
 
 /// The most points that one call looks at.
@@ -590,13 +589,7 @@ pub fn list_techniques(editor: &mut Editor, _: Nothing) -> Result<Outcome, Strin
             if let Some(needed) = needed_by(name) {
                 value["needs"] = needed.into();
             }
-            let (tag, color, why) = cost(name);
-            value["cost"] = match color {
-                GO => format!("Saves {tag}. {why}"),
-                HALT => format!("Adds {tag}. {why}"),
-                _ => why,
-            }
-            .into();
+            value["cost"] = elsewhere(name).into();
             if let Some(time) = editor.gain(name) {
                 value["more_ms_in_this_scene"] = shown(&(time * 1000.0));
             }
