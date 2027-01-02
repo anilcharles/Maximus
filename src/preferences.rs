@@ -15,7 +15,7 @@ const RECENT: usize = 8;
 pub struct Preferences {
     /// The scenes that were opened or saved, the last one first.
     pub recent: Vec<PathBuf>,
-    /// Where the last new project was stored.
+    /// Where the folder of the last new project was made.
     pub project_folder: Option<PathBuf>,
     /// Where the last game was exported to.
     pub export_folder: Option<PathBuf>,
