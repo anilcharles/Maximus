@@ -1,5 +1,6 @@
 //#use rays
 //#use probes
+//#use patches
 // Follows a ray for each pixel of a smooth surface whose reflection is not in the picture, and lights what it
 // hits. See reflections.rs.
 
@@ -15,8 +16,8 @@ const ROUGH = vec2f(0.45, 0.65);
 const ENOUGH = 0.98;
 const FARTHEST = 6.0e4;
 
-// Light from all lamps. Only one of them is asked if something is in its way, more often a bright one, so that
-// only shadows are uneven.
+// Light from all lamps. Only one of them is asked if something is in its way, more often a bright one, so
+// shadows are uneven, and colors where lamps of different colors meet.
 fn all_lamps(hit: Hit) -> vec3f {
     let picked = lamplight(hit);
     let is_lit = any(picked > vec3f(0.0)) && !is_dark(picked);
@@ -26,6 +27,10 @@ fn all_lamps(hit: Hit) -> vec3f {
 // What is in the mirror, where the surface there mirrors nothing itself but the sky and what the probes know
 fn lit(hit: Hit, direction: vec3f) -> vec3f {
     let surface = hit.surface;
+    // Unlit materials look the same everywhere.
+    if hit.emission > 0.0 {
+        return surface.color * hit.emission + hit.glow;
+    }
     var light = hit.glow;
     if uses(USE_SUN) {
         var found = sunlight(hit);
@@ -90,7 +95,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         textureStore(output, pixel, vec4f(0.0, 0.0, 0.0, -1.0));
         return;
     }
-    var light = lit(hit, direction);
+    // What is in the picture has its fog too.
+    var light = fog(lit(hit, direction), direction, hit.distance);
     if !is_finite(light) {
         light = vec3f(0.0);
     }

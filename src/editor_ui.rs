@@ -3022,7 +3022,8 @@ pub const EXPLAINED: [Technique; 33] = [
         about: "Mirrors what is outside of the picture, too.",
         more: "Where Reflections finds nothing in the picture, a ray looks for what is there: behind \
                the camera, below a table, around a corner. What it finds mirrors only the sky and the \
-               bounced light itself.",
+               bounced light itself. Glass and what has Emissive are missing in it, and water and glass \
+               don't mirror with it yet.",
     },
     Technique {
         name: "virtualizedgeometry",

@@ -759,7 +759,8 @@ const TOOLS: &[Tool] = &[
         Nothing,
         list_techniques,
         "Gives every technique that the scene can be drawn with, for the quality of change_view_settings: what it \
-         does, whether it is on, what it costs or saves, what it needs, and why it does nothing in this scene."
+         does, whether it is on, what it costs or saves, what it needs, and why it does nothing in this scene. more_ms_in_this_scene is there once \
+         the person measured it, and below 0 if it saves time."
     ),
     tool!(
         "measure_speed",

@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but lamps, sky, simple leaves, show clusters and hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -16,7 +16,7 @@ illumination (GI) and reflections.
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
-| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
+| Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, reflections by rays of what is not in the picture, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water and shaped by hand. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, simple leaves for light rays, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
@@ -397,6 +397,7 @@ in High without demand-driven probes and the two widest grids of probes. Below z
 
 | Setting | outdoor | night | stress | indoor | every-setting |
 |---|---|---|---|---|---|
+| Sun, measured a day later | 1.7 | 0.9 | 0.8 | 0.7 | 1.1 |
 | Sun shadows | 1.8 | 1.2 | 0.8 | 0.9 | 1.1 |
 | GTAO | 0.9 | 0.9 | 0.7 | 1.0 | 1.1 |
 | Bounced light | 3.5 | 1.7 | 2.8 | 1.7 | 1.9 |
@@ -537,7 +538,7 @@ and crosses up to 64 pixels at once where nothing is in the way (Uludag, 2014, a
 is already lit. Rough surfaces mirror a blurred version of it, and very rough ones only the probes and
 the sky, as before. Nothing is random, so it needs no denoiser, and works without upscaling too.
 
-What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
+What the camera doesn't see can't be mirrored this way (see *Reflections of what is not in the picture* below): the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
 What has **Emissive** is left out, as in the path tracer, because the lamp inside it already has a highlight. The
 first picture is drawn twice, so that saved pictures have reflections too.
@@ -556,7 +557,7 @@ tab, or with `--with high+reflections`.
 
 With `rayreflections` (**Ray Reflections** in the Render tab) in addition to `reflections`, each pixel of a smooth surface whose
 reflection is not in the picture follows a ray instead: to what is behind the camera, below a table or around a corner. What it hits is
-lit by the sun and the lamps with a shadow ray for each, and by the probes and the sky. So a mirror in a mirror shows only the sky and what the probes know.
+lit by the sun, all lamps, the probes and the sky. One shadow ray goes to the sun and one to a lamp picked at random, so the shadows of several lamps are noisy until upscaling has gathered some frames. So a mirror in a mirror shows only the sky and what the probes know.
 
 Each pixel follows one ray in the middle of what it mirrors. For rougher surfaces, a second pass blurs what the rays and the picture found
 together, as wide as the roughness and the distance of what is mirrored ask for. From a roughness of 0.45 on it fades out, and at 0.65 no ray is followed.
@@ -969,10 +970,17 @@ automatic exposure as well. The technique is called `film` and is on in every pr
 
 Many techniques need something in the scene to work on. Before each frame, `src/idle.rs` looks for those that can't change
 the picture, such as fog without `Fog` and `Clouds`, subsurface scattering without skin or wax, or shadows while the sun gives no
-light. They are left out as if they were switched off, and the Render tab says **No effect** beside them, and why. One that had
+light. They are left out as if they were switched off, and the Render tab says **0 ms, no effect** beside them, and why. One that had
 something to do stays until the scene is edited, so that nothing starts anew each time fog comes and goes.
 
 While the Render tab is open, it also shows how many milliseconds the graphics card works on each technique that has passes of its own.
+For the others, and those that are off, it shows what was measured on the M1 Max, see "What every setting costs", or **Not timed yet**.
+Red is the time that a technique takes, and green is the time that it saves.
+
+**Measure Every Setting** in the Render tab finds out for the open scene: `src/setting_costs.rs` switches one after the other, and
+compares the time of a whole frame with the usual settings right before and after it, as a graphics card gets slower when it gets
+warm. Each time is the middle one of 7 frames. In scenes with a billion triangles or more, what could take minutes or too much memory keeps the number from the M1 Max.
+On a slow graphics card, or while something else uses it, differences can be chance.
 
 ### Cheaper ambient occlusion and far shadows
 
@@ -1401,6 +1409,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.
+- Where the camera gets to faster than the probes are lit, the even light of the sky stands in for them. So a dark room can be too bright for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
 - Objects with **Emissive** are seen but light nothing. The lamp inside them does that, in the reference too.
   Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which

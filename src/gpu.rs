@@ -83,7 +83,7 @@ impl Gpu {
     /// Opens the graphics card. `surface` is the window to draw to, if any.
     ///
     /// `trace_rays` also turns on ray queries, if there are any. Only bounced light, shadows
-    /// for every lamp and path tracing need them, and wgpu calls them experimental, so measurements
+    /// for every lamp, ray reflections and path tracing need them, and wgpu calls them experimental, so measurements
     /// of everything else leave them off.
     pub async fn new(
         instance: wgpu::Instance,
@@ -166,7 +166,7 @@ impl Gpu {
                         .using_acceleration_structure_values(adapter.limits())
                 },
                 // SAFETY: wgpu warns that ray queries may still have bugs that safe code can hit.
-                // Without "gi", "manylights" and path tracing, nothing uses them.
+                // Without "gi", "manylights", "rayreflections" and path tracing, nothing uses them.
                 experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
                 ..Default::default()
             };

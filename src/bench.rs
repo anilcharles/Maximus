@@ -382,9 +382,11 @@ pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         .collect::<Result<Vec<_>, String>>()?;
     fs::create_dir_all(&options.dir)?;
     // wgpu calls ray queries experimental, so what doesn't need them is measured without.
-    let trace_rays = configurations
-        .iter()
-        .any(|(_, settings)| settings.has("gi") || settings.has("manylights"));
+    let trace_rays = configurations.iter().any(|(_, settings)| {
+        ["gi", "manylights", "rayreflections"]
+            .iter()
+            .any(|name| settings.has(name))
+    });
     let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, trace_rays));
     let length = if gpu.is_software() {
         SOFTWARE_LENGTH

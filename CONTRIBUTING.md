@@ -220,6 +220,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/gpu.rs` | Connecting to the graphics card and listing its features |
 | `src/gfx.rs` | Short ways to create `wgpu` things |
 | `src/settings.rs` | Which techniques are on |
+| `src/setting_costs.rs` | How many milliseconds each technique adds to a frame of the open scene, by switching one after the other |
 | `src/idle.rs` | Which techniques can't change the picture of a scene, and why |
 | `src/path_settings.rs` | How a path-traced picture is made: samples, bounces and more |
 | `src/path_methods.rs` | What each method of path tracing remembers. Their shaders are in `src/shaders/path_methods/` |
@@ -244,7 +245,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |
-| `src/reflections.rs` | Mirroring what else is in the picture |
+| `src/reflections.rs` | Mirroring what else is in the picture, and with rays what is not |
 | `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling, with MetalFX or `shaders/upscale.wgsl` |
 | `src/dlss.rs`, `src/dlss/ngx.rs` | NVIDIA DLSS: its modes, upscaling and made-up frames. Only with `--features dlss` |

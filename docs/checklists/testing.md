@@ -15,7 +15,7 @@ the renderer: `cargo test -- --ignored`. They compare an edited scene with a new
 animated scene with one that was built the way it looks at that time, the nodes of materials with what the processor gets for them, a material made of nodes with a plain
 one that has the same values, a ball of each Shading Model and of glass in realtime with the path-traced one, and path-traced pictures with
 different settings, and check that every method of path tracing shows the same light, can be played and forgets the sun when it is off, that an HDRI lights like a sky that looks the same, that materials that glow light a path-traced scene, lamps cast shadows (with maps and with rays), also large ones and a thousand that overlap, spot and rectangular lamps look like in Path Traced, mirrors show
-what the path tracer shows and bounced light follows edits, also with demand-driven light probes. Two check that light bounces 100 m from the camera, and that simple leaves
+what the path tracer shows and bounced light follows edits, also with demand-driven light probes. One checks that shadows are not black, where light probes still wait for their turn, and that a closed room is dark from the start and soon after a camera got there from elsewhere. Two check that light bounces 100 m from the camera, and that simple leaves
 give nearly the same light as the real ones, also after edits and after the preview of a camera was drawn. One draws textures
 with and without block compression. Others check the denoiser:
 that it comes closer to the reference, doesn't jump when the game is paused, shows surfaces from behind and
@@ -49,7 +49,8 @@ Do these by hand:
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many
-   milliseconds they take, and **No effect** if the scene has nothing for them, such as Film Look in a new scene. Then choose
+   milliseconds they take, and **0 ms, no effect** if the scene has nothing for them, such as Film Look in a new scene. **Measure Every Setting**
+   takes about half a minute, and then every technique that does something in the scene has its milliseconds, red if it adds them and green if it saves them. All settings are as before. Then choose
    Path Traced: it should get clearer while nothing moves, and start again when something does.
    Play a scene that moves: it should look smooth, and Denoise in the Render tab should turn the
    noise back on. Pause: it should not flicker or jump while the first samples come in.

@@ -47,7 +47,7 @@ import night from '../../assets/fire.jpg';
   <Details title="Path tracing: how light travels" items={[...pathOptions(2), ...pathOptions(3).map(([name, what]) => [`${name} limit`, what] as [string, string])]} />
   <Details title={'What each way needs'} items={[
     ['Realtime', 'A graphics card with Metal, Vulkan or DirectX 12.'],
-    ['Bounced Light and Many Lights', 'A graphics card with ray queries.'],
+    ['Bounced Light, Many Lights and Ray Reflections', 'A graphics card with ray queries.'],
     ['Path Traced', 'A graphics card with ray queries, or the processor of a system that is recent enough.'],
     ['Static', 'Looks like Realtime, but rests until something changes. Good for a laptop on battery.'],
   ]} />

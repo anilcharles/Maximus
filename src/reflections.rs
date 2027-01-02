@@ -1,4 +1,4 @@
-//! Screen-space reflections: smooth surfaces mirror what else is in the picture.
+//! Smooth surfaces mirror what else is in the picture, and with rays also what is not.
 //!
 //! A ray is followed across the depth of the picture, and what it hits is looked up in the
 //! previous picture, which is already lit. What the camera doesn't see can't be found this way.

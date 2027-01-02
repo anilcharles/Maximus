@@ -32,6 +32,7 @@ use crate::{
     tools::{
         Nothing, Outcome, asset_file, find_all, needs_editing, needs_list, point, seen_from, shown,
     },
+    widgets::{GO, HALT},
 };
 
 /// The most points that one call looks at.
@@ -589,8 +590,15 @@ pub fn list_techniques(editor: &mut Editor, _: Nothing) -> Result<Outcome, Strin
             if let Some(needed) = needed_by(name) {
                 value["needs"] = needed.into();
             }
-            if let Some((_, _, why)) = cost(name) {
-                value["cost"] = why.into();
+            let (tag, color, why) = cost(name);
+            value["cost"] = match color {
+                GO => format!("Saves {tag}. {why}"),
+                HALT => format!("Adds {tag}. {why}"),
+                _ => why,
+            }
+            .into();
+            if let Some(time) = editor.gain(name) {
+                value["more_ms_in_this_scene"] = shown(&(time * 1000.0));
             }
             let traced = traced && !PATH_TRACED.contains(&name);
             let why = traced.then_some(crate::technique_ui::NOT_TRACED);
@@ -633,6 +641,12 @@ pub fn measure_speed(editor: &mut Editor, _: Nothing) -> Result<Outcome, String>
             "In Static, the scene is only drawn when something changes. Choose Realtime first: \
                     change_view_settings with the mode."
                 .into(),
+        );
+    }
+    if editor.measuring.is_some() {
+        editor.measured_since = None;
+        return Err(
+            "The person is measuring every setting, so settings are switched all the time. Try again in a minute.".into(),
         );
     }
     // An AI tool can stop asking, and measure again much later.
