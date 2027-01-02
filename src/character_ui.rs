@@ -427,7 +427,7 @@ impl Editor {
         let width = ui.available_width() - 12.0;
         let button = wide_button(ui, icons::PILOT, "Make It the Player", false, width);
         let button = button.on_hover_text(
-            "In the game, W A S D moves it, Shift runs and Space jumps, and the camera follows. It \
+            "In the game, W A S D moves it, Shift runs and Space jumps, or a controller does it, and the camera follows. It \
              uses its animations with idle, walk, run and jump in their names",
         );
         if button.clicked() {

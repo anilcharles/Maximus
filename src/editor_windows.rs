@@ -172,6 +172,21 @@ const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Player with a controller",
+        &[
+            ("Left stick / right stick", "Walk / look around"),
+            (
+                "Press the left stick",
+                "Run, until it is let go to the middle",
+            ),
+            ("A, or the cross", "Jump"),
+            (
+                "Start, in an exported game",
+                "Open the menu. The stick, A and B work in it",
+            ),
+        ],
+    ),
+    (
         "Code",
         &[
             ("Double click a file in Assets", "Open it"),

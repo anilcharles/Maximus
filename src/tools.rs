@@ -44,8 +44,8 @@ use crate::{
     scenery_tools::{ChangeTerrain, ChangeVolume, change_terrain, change_volume, shown_scenery},
     scenes::SCENES,
     script_tools::{
-        AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, TryGame, add_player, change_code,
-        change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
+        AddPlayer, ChangeCode, ChangeScripts, GetCode, Held, HeldStick, TryGame, add_player,
+        change_code, change_scripts, code_asset, get_code, play_ahead, shown_scripts, try_game,
     },
     settings::{PRESETS, Settings},
     sky::Lighting,
@@ -616,7 +616,7 @@ const TOOLS: &[Tool] = &[
         "Plays the scene from its start without showing it, with keys that are pressed at certain \
          times. If a script goes on to another scene, so does this. Gives what scripts wrote to the console, what went wrong, which sounds they \
          played, where objects are at the end, and which games and \
-         values were saved. It starts as if nobody had played before, and leaves the person's saved games alone. take_picture takes the same keys."
+         values were saved. It starts as if nobody had played before, and leaves the person's saved games alone. take_picture takes the same keys and sticks."
     ),
     tool!(
         "play",
@@ -1697,6 +1697,9 @@ struct TakePicture {
     /// Keys that are held while the game plays until that time, for its scripts. Needs a time.
     #[serde(default)]
     keys: Vec<Held>,
+    /// The same for the sticks of a controller.
+    #[serde(default)]
+    sticks: Vec<HeldStick>,
     /// The name of an animation clip to show. Without it, a time shows the game.
     clip: Option<String>,
     /// Follows this many paths of light for each pixel, from 1 to 256, which shows light that
@@ -2728,12 +2731,14 @@ fn take_picture(editor: &mut Editor, given: TakePicture) -> Result<Outcome, Stri
     if !(0.0..=1e5).contains(&time) {
         return Err("The time should be from 0 to 100000 seconds.".into());
     }
-    if !given.keys.is_empty() && (given.time.is_none() || given.clip.is_some()) {
-        return Err("Keys are for the game: give a time, and no clip.".into());
+    if !(given.keys.is_empty() && given.sticks.is_empty())
+        && (given.time.is_none() || given.clip.is_some())
+    {
+        return Err("Keys and sticks are for the game: give a time, and no clip.".into());
     }
     let mut ahead = None;
     if given.time.is_some() && given.clip.is_none() && editor.example.is_none() {
-        ahead = Some(play_ahead(editor, time, &given.keys)?);
+        ahead = Some(play_ahead(editor, time, &given.keys, &given.sticks)?);
     }
     let document = &editor.document;
     let mut moves = None;

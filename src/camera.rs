@@ -7,7 +7,7 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
-const SENSITIVITY: f32 = 0.002;
+pub const SENSITIVITY: f32 = 0.002;
 /// From the bottom of the picture to the top.
 pub const FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_3;
 /// Anything closer than this is not drawn.
@@ -216,7 +216,7 @@ impl Camera {
         let forward = self.forward();
         let right = forward.cross(Vec3::Y).normalize();
         let direction = right * input.x + Vec3::Y * input.y + forward * input.z;
-        direction.normalize_or_zero()
+        direction.clamp_length_max(1.0)
     }
 
     /// From the world to the camera: x is right, y is up and z is towards the viewer.

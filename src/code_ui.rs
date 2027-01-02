@@ -52,7 +52,7 @@ fn is_about_me(code: &str) -> bool {
 /// into the text.
 const PIECES: [(&str, &[(&str, &str)]); 10] = [
     (
-        "Keys and mouse",
+        "Keys, mouse and controller",
         &[
             ("While a key is held", "if key(Key::W) {\n    \n}\n"),
             (
@@ -62,6 +62,18 @@ const PIECES: [(&str, &[(&str, &str)]); 10] = [
             (
                 "When the mouse is clicked",
                 "if key_pressed(Key::MouseLeft) {\n    \n}\n",
+            ),
+            (
+                "When a button of a controller is pressed",
+                "if key_pressed(Key::PadA) {\n    \n}\n",
+            ),
+            (
+                "Where the keys or the stick want to walk",
+                "let (right, ahead) = walk_keys();\n",
+            ),
+            (
+                "How far a trigger is pulled",
+                "let pulled = trigger(Side::Right);\n",
             ),
         ],
     ),

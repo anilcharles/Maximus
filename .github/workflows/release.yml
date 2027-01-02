@@ -74,7 +74,7 @@ jobs:
         with: { toolchain: stable, targets: "${{ matrix.target }}" }
       - name: The header files for sound
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
       - run: cargo build --locked --release --target "$TARGET"
       - run: ./get-denoiser.sh "$TARGET"
       - run: ./get-steam-audio.sh "$TARGET"
