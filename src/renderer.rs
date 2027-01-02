@@ -132,7 +132,7 @@ impl Default for Savings {
     fn default() -> Self {
         Self {
             shadows: true,
-            shadow_error: 2.0,
+            shadow_error: 4.0,
             ground_error: 1.0,
         }
     }
@@ -1244,7 +1244,7 @@ impl Renderer {
         let mut views = [(view_projection, [mesh_error, 0.0, 0.0]); visibility::VIEWS];
         let cascades = shadows::cascades(&frame.camera, size.x / size.y, sky.sun_direction);
         let shadows = self.plan_shadows(frame, cascades);
-        // The soft edge of a shadow hides an error of two texels. With a virtual shadow map, only
+        // The soft edge of a shadow hides an error of two texels, and for plants four look the same. With a virtual shadow map, only
         // fog, water and particles look into this one.
         let coarser = if self.targets.sun.is_some() {
             [12.0; 2]

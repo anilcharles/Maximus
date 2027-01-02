@@ -949,6 +949,30 @@ program:
 `streaming` decides first what fits, so that it settles. That works in a test, where the version before never
 settled. While moving at the lake, the processor is still busy for 37 ms in each frame.
 
+Four more, again by turns in one program. These are medians, with the lowest and highest run, in ms. There
+were three runs of each, but at the lake while moving only two of all but the first.
+
+| | Start, still | Start, moving | Lake, still | Lake, moving |
+|---|---|---|---|---|
+| Before | 25.9 (25.7–26.8) | 32.4 (32.0–34.6) | 44.2 (44.1–44.7) | 58.1 (57.8–59.8) |
+| 1. Plants in shadow maps wrong by up to 4 texels, not 2 | 26.2 (26.2–27.2) | 32.1 (31.8–33.1) | 43.7 (43.4–47.4) | 53.5 (53.5–53.6) |
+| 2. Ground wrong by up to a drawn pixel, not half of one | 23.4 (22.7–23.7) | 28.8 (28.6–29.2) | 39.6 (38.0–40.2) | 55.0 (54.2–55.8) |
+| The same, by up to two | 22.1 (21.4–22.2) | 28.1 (28.0–28.8) | 38.1 (37.4–38.7) | 52.3 (51.7–52.8) |
+| 3. Impostors whose pixels cover up to 1.5 × 1.5 pixels | 26.2 (26.0–26.3) | 31.9 (31.8–32.0) | 43.2 (43.1–45.5) | 58.6 (58.2–59.0) |
+| The same, up to 2 × 2 | 26.1 (25.7–26.6) | 32.1 (32.0–32.1) | 45.0 (43.5–45.2) | 57.6 (56.9–58.4) |
+| 4. Near ground drawn from above once, and then read | 26.9 (26.3–27.6) | 32.8 (32.7–33.3) | 43.8 (41.0–44.4) | 58.3 (57.9–58.7) |
+
+1. **Kept:** 4.6 ms less where the shadow maps are drawn again. The picture at the lake looks the same while the
+   camera stands still. While it moves, no two runs look the same, so that was not compared.
+2. **Off:** faster everywhere, but ridges and rocks far away lose small detail. `--compare` can still try it with
+   `high~ground2`.
+3. **Taken out:** not faster than the runs differ, and trees far away got thinner and blurred.
+4. **Taken out:** not faster than the runs differ. It was six maps of 1024² texels around the camera, the finest
+   with 1.5 cm for each. It only reaches about 245 m, and at the start the camera is too high above the ground for it.
+
+They were not measured together. While the camera moves fast between trees, places whose probes are not lit yet
+are too bright for a moment.
+
 What is uncertain: a virtual machine and a browser ran on the same computer, and the rounds differ by up to
 9 ms with streaming and 4 ms without. That `manylights` does nothing without lamps is not measured yet.
 
