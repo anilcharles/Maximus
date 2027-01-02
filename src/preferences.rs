@@ -31,6 +31,8 @@ pub struct Preferences {
     pub frame_rate: bool,
     /// Draw more frames than the screen can show.
     pub no_vsync: bool,
+    /// Let what is brighter than white be brighter on screens that can do that.
+    pub hdr: bool,
     /// How fast W A S D move the view, in meters per second.
     pub camera_speed: Option<f32>,
     /// How much scrolling in the viewport does, compared with what is usual.

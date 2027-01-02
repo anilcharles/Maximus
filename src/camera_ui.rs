@@ -77,10 +77,23 @@ impl Editor {
         if menu_item(ui, "VSync", "", self.vsync, true) {
             self.vsync = !self.vsync;
         }
+        self.hdr_item(ui);
         self.camera_speeds(ui);
         let open = self.pictures.asks_size;
         if menu_item(ui, "High Resolution Screenshot…", "", open, true) {
             self.commands.push(Command::ShowScreenshot);
+        }
+    }
+
+    /// In several menus.
+    pub fn hdr_item(&mut self, ui: &mut Ui) {
+        let hint = if self.can_hdr {
+            ""
+        } else {
+            "Not on this screen"
+        };
+        if menu_item(ui, "HDR", hint, self.hdr && self.can_hdr, self.can_hdr) {
+            self.hdr = !self.hdr;
         }
     }
 

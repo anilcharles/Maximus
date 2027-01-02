@@ -63,6 +63,8 @@ pub struct Choices {
     pub stick_speed: u32,
     pub stick_inverted: bool,
     pub no_vsync: bool,
+    /// On screens that can do it.
+    pub hdr: bool,
 }
 
 impl Default for Choices {
@@ -76,6 +78,7 @@ impl Default for Choices {
             stick_speed: 100,
             stick_inverted: false,
             no_vsync: false,
+            hdr: false,
         }
     }
 }
@@ -127,6 +130,7 @@ enum Row {
     InvertStick,
     FullScreen,
     Vsync,
+    Hdr,
     Back,
     Again,
 }
@@ -329,6 +333,7 @@ impl Player {
                 Row::InvertStick,
                 Row::FullScreen,
                 Row::Vsync,
+                Row::Hdr,
                 Row::Back,
             ],
             _ => &[Row::Continue, Row::Settings, Row::Quit],
@@ -350,6 +355,7 @@ impl Player {
             Row::InvertStick => on(self.choices.stick_inverted),
             Row::FullScreen => on(!self.is_windowed()),
             Row::Vsync => on(!self.choices.no_vsync),
+            Row::Hdr => on(self.choices.hdr),
             _ => None,
         }
     }
@@ -369,6 +375,7 @@ impl Row {
             Self::InvertStick => "Invert Controller",
             Self::FullScreen => "Full Screen",
             Self::Vsync => "VSync",
+            Self::Hdr => "HDR",
             Self::Back => "Back",
             Self::Again => "Start Again",
         }
@@ -389,6 +396,7 @@ impl Editor {
     pub fn become_player(&mut self, player: Player) {
         self.settings = player.settings();
         self.vsync = !player.choices.no_vsync;
+        self.hdr = player.choices.hdr;
         self.full_window = true;
         self.show_frame_rate = false;
         self.show_grid = false;
@@ -560,6 +568,11 @@ impl Editor {
             Row::Vsync => {
                 player.choices.no_vsync = !player.choices.no_vsync;
                 self.vsync = !player.choices.no_vsync;
+                player.remember();
+            }
+            Row::Hdr => {
+                player.choices.hdr = !player.choices.hdr;
+                self.hdr = player.choices.hdr;
                 player.remember();
             }
         }

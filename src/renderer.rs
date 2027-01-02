@@ -228,6 +228,16 @@ struct Targets {
     grid: wgpu::BindGroup,
 }
 
+/// The same picture for a screen that gets brighter than the white of a page.
+struct Brighter {
+    /// The usual one that it is made with.
+    output: wgpu::TextureView,
+    picture: wgpu::TextureView,
+    white: f32,
+    tonemap: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
+}
+
 /// What makes a small picture large.
 enum Upscales {
     MetalFx(Upscaler),
@@ -310,6 +320,7 @@ struct Shared {
     /// Made when it is first needed.
     lens: Option<lens::Pipelines>,
     grid_pipeline: wgpu::RenderPipeline,
+    grid_layout: wgpu::BindGroupLayout,
     reflection_table: wgpu::TextureView,
     linear_sampler: wgpu::Sampler,
     /// Made when they are first needed.
@@ -383,6 +394,8 @@ pub struct Renderer {
     water_pipeline: Option<wgpu::RenderPipeline>,
     /// Made when there are some decals.
     decal_pipeline: Option<wgpu::RenderPipeline>,
+    /// Only for the window.
+    brighter: Option<Brighter>,
     /// The picture gets used to other light slowly. For the window, because everything else shows
     /// single pictures.
     pub takes_time: bool,
@@ -491,6 +504,9 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let depth = gfx::texture_kind(wgpu::TextureSampleType::Depth);
+        let uniform = gfx::buffer_kind(wgpu::BufferBindingType::Uniform);
+        let grid_layout = gfx::fragment_layout(device, &[(0, uniform), (1, depth)]);
         let visibility = Visibility::new(device, &frame_buffer, &data);
         let shadows = Shadows::new(
             device,
@@ -523,24 +539,9 @@ impl Renderer {
             lighting_pipeline: compute("lighting", include_str!("shaders/lighting.wgsl")),
             exposure: exposure::Pipelines::new(device),
             lens: None,
-            film: film::Pipelines::new(
-                device,
-                create_picture_pipeline(
-                    device,
-                    "tonemap",
-                    include_str!("shaders/tonemap.wgsl"),
-                    format.into(),
-                ),
-            ),
-            grid_pipeline: create_picture_pipeline(
-                device,
-                "grid",
-                include_str!("shaders/grid.wgsl"),
-                wgpu::ColorTargetState {
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    ..format.into()
-                },
-            ),
+            film: film::Pipelines::new(device, format),
+            grid_pipeline: create_grid_pipeline(device, &grid_layout, format),
+            grid_layout,
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             probes: None,
@@ -579,6 +580,7 @@ impl Renderer {
             water_pipeline: None,
             subsurface_pipeline: None,
             particles: None,
+            brighter: None,
             takes_time: false,
             measures: false,
             shown_at: None,
@@ -1385,10 +1387,11 @@ impl Renderer {
         } else {
             (Look::default(), 0.0)
         };
+        let white = self.brighter.as_ref().map_or(1.0, |one| one.white);
         [
             Vec4::new(look.bloom, look.contrast, look.saturation, look.vignette),
             look.balance().extend(look.grain),
-            Vec4::new(film_tone, 0.0, 0.0, 0.0),
+            Vec4::new(film_tone, white, 0.0, 0.0),
         ]
     }
 
@@ -1850,7 +1853,10 @@ impl Renderer {
         }
         self.tonemap(encoder, output, &mut profiler);
         if frame.grid {
-            self.draw_grid(encoder, output);
+            self.draw_grid(encoder, output, &self.shared.grid_pipeline);
+            if let Some(brighter) = self.brighter_than(output) {
+                self.draw_grid(encoder, &brighter.picture, &brighter.grid);
+            }
         }
         if let Some(profiler) = profiler {
             profiler.end_frame(encoder);
@@ -2310,26 +2316,71 @@ impl Renderer {
         }
         let film = &self.shared.film;
         let bindings = (picture.lit).prepare(&self.device, film, self.glows, encoder, profiler);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("tonemap"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            timestamp_writes: profiler.as_mut().map(|profiler| profiler.render("tonemap")),
-            ..Default::default()
-        });
-        pass.set_pipeline(&film.tonemap);
-        pass.set_bind_group(0, bindings, &[]);
-        pass.draw(0..3, 0..1);
+        let mut show = |pipeline, view, name: &'static str| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(name),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: profiler.as_mut().map(|profiler| profiler.render(name)),
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bindings, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        show(&film.tonemap, output, "tonemap");
+        if let Some(brighter) = self.brighter_than(output) {
+            show(&brighter.tonemap, &brighter.picture, "hdr picture");
+        }
     }
 
-    fn draw_grid(&self, encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
+    /// Everything that is drawn to `output` is also drawn to `picture`, as a screen shows it that gets
+    /// `white` times as bright as the white of a page. Without a picture, that ends.
+    pub fn show_brighter(
+        &mut self,
+        output: &wgpu::TextureView,
+        picture: Option<&wgpu::TextureView>,
+        white: f32,
+    ) {
+        let Some(picture) = picture else {
+            self.brighter = None;
+            return;
+        };
+        let (output, picture) = (output.clone(), picture.clone());
+        self.brighter = Some(match self.brighter.take() {
+            Some(known) => Brighter {
+                output,
+                picture,
+                white,
+                ..known
+            },
+            None => Brighter {
+                output,
+                picture,
+                white,
+                tonemap: self.shared.film.bright(&self.device),
+                grid: create_grid_pipeline(&self.device, &self.shared.grid_layout, HDR_FORMAT),
+            },
+        });
+    }
+
+    fn brighter_than(&self, output: &wgpu::TextureView) -> Option<&Brighter> {
+        (self.brighter.as_ref()).filter(|brighter| brighter.output == *output)
+    }
+
+    fn draw_grid(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("grid"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2343,7 +2394,7 @@ impl Renderer {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.shared.grid_pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.targets.grid, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -2501,7 +2552,7 @@ impl Targets {
         let tonemap = bind_tonemap(device, shared, &exposure, shown);
         let grid = gfx::bind(
             device,
-            &shared.grid_pipeline.get_bind_group_layout(0),
+            &shared.grid_layout,
             &[(0, frame_buffer.as_entire_binding()), (1, view(&depth))],
         );
         Self {
@@ -2905,35 +2956,17 @@ fn create_gbuffer_pipeline(
     })
 }
 
-/// Draws over the whole picture.
-fn create_picture_pipeline(
+fn create_grid_pipeline(
     device: &wgpu::Device,
-    name: &str,
-    source: &str,
-    target: wgpu::ColorTargetState,
+    layout: &wgpu::BindGroupLayout,
+    format: Format,
 ) -> wgpu::RenderPipeline {
-    let module = &gfx::shader(device, name, source);
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(name),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(target)],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+    let source = include_str!("shaders/grid.wgsl");
+    let target = wgpu::ColorTargetState {
+        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        ..format.into()
+    };
+    gfx::picture_pipeline(device, "grid", source, "fs_main", layout, target)
 }
 
 fn bind_tonemap(
@@ -5418,6 +5451,85 @@ mod tests {
         assert!(with(&|look| look.vignette = 1.0) < plain);
         assert!((with(&|look| look.temperature = 0.3) - plain).abs() < 5.0);
         assert!((with(&|look| look.grain = 1.0) - plain).abs() < 3.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_bright_screen_only_changes_what_is_bright() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 2;
+        let canvas = Canvas::new(&gpu, size);
+        let usage = Usage::RENDER_ATTACHMENT | Usage::COPY_SRC;
+        let bright = gfx::texture(&gpu.device, "bright", size.into(), HDR_FORMAT, usage);
+        for (name, film_tone) in [("night", false), ("night", true), ("outdoor", false)] {
+            let mut scene = crate::scenes::by_name(name).unwrap();
+            let sky = scene.sky.clone();
+            scene.sky = Arc::new(move |time| {
+                let mut sky = sky(time);
+                sky.look.film_tone = film_tone;
+                sky
+            });
+            let camera = (scene.path)(4.5);
+            let mut renderer = Renderer::new(&gpu, scene, picture::FORMAT, size);
+            let frame = Frame {
+                camera,
+                settings: Settings::parse("high").unwrap(),
+                ..frame(&renderer, 0.0)
+            };
+            renderer.draw_settled(&canvas.view, &frame);
+            let first = canvas.read(&gpu).unwrap();
+            renderer.draw_settled(&canvas.view, &frame);
+            let usual = canvas.read(&gpu).unwrap();
+            let drift = usual.difference(&first);
+            // The same once more, because upscaling and exposure go on with every frame.
+            let mut look = |white| {
+                renderer.show_brighter(&canvas.view, Some(&bright), white);
+                renderer.draw_settled(&canvas.view, &frame);
+                let again = canvas.read(&gpu).unwrap();
+                let changed = again.difference(&usual);
+                println!("{name}: {changed}, and {drift} by itself");
+                assert!(changed < drift + 0.5, "{name}: the usual picture changed");
+                let (row, bytes) =
+                    Picture::read_rows(&gpu, bright.texture(), UVec2::ZERO, size).unwrap();
+                let pixels: Vec<f32> = bytes
+                    .chunks(row as usize)
+                    .flat_map(|row| row[..size.x as usize * 8].as_chunks::<8>().0)
+                    .flat_map(|pixel| {
+                        [0, 2, 4]
+                            .map(|at| half::f16::from_le_bytes([pixel[at], pixel[at + 1]]).to_f32())
+                    })
+                    .collect();
+                let most = pixels.iter().copied().fold(0.0, f32::max);
+                let sums = (again.pixels().as_flattened().iter()).zip(&pixels).fold(
+                    [0.0, 0.0],
+                    |[sum, all], (a, b)| {
+                        // In the numbers of the usual picture.
+                        let shown =
+                            255.0_f32 * (1.055_f32 * b.max(0.0).powf(1.0 / 2.4) - 0.055).max(0.0);
+                        let counts = *a > 20 && *a < 170;
+                        match counts {
+                            true => [sum + (shown - f32::from(*a)).abs(), all + 1.0],
+                            false => [sum, all],
+                        }
+                    },
+                );
+                println!(
+                    "{name}, film {film_tone}, {white}: up to {most}, off by {}",
+                    sums[0] / sums[1]
+                );
+                (most, sums[0] / sums[1])
+            };
+            let (most, off) = look(1.0);
+            assert!(most <= 1.001 && off < 1.0, "{name}: {most}, {off}");
+            let (most, off) = look(4.0);
+            assert!(most <= 4.01 && off < 2.0, "{name}: {most}, {off}");
+            if name == "night" {
+                assert!(
+                    most > 2.0,
+                    "{name}: lamps only get {most} times as bright as white"
+                );
+            }
+        }
     }
 
     #[test]
