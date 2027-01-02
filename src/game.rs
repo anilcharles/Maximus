@@ -322,6 +322,8 @@ struct Host {
     memories: Memories,
     /// The scene that the game goes on in.
     goes_to: Option<usize>,
+    /// That is because of a saved game.
+    loads: bool,
     /// The objects from here on, and before the copies, are only there to be copied.
     models: std::ops::Range<usize>,
     /// Where the objects of the scene were at its start.
@@ -408,6 +410,7 @@ impl Module {
             stage: Stage::default(),
             memories: Memories::new(),
             goes_to: None,
+            loads: false,
             models: 0..0,
             placed: Vec::new(),
             writes: 0,
@@ -530,10 +533,14 @@ impl Game {
         let screens = host.document.screens.clone();
         for part in screens.iter().flat_map(|screen| screen.all_parts()) {
             if let Some((name, start)) = part.sets()
-                && !host.memories.contains_key(name)
                 && has_room(&host.memories, name, &start)
             {
-                host.memories.insert(name.into(), start);
+                let saves = stage.saves.get();
+                let kept = saves.values().get(name).filter(|_| part.keeps());
+                match kept {
+                    Some(kept) => drop(host.memories.insert(name.into(), kept.clone())),
+                    None => drop(host.memories.entry(name.into()).or_insert(start)),
+                }
             }
         }
         host.stage = stage;
@@ -622,6 +629,11 @@ impl Game {
     }
 
     /// The place of the scene that a script wants to go to, and what is remembered there.
+    /// If a script goes on with a saved game.
+    pub fn loads(&self) -> bool {
+        self.host().loads
+    }
+
     pub fn goes_to(&self) -> Option<(usize, Memories)> {
         Some((self.host().goes_to?, self.host().memories.clone()))
     }
@@ -802,9 +814,15 @@ impl Game {
         &self.host().memories
     }
 
-    /// A value that a player set in a screen. One too many is left out.
-    pub fn set_memory(&mut self, name: &str, value: String) {
+    /// A value that a player set in a screen, maybe for every game. One too many is left out.
+    pub fn set_memory(&mut self, name: &str, value: String, keeps: bool) {
         let host = self.host_mut();
+        if keeps {
+            let mut saves = host.stage.saves.get();
+            if has_room(saves.values(), name, &value) {
+                saves.keep(name.into(), value.clone());
+            }
+        }
         if has_room(&host.memories, name, &value) {
             host.memories.insert(name.into(), value);
         }
@@ -986,7 +1004,7 @@ impl Host {
                 );
                 self.stage.find(game).ok_or(text).map(|place| {
                     self.memories = game.values.clone();
-                    self.goes_to = Some(place);
+                    (self.goes_to, self.loads) = (Some(place), true);
                 })
             }
             2 => saves.delete(name),

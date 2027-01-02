@@ -43,6 +43,8 @@ const QUICKNESS: f32 = 16.0;
 /// A screen that is open in the game.
 struct Open {
     screen: Arc<ScreenAsset>,
+    /// It has buttons that are seen now.
+    asks: bool,
     /// When it was opened, or when it was closed if it still fades.
     since: f64,
     motion: RefCell<Motion>,
@@ -102,8 +104,8 @@ pub struct Overlay {
     takes: bool,
     /// What goes back to the game afterwards: the mouse, and flying without scripts.
     gives_back: [bool; 2],
-    /// A new game in the scene that has the main menu doesn't begin with it.
-    skips_menus: bool,
+    /// The next scene doesn't begin with its main menu, because the game goes on or begins right away.
+    pub skips_menus: bool,
     /// Code opened one that isn't there, which is said once.
     said: bool,
     /// Goes on while the game waits, in seconds.
@@ -111,9 +113,11 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// The one with buttons that is in front.
+    /// The one with buttons that is in front. What is hidden by another one doesn't count.
     fn front(&self) -> Option<usize> {
-        (self.open.iter()).rposition(|open| open.screen.has_buttons())
+        let first = self.alone().unwrap_or(0);
+        let front = self.open.iter().rposition(|open| open.asks);
+        front.filter(|front| *front >= first)
     }
 
     /// Call for every frame.
@@ -171,6 +175,7 @@ impl Overlay {
         self.open.retain(|open| open.screen.id != screen.id);
         self.leaving.retain(|open| open.screen.id != screen.id);
         self.open.push(Open {
+            asks: screen.has_buttons(),
             since: self.clock,
             motion: RefCell::default(),
             screen,
@@ -549,7 +554,10 @@ impl Editor {
     /// What the scripts remember, for the texts and bars of screens.
     fn remembered(&self, name: &str) -> Option<String> {
         let known = self.game.as_ref().map(|game| game.memories());
-        known.unwrap_or(&self.overlay.values).get(name).cloned()
+        let known = known.unwrap_or(&self.overlay.values).get(name).cloned();
+        // Without scripts, nothing else reads what is kept.
+        let kept = || self.saves().get().values().get(name).cloned();
+        known.or_else(|| self.game.is_none().then(kept).flatten())
     }
 
     /// Takes over what a player set. Scripts can read it, and are told with the name of the part.
@@ -560,22 +568,21 @@ impl Editor {
         }
         match &mut self.game {
             Some(game) => {
-                game.set_memory(name, value);
+                game.set_memory(name, value, part.keeps());
                 game.press(&mut self.physics, &screen.name, &part.name);
             }
-            None => drop(self.overlay.values.insert(name.into(), value)),
+            None => {
+                if part.keeps() {
+                    let saves = self.saves();
+                    let mut saves = saves.get();
+                    saves.keep(name.into(), value.clone());
+                    if let Err(error) = saves.write_values(true) {
+                        log::warn!("{error}");
+                    }
+                }
+                self.overlay.values.insert(name.into(), value);
+            }
         }
-    }
-
-    /// Everything that players can set in this project, as it is now.
-    fn settings_of_screens(&self) -> Memories {
-        let screens = self.document.screens.iter();
-        let parts = screens.flat_map(|screen| screen.all_parts());
-        let set = parts.filter_map(|part| {
-            let (name, _) = part.sets()?;
-            Some((name.to_string(), self.remembered(name)?))
-        });
-        set.collect()
     }
 
     /// Where a point over an object of the game is in the picture, from 0 to 1.
@@ -604,14 +611,12 @@ impl Editor {
             return;
         }
         let scene = self.scene_number(self.scenes.place());
-        // Menus are in front of health bars.
+        // A game that goes on needs no menu that stops it. Menus are in front of health bars.
         let (menus, others): (Vec<_>, Vec<_>) = (self.document.screens.iter())
             .filter(|screen| screen.opens_with(scene))
+            .filter(|screen| !(skips && screen.pauses && screen.has_buttons()))
             .partition(|screen| screen.has_buttons());
-        for screen in others
-            .into_iter()
-            .chain(menus.into_iter().filter(|_| !skips))
-        {
+        for screen in others.into_iter().chain(menus) {
             self.overlay.show(screen.clone());
         }
         self.share_input();
@@ -626,6 +631,15 @@ impl Editor {
 
     /// Gives the mouse and the keys to the screen in front, or back to the game.
     fn share_input(&mut self) {
+        let asks: Vec<bool> = (self.overlay.open.iter())
+            .map(|open| {
+                open.screen
+                    .shows_buttons(&|name: &str| self.remembered(name))
+            })
+            .collect();
+        for (open, asks) in self.overlay.open.iter_mut().zip(asks) {
+            open.asks = asks;
+        }
         let takes = self.overlay.front().is_some() && self.play != Play::Stopped;
         if takes == self.overlay.takes {
             return;
@@ -737,7 +751,7 @@ impl Editor {
         };
         let is_open = self.overlay.open.iter().any(|open| open.screen.id == id);
         if is_open {
-            self.close_screen_in_game(id);
+            self.dismiss_screen(id);
         } else if self.overlay.takes {
             // Another menu is in front.
             return false;
@@ -750,8 +764,10 @@ impl Editor {
     /// In the editor, Esc closes what is over the game. At menus and the pause menu, it stops the game.
     pub fn esc_closes_screen(&self) -> bool {
         let front = self.overlay.front().filter(|_| self.is_screen_asking());
-        let opens = front.map(|front| &self.overlay.open[front].screen.opens);
-        opens.is_some_and(|opens| matches!(opens, Opens::WithKeys(_) | Opens::ByCode))
+        let screen = front.map(|front| &self.overlay.open[front].screen);
+        screen.is_some_and(|screen| {
+            !screen.stays && matches!(screen.opens, Opens::WithKeys(_) | Opens::ByCode)
+        })
     }
 
     /// Closes the screen in front. One that was there from the start of the scene stays.
@@ -760,11 +776,20 @@ impl Editor {
             return false;
         };
         let screen = &self.overlay.open[front].screen;
-        if matches!(screen.opens, Opens::WithScenes(_)) {
+        if screen.stays || matches!(screen.opens, Opens::WithScenes(_)) {
             return false;
         }
-        self.close_screen_in_game(screen.id);
+        self.dismiss_screen(screen.id);
         true
+    }
+
+    /// Closes what a player doesn't want any more, and tells the scripts.
+    fn dismiss_screen(&mut self, id: u32) {
+        let screen = self.document.screen(id).cloned();
+        self.close_screen_in_game(id);
+        if let (Some(screen), Some(game)) = (screen, &mut self.game) {
+            game.press(&mut self.physics, &screen.name, "Esc");
+        }
     }
 
     /// A key or a button of a controller for the screen in front.
@@ -891,8 +916,7 @@ impl Editor {
             Act::NewGame(scene) => {
                 let place = self.scene_after(*scene);
                 self.overlay.skips_menus = place == self.scenes.place();
-                // What was set with sliders and switches stays for the next game.
-                self.go_to_scene(place, self.settings_of_screens());
+                self.go_to_scene(place, Memories::new());
             }
             Act::GoToScene(scene) => {
                 let memories = self.game.as_ref().map(|game| game.memories().clone());
@@ -945,7 +969,10 @@ impl Editor {
         let Some(game) = game.cloned() else { return };
         drop(saves);
         match self.stage(Memories::new()).find(&game) {
-            Some(place) => self.go_to_scene(place, game.values),
+            Some(place) => {
+                self.overlay.skips_menus = true;
+                self.go_to_scene(place, game.values);
+            }
             None => self.say(
                 Level::Warning,
                 format!("The scene {} of {} is gone.", game.scene, game.name),
@@ -959,6 +986,8 @@ impl Editor {
         {
             return;
         }
+        // What is seen can have changed.
+        self.share_input();
         let (front, asks) = (self.overlay.front(), self.is_screen_asking());
         let now = self.screen_clock();
         let has_saved = front.is_some() && !self.saves().get().is_empty();
@@ -1211,8 +1240,57 @@ mod tests {
         editor.overlay.go_on(0.3);
         draw(&mut editor, &context, Vec::new());
         assert!(editor.overlay.leaving.is_empty());
-        // A new game keeps what was set.
-        assert_eq!(editor.settings_of_screens()["volume"], "90");
+        // It is there again in every game.
+        editor.run_now(Command::Stop);
+        editor.run_now(Command::Play);
+        assert_eq!(value(&editor, "volume").unwrap(), "90");
+    }
+
+    #[test]
+    fn only_what_is_seen_takes_the_keys() {
+        let mut editor = Editor::new(None, None);
+        let mut talk = ScreenAsset::ready_made(3, "", 0);
+        talk.name = "Talk".into();
+        talk.opens = Opens::WithScenes(Vec::new());
+        let mut answer = Part::new(4);
+        answer.only_if = "talks".into();
+        talk.put(answer, None, 0);
+        let mut over = ScreenAsset::ready_made(3, "", 0);
+        (over.name, over.alone) = ("Over".into(), true);
+        let mut question = ScreenAsset::ready_made(3, "", 0);
+        (question.name, question.stays) = ("Question".into(), true);
+        question.put(Part::new(4), None, 0);
+        for screen in [talk, over, question] {
+            editor.run_now(Command::Screen(ScreenAct::Add(screen.into())));
+        }
+        editor.run_now(Command::Play);
+        assert!(editor.overlay.has_any() && !editor.is_screen_asking());
+        editor.overlay.values.insert("talks".into(), "1".into());
+        editor.share_input();
+        assert!(editor.is_screen_asking());
+        // Another one hides it.
+        let id = |editor: &Editor, name: &str| {
+            let mut screens = editor.document.screens.iter();
+            screens.find(|screen| screen.name == name).unwrap().id
+        };
+        let over = id(&editor, "Over");
+        editor.open_screen_in_game(over);
+        assert!(!editor.is_screen_asking());
+        // One that needs an answer can't be left.
+        let question = id(&editor, "Question");
+        editor.open_screen_in_game(question);
+        assert!(editor.is_screen_asking() && !editor.leave_screen());
+        assert!(!editor.esc_closes_screen());
+        // After a saved game was loaded, or after dying, no menu is in the way.
+        let scene = editor.scene_number(0);
+        let mut menu = ScreenAsset::ready_made(0, "", scene);
+        menu.id = 99;
+        editor.document.screens.push(Arc::new(menu));
+        editor.begin_screens();
+        assert_eq!(editor.overlay.names(), ["Talk", "Main Menu"]);
+        editor.overlay.skips_menus = true;
+        editor.begin_screens();
+        assert_eq!(editor.overlay.names(), ["Talk"]);
     }
 
     #[test]

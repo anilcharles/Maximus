@@ -509,6 +509,7 @@ impl Editor {
         }
         let (restarts, quits, error) = (game.restarts(), game.quits(), game.take_error());
         let goes_to = game.goes_to();
+        let loads = game.loads();
         let game_goes_on = !restarts && !quits && error.is_none() && goes_to.is_none();
         let written = game.stage().saves.get().write_values(false);
         for (level, text) in game.take_said() {
@@ -525,8 +526,11 @@ impl Editor {
         } else if quits {
             self.game_quits();
         } else if let Some((place, memories)) = goes_to {
+            self.overlay.skips_menus = loads;
             self.go_to_scene(place, memories);
         } else if restarts {
+            // Nobody wants the main menu each time they die.
+            self.overlay.skips_menus = true;
             self.restart_game();
         }
         if game_goes_on {

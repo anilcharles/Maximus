@@ -924,6 +924,7 @@ impl Editor {
                         to,
                         step,
                         start,
+                        keeps,
                         color,
                         normal,
                         chosen,
@@ -939,6 +940,7 @@ impl Editor {
                         if *step <= 0.0 {
                             *step = 1.0;
                         }
+                        keeps_row(ui, keeps);
                         paint_row(ui, "Color", color);
                     });
                     self.control_looks(ui, normal, chosen);
@@ -947,6 +949,7 @@ impl Editor {
                     let Switch {
                         value,
                         start,
+                        keeps,
                         color,
                         normal,
                         chosen,
@@ -954,6 +957,7 @@ impl Editor {
                     section(ui, "Switch", |ui| {
                         name_row(ui, "Sets", value, SETS);
                         wide_flag(ui, "On at first", NAMES, start, false);
+                        keeps_row(ui, keeps);
                         paint_row(ui, "Color", color);
                     });
                     self.control_looks(ui, normal, chosen);
@@ -1106,8 +1110,13 @@ impl Editor {
             }
         });
         section(ui, "The Game Behind It", |ui| {
+            let mut closes = !screen.stays;
             wide_flag(ui, "Waits", NAMES, &mut screen.pauses, false);
             wide_flag(ui, "Hides others", NAMES, &mut screen.alone, false);
+            if !matches!(screen.opens, Opens::WithScenes(_)) && screen.has_buttons() {
+                wide_flag(ui, "Esc closes", NAMES, &mut closes, true);
+                screen.stays = !closes;
+            }
             wide_number(
                 ui,
                 "Darker",
@@ -1567,6 +1576,15 @@ fn length(ui: &mut Ui, name: &str, value: &mut f32, least: f32, most: f32) {
         // More than the bar shows can still be typed elsewhere and must not be lost here.
         value_bar(ui, value, least..=most.max(*value), false, "", None).on_hover_text(BAR_HINT);
     });
+}
+
+fn keeps_row(ui: &mut Ui, keeps: &mut bool) {
+    wide_flag(ui, "For all games", NAMES, keeps, true);
+    if !*keeps {
+        ui.label(soft(
+            "It belongs to each saved game, and a new game begins without it.",
+        ));
+    }
 }
 
 /// What the field for the value of a slider or a switch says.

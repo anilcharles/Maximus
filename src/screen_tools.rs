@@ -56,6 +56,8 @@ struct ScreenChange {
     pauses: Option<bool>,
     /// Other screens, and the text that scripts show, aren't seen while it is open.
     hides_others: Option<bool>,
+    /// Esc, and B on a controller, don't close it, because it needs an answer.
+    needs_answer: Option<bool>,
     /// How much darker the game behind it is, from 0 to 1.
     darkens: Option<f32>,
     /// How long it takes to appear and to go, in seconds from 0 to 5.
@@ -95,8 +97,8 @@ struct PartChange {
     /// (as a text), act, and normal, chosen and pressed, each with look and text_color. act is nothing, back,
     /// continue, saved_games, settings, quit, {"open_screen": a name}, {"new_game": a scene or null for the next
     /// one} or {"go_to_scene": the same}. Scripts are told about every button with game.pressed.
-    /// A slider has value (the remembered value that players set), from, to, step, start, color, normal and chosen (looks).
-    /// A switch has value (1 or 0), start, color, normal and chosen. Scripts are told when they change, too.
+    /// A slider has value (the remembered value that players set), from, to, step, start, keeps (true if it is the same in all saved games), color, normal and chosen (looks).
+    /// A switch has value (1 or 0), start, keeps, color, normal and chosen. Scripts are told when they change, too.
     #[serde(default)]
     set: JsonObject,
     /// Takes it away, with what is in it.
@@ -447,6 +449,7 @@ fn whole_screen(editor: &Editor, screen: &ScreenAsset) -> Value {
         "opens": shown_opens(editor, &screen.opens),
         "pauses": screen.pauses,
         "hides_others": screen.alone,
+        "needs_answer": screen.stays,
         "darkens": shown(&screen.darkens),
         "fades": shown(&screen.fades),
         "choose_sound": sound(screen.choose_sound),
@@ -492,6 +495,7 @@ pub fn change_screens(editor: &mut Editor, given: ChangeScreens) -> Result<Outco
             }
             screen.pauses = change.pauses.unwrap_or(screen.pauses);
             screen.alone = change.hides_others.unwrap_or(screen.alone);
+            screen.stays = change.needs_answer.unwrap_or(screen.stays);
             screen.darkens = change.darkens.unwrap_or(screen.darkens);
             screen.fades = change.fades.unwrap_or(screen.fades);
             let sound = |name: Option<String>| match name {

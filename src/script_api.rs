@@ -1538,6 +1538,7 @@ pub trait Game {
 
     /// When a button of a screen is pressed, or a slider or a switch is changed, also while the game waits.
     /// Both are names. What a slider or a switch is set to is a remembered value: `recall`.
+    /// `"Esc"` is the button if the player closed the screen.
     #[allow(unused_variables)]
     fn pressed(&mut self, screen: &str, button: &str) {}
 }

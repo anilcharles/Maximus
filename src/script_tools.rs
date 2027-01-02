@@ -311,7 +311,7 @@ pub fn play_ahead(
                     if let Some((name, _)) = part.and_then(|part| part.sets())
                         && let Some(value) = &press.value
                     {
-                        game.set_memory(name, value.clone());
+                        game.set_memory(name, value.clone(), false);
                     }
                     game.press(&mut ahead.physics, &press.screen, &press.button);
                 }

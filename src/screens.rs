@@ -364,6 +364,8 @@ pub struct Slider {
     pub step: f32,
     /// What it is until a player or a script changes it.
     pub start: f32,
+    /// What a player sets belongs to no saved game: it is there again in every game, also after closing it.
+    pub keeps: bool,
     pub color: Paint,
     /// What is behind it, also while it is chosen.
     pub normal: Look,
@@ -378,6 +380,8 @@ pub struct Switch {
     pub value: String,
     /// If it is on until a player or a script changes it.
     pub start: bool,
+    /// As for a slider.
+    pub keeps: bool,
     pub color: Paint,
     pub normal: Look,
     pub chosen: Look,
@@ -407,6 +411,7 @@ impl Default for Slider {
             to: 100.0,
             step: 5.0,
             start: 50.0,
+            keeps: true,
             color: Paint::WHITE,
             normal,
             chosen,
@@ -420,6 +425,7 @@ impl Default for Switch {
         Self {
             value: "subtitles".into(),
             start: false,
+            keeps: true,
             color: Paint::WHITE,
             normal,
             chosen,
@@ -629,6 +635,15 @@ impl Part {
         (!name.is_empty()).then_some((name, start))
     }
 
+    /// If what it sets is there in every game.
+    pub fn keeps(&self) -> bool {
+        match &self.kind {
+            Kind::Slider(own) => own.keeps,
+            Kind::Switch(own) => own.keeps,
+            _ => false,
+        }
+    }
+
     fn order(&self) -> Option<Order> {
         match &self.kind {
             Kind::Panel { order, .. } => Some(*order),
@@ -666,6 +681,9 @@ pub struct ScreenAsset {
     /// Other screens, and the text that scripts show, aren't seen while it is open.
     #[serde(default)]
     pub alone: bool,
+    /// Esc, and B on a controller, don't close it, because it needs an answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
     /// How much darker what is behind it gets, from 0 to 1.
     #[serde(default)]
     pub darkens: f32,
@@ -754,6 +772,7 @@ impl ScreenAsset {
             opens: Opens::ByCode,
             pauses: false,
             alone: false,
+            stays: false,
             darkens: 0.0,
             fades: 0.0,
             choose_sound: None,
@@ -958,6 +977,15 @@ impl ScreenAsset {
     /// If it has something to press, which needs the mouse or the keys.
     pub fn has_buttons(&self) -> bool {
         self.all_parts().iter().any(|part| part.is_control())
+    }
+
+    /// If one of those can be seen now.
+    pub fn shows_buttons(&self, values: &dyn Values) -> bool {
+        fn any(parts: &[Part], values: &dyn Values) -> bool {
+            let mut seen = parts.iter().filter(|part| is_there(part, values));
+            seen.any(|part| part.is_control() || any(&part.parts, values))
+        }
+        any(&self.parts, values)
     }
 
     /// The sounds for choosing and pressing.
