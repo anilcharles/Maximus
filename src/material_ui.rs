@@ -1354,6 +1354,7 @@ impl Editor {
             Asset::Code(id) => self.code_inspector(ui, id, rename),
             Asset::Group(id) => self.group_inspector(ui, id, rename),
             Asset::Sound(id) => self.sound_inspector(ui, id, rename),
+            Asset::Screen(id) => self.screen_inspector(ui, id, rename),
             Asset::Attenuation(id) => self.attenuation_inspector(ui, id, rename),
             Asset::Reusable(id) => self.reusable_inspector(ui, id, rename),
             Asset::Material(id) => {
@@ -1657,7 +1658,7 @@ impl Editor {
             }
             // See `drop_code`, `drop_reusable` and `drop_sound`.
             (Asset::Code(_) | Asset::Reusable(_) | Asset::Sound(_) | Asset::Attenuation(_), _)
-            | (Asset::Group(_), _)
+            | (Asset::Group(_) | Asset::Screen(_), _)
             | (_, None) => {}
         }
     }

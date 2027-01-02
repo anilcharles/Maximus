@@ -222,6 +222,15 @@ pub const ERROR: Icon = Icon(
 pub const EMPTY: Icon = Icon("");
 pub const IMAGE: Icon = Icon("M2 3L14 3L14 13L2 13ZM2 11L6 7L9 10L11 8L14 11M10.2 5.8L10.3 5.8");
 pub const CODE: Icon = Icon("M5.2 4.2L1.6 8L5.2 11.8M10.8 4.2L14.4 8L10.8 11.8M9.1 3L6.9 13");
+/// What players see over the game, and its parts.
+pub const SCREEN: Icon =
+    Icon("M1.8 3L14.2 3L14.2 11L1.8 11ZM5.5 13.5L10.5 13.5M4.5 5.8L8 5.8M4.5 8.2L10 8.2");
+pub const PANEL: Icon = Icon("M2 3L14 3L14 13L2 13ZM2 6L14 6M6.5 6L6.5 13");
+pub const LETTER: Icon = Icon("M3.5 5L3.5 3L12.5 3L12.5 5M8 3L8 13M6 13L10 13");
+pub const BAR: Icon = Icon("M1.8 6L14.2 6L14.2 10L1.8 10ZM8.5 6L8.5 10");
+pub const BUTTON: Icon = Icon("M1.8 4.5L14.2 4.5L14.2 11.5L1.8 11.5ZM5.5 8L10.5 8");
+pub const SLIDER: Icon = Icon("M1.8 6.5L14.2 6.5L14.2 9.5L1.8 9.5ZM1.8 8L9 8M9 4L9 12");
+pub const SWITCH: Icon = Icon("M3 3L13 3L13 13L3 13ZM5.5 8L7.3 10L10.7 6");
 pub const MATERIAL: Icon = Icon(
     "M2.3 8C2.3 4.85 4.85 2.3 8 2.3C11.15 2.3 13.7 4.85 13.7 8 \
      C13.7 11.15 11.15 13.7 8 13.7C4.85 13.7 2.3 11.15 2.3 8ZM5 7.2 \

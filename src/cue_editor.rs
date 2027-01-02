@@ -398,6 +398,7 @@ impl Editor {
         self.editing = None;
         self.materials.shown = None;
         self.codes.shown = None;
+        self.screens.shown = None;
         let tabs = &mut self.cues;
         if !tabs.open.contains(&id) {
             tabs.open.push(id);

@@ -57,6 +57,8 @@ use crate::{
     scene::Scene,
     scene_tabs::{SceneAct, SceneTabs},
     scenes,
+    screen_play::Overlay,
+    screen_ui::{ScreenAct, ScreenTabs},
     scripts::Builds,
     settings::{PRESETS, Settings},
     solid::MOST_POINTS,
@@ -186,6 +188,8 @@ pub enum Command {
     Folder(FolderAct),
     /// Something for the code files, or for the scripts of objects.
     Code(CodeAct),
+    /// Something for the screens of the assets.
+    Screen(ScreenAct),
     /// Something for the sounds and attenuations of the assets.
     Sound(SoundAct),
     Mixer(MixerAct),
@@ -644,6 +648,9 @@ pub struct Editor {
     pub materials: MaterialTabs,
     pub codes: CodeTabs,
     pub cues: CueTabs,
+    pub screens: ScreenTabs,
+    /// The screens over the game that plays.
+    pub overlay: Overlay,
     /// Compiles the code files.
     pub builds: Builds,
     /// What is heard while the scene plays.
@@ -815,6 +822,8 @@ impl Editor {
             materials: MaterialTabs::default(),
             codes: CodeTabs::default(),
             cues: CueTabs::default(),
+            screens: ScreenTabs::default(),
+            overlay: Overlay::default(),
             builds: Builds::default(),
             hearing: Hearing::default(),
             sound_facts: SoundFacts::default(),
@@ -915,9 +924,10 @@ impl Editor {
         self.materials.shown.is_some() && !self.full_window
     }
 
-    /// True if a material, code, a Sound Cue, a synth or music is where the viewport is.
+    /// True if a material, code, a screen, a Sound Cue, a synth or music is where the viewport is.
     pub fn is_tab_open(&self) -> bool {
-        let other = self.codes.shown.is_some() || self.cues.shown.is_some();
+        let other =
+            self.codes.shown.is_some() || self.cues.shown.is_some() || self.screens.shown.is_some();
         self.is_material_open() || other && !self.full_window
     }
 
@@ -926,6 +936,7 @@ impl Editor {
         self.materials.shown = None;
         self.codes.shown = None;
         self.cues.shown = None;
+        self.screens.shown = None;
     }
 
     /// False if something else is in its place.
@@ -1228,11 +1239,13 @@ impl Editor {
         let shown = self.materials.shown.take();
         let code = self.codes.shown.take();
         let cue = self.cues.shown.take();
+        let screen = self.screens.shown.take();
         let asset = self.materials.asset.take();
         self.run_now(command);
         self.materials.shown = shown;
         self.codes.shown = code;
         self.cues.shown = cue;
+        self.screens.shown = screen;
         self.materials.asset = asset.filter(|_| !selects);
     }
 
@@ -1287,6 +1300,7 @@ impl Editor {
                 self.materials = MaterialTabs::default();
                 self.codes = CodeTabs::default();
                 self.cues = CueTabs::default();
+                self.screens = ScreenTabs::default();
                 self.scenes = SceneTabs::default();
                 self.leave_cameras();
                 self.example = Some(name);
@@ -1339,6 +1353,7 @@ impl Editor {
             Command::ShowSettings(page) => self.settings_page = Some(page),
             Command::Focus if self.materials.shown.is_some() => self.fit_graph(),
             Command::Focus if self.cues.shown.is_some() => self.fit_cue(),
+            Command::Focus if self.screens.shown.is_some() => self.screens.view = None,
             // What they are for can't be seen behind code.
             Command::Focus | Command::Select(None) if self.codes.shown.is_some() => {}
             Command::Focus => self.focus(),
@@ -1383,6 +1398,7 @@ impl Editor {
                 self.materials.nodes.clear();
             }
             Command::Select(None) if self.cues.shown.is_some() => self.cues.nodes.clear(),
+            Command::Select(None) if self.screens.shown.is_some() => self.screens.leave_part(),
             Command::Pilot(None) => self.stop_piloting(),
             Command::ExactView => self.pilot.is_wide = !self.pilot.is_wide,
             Command::Thirds => self.pilot.thirds = !self.pilot.thirds,
@@ -1515,6 +1531,7 @@ impl Editor {
             }
             Command::Material(act) => self.run_act(act),
             Command::Sound(act) => self.run_sound_act(act),
+            Command::Screen(act) => self.run_screen_act(act),
             Command::Folder(act) => {
                 // A shut folder stays shut under its new name.
                 let shut = match &act {
@@ -1535,9 +1552,16 @@ impl Editor {
             Command::Reuse(act) => self.run_reuse_act(act),
             Command::Duplicate | Command::Delete | Command::SelectAll
                 if self.codes.shown.is_some() => {}
+            Command::CopyNodes if self.screens.shown.is_some() => {
+                return self.copy_part().map(Request::Copy);
+            }
             Command::CopyNodes if self.cues.shown.is_some() => {
                 return self.copy_cue_nodes().map(Request::Copy);
             }
+            Command::Duplicate if self.screens.shown.is_some() => self.duplicate_part(),
+            Command::Delete if self.screens.shown.is_some() => self.delete_part(),
+            Command::Rename if self.screens.shown.is_some() => self.screens.rename = true,
+            Command::SelectAll if self.screens.shown.is_some() => {}
             Command::Duplicate if self.cues.shown.is_some() => self.duplicate_cue_nodes(),
             Command::Delete if self.cues.shown.is_some() => self.remove_cue_nodes(),
             Command::Rename if self.cues.shown.is_some() => self.cues.rename = true,
@@ -1551,6 +1575,7 @@ impl Editor {
                 Some(Asset::Material(id)) => self.run_act(Act::Duplicate(id)),
                 Some(Asset::Code(id)) => self.run_code_act(CodeAct::Duplicate(id)),
                 Some(Asset::Sound(id)) => self.run_sound_act(SoundAct::Duplicate(id)),
+                Some(Asset::Screen(id)) => self.run_screen_act(ScreenAct::Duplicate(id)),
                 Some(Asset::Attenuation(id)) => {
                     self.run_sound_act(SoundAct::DuplicateAttenuation(id));
                 }
@@ -1563,6 +1588,7 @@ impl Editor {
                 Some(Asset::File(id)) => self.file_act(FileAct::Delete(id)),
                 Some(Asset::Code(id)) => self.run_code_act(CodeAct::Delete(id)),
                 Some(Asset::Sound(id)) => self.run_sound_act(SoundAct::Delete(id)),
+                Some(Asset::Screen(id)) => self.run_screen_act(ScreenAct::Delete(id)),
                 Some(Asset::Attenuation(id)) => {
                     self.run_sound_act(SoundAct::DeleteAttenuation(id));
                 }
@@ -1679,6 +1705,7 @@ impl Editor {
 
     /// Plays the scene that is open. Scripts remember this from the scenes before it.
     pub fn start_with(&mut self, full_window: bool, memories: Memories) {
+        let is_new = self.play == Play::Stopped;
         if self.play == Play::Stopped {
             let game = match self.prepare_game(full_window, memories) {
                 Ok(game) => game,
@@ -1725,6 +1752,9 @@ impl Editor {
         // With scripts, the keys and the mouse are for the game.
         self.flying = full_window && self.game.is_none();
         self.grabbed = full_window && self.game.is_some();
+        if is_new {
+            self.begin_screens();
+        }
     }
 
     /// How the scene is drawn now.
@@ -1807,6 +1837,7 @@ impl Editor {
         self.play = Play::Stopped;
         self.changed |= self.physics.take().is_some() || self.game.is_some();
         self.game = None;
+        self.end_screens();
         self.hearing.clear();
         self.grabbed = false;
         self.waits_to_play = None;
@@ -1818,6 +1849,9 @@ impl Editor {
 
     /// Ends flying with the mouse. Without the editor around it, that also ends playing.
     pub fn stop_flying(&mut self) {
+        if self.full_window && self.open_pause_screen() {
+            return;
+        }
         self.flying = false;
         if self.full_window {
             self.stop();
@@ -1983,6 +2017,7 @@ impl Editor {
         self.materials.check(&self.document);
         self.codes.check(&self.document);
         self.cues.check(&self.document);
+        self.screens.check(&self.document);
         self.changed = true;
     }
 
@@ -2034,6 +2069,7 @@ impl Editor {
         self.timeline = Timeline::default();
         self.materials = MaterialTabs::default();
         self.codes = CodeTabs::default();
+        self.screens = ScreenTabs::default();
         self.cues = CueTabs::default();
         self.hearing.forget_preview();
         self.leave_cameras();
@@ -2728,6 +2764,9 @@ impl Editor {
             if in_graph && self.graph_shortcut(event) || in_cue && self.cue_shortcut(event) {
                 continue;
             }
+            if self.is_in_screen() && self.screen_shortcut(event) {
+                continue;
+            }
             let egui::Event::Key {
                 key,
                 pressed: true,
@@ -2753,6 +2792,10 @@ impl Editor {
                     self.end_key_drag(false);
                 } else if self.timeline.has_selected_keys() {
                     self.timeline.select_nothing();
+                } else if self.esc_closes_screen() && self.leave_screen() {
+                    // Only what is over the game is gone.
+                } else if self.open_pause_screen() {
+                    // The next one stops.
                 } else if self.play != Play::Stopped {
                     self.commands.push(Command::Stop);
                 } else if self.pictures.is_drawing() {
@@ -2769,6 +2812,7 @@ impl Editor {
                 && self.drag.is_none()
                 && !in_graph
                 && !in_cue
+                && !self.is_in_screen()
             {
                 match key {
                     Key::Q => self.tool = Tool::Select,

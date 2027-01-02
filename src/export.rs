@@ -378,9 +378,14 @@ fn drop_unused(document: &mut Document) {
             document.files.retain(|file| file.id != id);
         }
     }
+    if document.screens.iter().any(|screen| screen.names_images()) {
+        // Any of them can be named while the game plays.
+        return;
+    }
     let ids: Vec<_> = document.images.iter().map(|image| image.id).collect();
     for id in ids {
-        if document.readers(id).is_empty() {
+        let is_seen = document.screens_with_image(id).next().is_some();
+        if !is_seen && document.readers(id).is_empty() {
             document.images.retain(|image| image.id != id);
         }
     }

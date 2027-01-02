@@ -195,7 +195,7 @@ impl Stage {
     }
 
     /// The scene where a game was saved. One that was made again has another number, but maybe the name.
-    fn find(&self, game: &saves::SavedGame) -> Option<usize> {
+    pub fn find(&self, game: &saves::SavedGame) -> Option<usize> {
         let same = (0..self.scenes.len()).find(|place| self.number(*place) == game.scene_number);
         same.or_else(|| self.scenes.iter().position(|scene| *scene == game.scene))
     }
@@ -304,6 +304,10 @@ struct Host {
     placed_camera: bool,
     /// How fast the mouse and the stick turn the camera. 1 is as the player chose.
     look_speed: f32,
+    /// Screens to open or close, by their names.
+    screen_orders: Vec<(bool, String)>,
+    /// The names of those that are open.
+    screens: Vec<String>,
     following: Option<Following>,
     said: Vec<(Level, String)>,
     /// Lines of this step, and those that weren't kept.
@@ -319,6 +323,8 @@ struct Host {
     memories: Memories,
     /// The scene that the game goes on in.
     goes_to: Option<usize>,
+    /// That is because of a saved game.
+    loads: bool,
     /// The objects from here on, and before the copies, are only there to be copied.
     models: std::ops::Range<usize>,
     /// Where the objects of the scene were at its start.
@@ -391,6 +397,8 @@ impl Module {
             camera,
             placed_camera: false,
             look_speed: 1.0,
+            screen_orders: Vec::new(),
+            screens: Vec::new(),
             following: None,
             said: Vec::new(),
             lines: 0,
@@ -403,6 +411,7 @@ impl Module {
             stage: Stage::default(),
             memories: Memories::new(),
             goes_to: None,
+            loads: false,
             models: 0..0,
             placed: Vec::new(),
             writes: 0,
@@ -521,6 +530,20 @@ impl Game {
             .collect();
         host.models = *first..document.objects.len();
         host.memories = stage.memories.clone();
+        // What players can set in screens has a value from the start.
+        let screens = host.document.screens.clone();
+        for part in screens.iter().flat_map(|screen| screen.all_parts()) {
+            if let Some((name, start)) = part.sets()
+                && has_room(&host.memories, name, &start)
+            {
+                let saves = stage.saves.get();
+                let kept = saves.values().get(name).filter(|_| part.keeps());
+                match kept {
+                    Some(kept) => drop(host.memories.insert(name.into(), kept.clone())),
+                    None => drop(host.memories.entry(name.into()).or_insert(start)),
+                }
+            }
+        }
         host.stage = stage;
         let placed = document.objects[..*first].iter();
         host.placed = placed.map(|object| object.position).collect();
@@ -609,6 +632,11 @@ impl Game {
     /// The place of the scene that a script wants to go to, and what is remembered there.
     pub fn goes_to(&self) -> Option<(usize, Memories)> {
         Some((self.host().goes_to?, self.host().memories.clone()))
+    }
+
+    /// If that is because a script loaded a saved game.
+    pub fn loads(&self) -> bool {
+        self.host().loads
     }
 
     /// Which scene it is, with what was remembered when it started.
@@ -782,6 +810,55 @@ impl Game {
         }
     }
 
+    /// What the scripts remember now.
+    pub fn memories(&self) -> &Memories {
+        &self.host().memories
+    }
+
+    /// A value that a player set in a screen, maybe for every game. One too many is left out.
+    pub fn set_memory(&mut self, name: &str, value: String, keeps: bool) {
+        let host = self.host_mut();
+        if keeps {
+            let mut saves = host.stage.saves.get();
+            if has_room(saves.values(), name, &value) {
+                saves.keep(name.into(), value.clone());
+            }
+        }
+        if has_room(&host.memories, name, &value) {
+            host.memories.insert(name.into(), value);
+        }
+    }
+
+    /// Where the first object with this name is that can be seen, at a moment.
+    pub fn place_of(&self, physics: &Physics, name: &str, time: f32) -> Option<Vec3> {
+        let host = self.host();
+        let mut objects = host.document.objects.iter().enumerate();
+        let (index, _) = objects.find(|(index, object)| {
+            object.name == name && !object.hidden && !host.removed.contains(index)
+        })?;
+        physics.shown_at(index, time)
+    }
+
+    pub fn take_screen_orders(&mut self) -> Vec<(bool, String)> {
+        std::mem::take(&mut self.host_mut().screen_orders)
+    }
+
+    pub fn know_screens(&mut self, names: Vec<String>) {
+        self.host_mut().screens = names;
+    }
+
+    /// Tells the scripts that a button of a screen was pressed, also while the game waits.
+    pub fn press(&mut self, physics: &mut Option<Physics>, screen: &str, button: &str) {
+        if self.has_ended() {
+            return;
+        }
+        self.with(physics, |running| {
+            running.store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+            running.write(&format!("{screen}\u{1}{button}"))?;
+            running.call::<(), ()>("maximus_pressed", ())
+        });
+    }
+
     pub fn look_speed(&self) -> f32 {
         self.host().look_speed
     }
@@ -928,7 +1005,7 @@ impl Host {
                 );
                 self.stage.find(game).ok_or(text).map(|place| {
                     self.memories = game.values.clone();
-                    self.goes_to = Some(place);
+                    (self.goes_to, self.loads) = (Some(place), true);
                 })
             }
             2 => saves.delete(name),
@@ -2157,6 +2234,24 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
                 host.following = None;
                 host.placed_camera = true;
             }
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "screen",
+        |mut caller: Of, what: u32, name: u32, length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let host = caller.data_mut();
+            let opens = what == 0;
+            if what < 2 && host.screen_orders.len() < 100 {
+                host.screens.retain(|open| *open != name);
+                if opens {
+                    host.screens.push(name.clone());
+                }
+                host.screen_orders.push((opens, name));
+                return Ok(0);
+            }
+            Ok(u32::from(host.screens.contains(&name)))
         },
     )?;
     linker.func_wrap(M, "look_speed", |mut caller: Of, speed: f32| {

@@ -82,6 +82,10 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/editor_windows.rs` | The start screen, settings and questions |
 | `src/new_project.rs` | Asking what a new project starts from, for its name and where it is stored |
 | `src/export.rs`, `src/export_ui.rs` | Making a game of its own from a project, which needs no Maximus, and its window |
+| `src/screens.rs` | Menus and health bars over a game: what a screen is made of, and where each part lies |
+| `src/screen_play.rs` | Showing them in a game: which are open, and what the mouse, the keys and a controller do |
+| `src/screen_ui.rs`, `src/screen_canvas.rs` | Making them in a tab: the tree of parts and the details, and the picture in the middle |
+| `src/screen_tools.rs` | What AI tools can do with them |
 | `src/controllers.rs` | Game controllers: what is held on those that are connected |
 | `src/saves.rs` | Games that scripts save, and values that they keep for good |
 | `src/player.rs` | Playing such a game: it is the same program, with a folder `GameFiles` next to it |
@@ -154,11 +158,11 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/made_tools.rs` | What AI tools can do with synths and music |
 | `src/figures.rs` | What the ready-made objects of a game look like |
 | `src/reusable.rs`, `src/reusable_ui.rs`, `src/reusable_tools.rs` | Objects that are saved once and used in every scene, in the editor and for AI tools |
-| `src/shared.rs` | What all scenes of a project have together: code, sounds, the Mixer, reusable objects, and their materials and models |
+| `src/shared.rs` | What all scenes of a project have together: code, sounds, the Mixer, screens, reusable objects, and their materials and models |
 | `src/scripts.rs` | Scripts: compiling them with the person's own Rust, and what is known about them |
 | `src/script_api.rs` | What scripts can use. It is compiled with them, not with the engine |
 | `src/player_script.rs` | The code of the ready-made player. Also compiled with the scripts |
-| `src/player_script_old.rs`, `src/player_script_health.rs`, `src/player_script_keys.rs` | Earlier versions of the player, to find it in older scenes |
+| `src/player_script_old.rs`, `src/player_script_health.rs`, `src/player_script_keys.rs`, `src/player_script_controllers.rs` | Earlier versions of the player, to find it in older scenes |
 | `src/game.rs` | Running the compiled scripts while a scene plays |
 | `src/code_editor.rs` | What the editor does with scripts, and how it plays them |
 | `src/code_ui.rs` | How they look: the code tab, scripts in the inspector and files in the assets |

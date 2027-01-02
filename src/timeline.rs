@@ -138,6 +138,9 @@ pub fn take_key(tracks: &mut Vec<Track>, clip: u32, property: Property, time: f3
     Some(key)
 }
 
+/// How long a game goes on under a menu that is there from its start, in seconds.
+const STARTS: f32 = 0.1;
+
 impl Editor {
     /// The clip that the Animation tab is about.
     pub fn chosen_clip(&self) -> Option<u32> {
@@ -189,7 +192,11 @@ impl Editor {
     /// Lets time pass.
     pub fn advance(&mut self, seconds: f32) {
         if self.play == Play::Playing {
-            self.time += seconds;
+            self.overlay.go_on(seconds);
+            // At the start, scripts first place the camera and everything else.
+            if !self.overlay.pauses() || self.time < STARTS {
+                self.time += seconds;
+            }
         }
         if let Some(time) = &mut self.character_time {
             *time += seconds;
