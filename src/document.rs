@@ -16,7 +16,9 @@ use crate::{
     cameras::{self, Filmback, USUAL_LENS},
     characters::{Actor, Animator, Cast, CastKey, Characters, only_animations},
     cloth::{Kind, Loose},
-    crowds, displacement,
+    crowds,
+    daylight::Daylight,
+    displacement,
     environment::Environment,
     file_assets::{FileAsset, FileKind, full_path},
     material_graph::{Blend, Graph, Kind as NodeKind, Shading, Value},
@@ -292,6 +294,9 @@ pub struct Object {
     pub reach: f32,
     /// The radius of what shines in a lamp, in meters. Shadows get softer with it.
     pub light_size: f32,
+    /// Where and when the scene is, for a `Shape::Sun` that stands where the real one does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daylight: Option<Daylight>,
     /// What a `Shape::Sky` looks like.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sky: Option<SkySettings>,
@@ -315,6 +320,12 @@ pub struct Object {
     pub f_stop: f32,
     /// How far away the picture is sharp, in meters. 0 is as far as what is in its middle.
     pub focus: f32,
+    /// Keeps upright lines upright in the picture of a camera that looks up or down.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub straight: bool,
+    /// Takes a picture of everything around the camera, twice as wide as high.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub panorama: bool,
     /// Its keys in all clips.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
@@ -380,6 +391,7 @@ impl Default for Object {
             power: 8.0,
             reach: 15.0,
             light_size: 0.0,
+            daylight: None,
             sky: None,
             generation: None,
             terrain: None,
@@ -389,6 +401,8 @@ impl Default for Object {
             focal_length: USUAL_LENS,
             f_stop: 2.8,
             focus: 0.0,
+            straight: false,
+            panorama: false,
             tracks: Vec::new(),
             animator: None,
             attached: None,
@@ -518,6 +532,11 @@ impl Object {
         self.material == Some(material) || placed.any(|object| object.material == Some(material))
     }
 
+    /// If there is something of it that a point can be on.
+    pub fn has_surface(&self) -> bool {
+        self.shape.has_material() && self.shape != Shape::Decal || self.shape == Shape::Water
+    }
+
     pub fn can_be_modelled(&self) -> bool {
         self.mesh.is_some() || self.shape.can_be_modelled()
     }
@@ -533,6 +552,9 @@ impl Object {
         }
         if !(0.001..=1e6).contains(&self.mass) || !(0.0..=1.0).contains(&self.bounce) {
             return Err(format!("{:?} has an impossible mass or bounce", self.name));
+        }
+        if let Some(daylight) = &self.daylight {
+            (daylight.check()).map_err(|error| format!("{:?} {error}", self.name))?;
         }
         if let Some(sky) = &self.sky {
             sky.check()
@@ -589,6 +611,14 @@ impl Object {
         self.rotation = vec3(-height, around, 0.0);
     }
 
+    /// Turns a sun to where the real one is, if it has a place and a time.
+    pub fn follow_daylight(&mut self) {
+        if let Some(daylight) = &self.daylight {
+            let (height, around) = daylight.sun();
+            self.set_sun(height, around);
+        }
+    }
+
     pub fn toward_sun(&self) -> Vec3 {
         self.turn() * Vec3::Z
     }
@@ -617,7 +647,18 @@ impl Object {
                 }
             )*};
         }
-        take!(filmback, focal_length, f_stop, focus, hidden);
+        take!(
+            filmback,
+            focal_length,
+            f_stop,
+            focus,
+            straight,
+            panorama,
+            hidden
+        );
+        if self.shape == Shape::Sun && before.daylight != after.daylight {
+            self.daylight.clone_from(&after.daylight);
+        }
         self.take_script_changes(&before.scripts, &after.scripts);
         if before.sky != after.sky {
             self.sky.clone_from(&after.sky);
@@ -2133,6 +2174,37 @@ impl Library {
         let meshes = self.look(object).meshes.iter();
         let hits = meshes.filter_map(|(mesh, _)| self.meshes[*mesh].hit(from, along));
         hits.min_by(f32::total_cmp)
+    }
+
+    /// The corner of its meshes that is closest to a place, if one is within `reach` and there are not
+    /// more than `most`.
+    pub fn corner_near(
+        &self,
+        object: &Object,
+        transform: &Mat4,
+        place: Vec3,
+        reach: f32,
+        most: usize,
+    ) -> Option<Vec3> {
+        let meshes: Vec<&Mesh> = match (&object.mesh, object.ground()) {
+            (Some(mesh), _) => vec![&mesh.drawn().mesh],
+            (None, Some(_)) => return None,
+            // Its corners are elsewhere while it moves.
+            _ if object.animator.is_some() => return None,
+            _ => {
+                let meshes = self.look(object).meshes.iter();
+                meshes.map(|(mesh, _)| &*self.meshes[*mesh]).collect()
+            }
+        };
+        if meshes.iter().map(|mesh| mesh.vertices.len()).sum::<usize>() > most {
+            return None;
+        }
+        let corners = meshes.iter().flat_map(|mesh| &mesh.vertices);
+        let corners = corners.map(|vertex| transform.transform_point3(vertex.position.into()));
+        let near = corners.map(|corner| (corner, corner.distance_squared(place)));
+        let near = near.filter(|(_, far)| *far < reach * reach);
+        near.min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(corner, _)| corner)
     }
 
     /// What a new character plays. A building with a door that turns stays as it is until somebody chooses

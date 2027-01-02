@@ -2,8 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 4, 6 and 7 of the test order are done, step 5 apart from
-the comparison of many-light sampling, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -16,13 +15,13 @@ illumination (GI) and reflections.
 | Language | Rust |
 | Graphics API | wgpu 31, which uses Metal on macOS |
 | Shaders | WGSL |
-| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, MetalFX upscaling, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
+| Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
 | Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
-The first version was a forward renderer with 4× MSAA. MetalFX now does the antialiasing. Without
-it, for example on Windows and Linux, edges are not smoothed yet.
+The first version was a forward renderer with 4× MSAA. Upscaling now does the
+antialiasing: MetalFX on a Mac, and a shader of our own everywhere else.
 
 What the experiments need:
 
@@ -100,9 +99,9 @@ Foundations first, then techniques that others depend on, then the most complex.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
    preset, because only large scenes need them, and so are voxel trees. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
-   is off in every preset, because it takes 3.2 to 5.4 ms longer on the M1 Max.
+   is off in every preset, because it takes about 5 ms longer on the M1 Max.
 6. **GTAO.** Done.
-7. **Temporal upscaling** with MetalFX. Done.
+7. **Temporal upscaling** with MetalFX, and with a shader of our own where there is none. Done.
 8. **Global illumination.** DDGI is done, with ray queries. Baked probes, a shared distance field,
    SDFGI and hybrid GI were not built.
 9. **Screen-space reflections**, falling back to the probes. Built, and only on in Cinematic, because they
@@ -202,6 +201,21 @@ Verdict: keep, at 67%. FLIP hardly changes because wrong lighting outweighs ever
 up, edges are smooth instead of jagged. The memory of each drawing size
 is under "Presets".
 
+Where there is no MetalFX, a shader of our own does the same, in the spirit of Unreal Engine's temporal
+upscaling (Karis, "High Quality Temporal Supersampling", 2014).
+Each frame is drawn a fraction of a pixel to the side and added to the earlier ones, which move along with
+what they show. It takes 0.14 ms on an RTX 5070 Ti at 2560×1440. A test compares it with a picture of 16 times as many pixels. These are its
+differences at 480×270 on that card, from 0 to 255, without upscaling and with it:
+
+| Drawn at | `outdoor`, still | `outdoor`, moving | `night`, still | `night`, moving |
+|---|---|---|---|---|
+| 50% | 15.3, **7.1** | 15.3, **11.8** | 6.7, **2.6** | 6.7, **6.1** |
+| 67% | 14.4, **9.4** | 14.4, **11.6** | 5.5, **2.8** | 5.5, **5.1** |
+| 100% | 14.0, **5.2** | 14.0, **9.6** | 3.5, **1.7** | **3.5**, 4.7 |
+
+So it is closer to the truth, except at 100% in a moving scene with few edges: there the picture is a
+little softer than without it. It was not compared with MetalFX.
+
 Ghosting, flicker and light leaking have not been measured yet.
 
 ### Presets
@@ -226,8 +240,7 @@ Cinematic also has virtual shadow maps, fog that light shines through, clouds, c
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
 not in the measurements below.
 
-The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. Without
-MetalFX, as on Windows and Linux, every preset draws at 100%. With all of these sets run one after
+The sun, lamps, the sky, culling, shadows, LOD, clustered lights, upscaling and the film look are on in every preset. Change it with `--with ultra` or in the Render menu. With all of these sets run one after
 the other, the graphics memory was 434 to 459 MiB.
 
 | Scene | Preset | FLIP | GPU ms | GPU 99% | CPU ms |
@@ -256,6 +269,38 @@ the other, the graphics memory was 434 to 459 MiB.
 Every preset in this table takes less than 16.6 ms on average in every scene. Cinematic doesn't, see "What every setting costs". In `outdoor`, the slowest 1% of
 frames of Ultra are just over it.
 
+### On an RTX 5070 Ti
+
+Drawn with Vulkan on Linux on 1 January 2027, at 2560×1440, in milliseconds of graphics card time. The presets are full runs, and the forest and the second table
+**quick runs only**, all made before the fast path for tiny triangles and before demand-driven probes came on. The M1 Max column has the full runs above, and 47 ms for the forest is from [virtual-texturing.md](virtual-texturing.md).
+
+| Scene | Low | Medium | High | High on the M1 Max | Ultra | Cinematic |
+|---|---|---|---|---|---|---|
+| indoor | 0.36 | 0.44 | 0.95 | 7.45 | 1.17 | 2.42 |
+| outdoor | 1.81 | 1.87 | 2.26 | 13.26 | 2.62 | 7.70 |
+| night | 0.50 | 0.58 | 1.19 | 8.88 | 1.43 | 3.01 |
+| stress | 0.75 | 0.81 | 1.13 | 7.03 | 1.27 | 2.72 |
+| forest of `docs/forest.py` | not measured | not measured | 11.49 | about 47 | not measured | 14.04 |
+
+Every technique works there. This is what the ones for large scenes do to High:
+
+| High, and | stress | forest, 237 million triangles |
+|---|---|---|
+| nothing else | 1.17 | 11.49 |
+| without simpler versions (`lod`) | 8.07 | 50.89 |
+| without culling | 2.03 | 15.52 |
+| virtualized geometry | 1.46 | 10.91 |
+| virtual shadow maps | 1.74 | **6.01** |
+| occlusion culling | 1.11 | 11.56 |
+| impostors | 1.11 | 11.24 |
+| streaming | 1.17 | 11.48 |
+| virtual texturing | 1.20 | 11.70 |
+
+So virtual shadow maps, which cost time in small scenes, nearly halve it in a dense forest: the usual ones take 5.8 ms
+there, drawn again in every frame, and these are kept while neither the sun nor the trees move. Cinematic gains
+nothing from that, because it drew the usual ones as well. Virtualized geometry
+gains 5% in the forest. Occlusion culling, impostors and streaming change it by about 2% at most, and virtual texturing costs 2%.
+
 ### What every setting costs
 
 Measured on 1 January 2027 on the M1 Max at 2560×1440, in quick runs, so differences of about 0.1 ms mean little. Each number
@@ -280,7 +325,7 @@ in High without demand-driven probes. Below zero, it is faster with it. The last
 | Virtualized geometry | 1.3 | 0.1 | 0.7 | 0.1 | 0.1 |
 | Streaming | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 |
 | Virtual texturing | no images | no images | no images | no images | 0.0 |
-| Many Lights, an earlier version | no lamps | 5.2 | no lamps | 5.4 | 3.2 |
+| Many Lights, instead of lamp shadows | no lamps | 5.0 | no lamps | 5.4, an earlier version | 3.2, an earlier version |
 | Virtual shadow maps | 6.1 | 1.2 | 0.0 | 1.2 | 1.0 |
 | Fog and clouds | 0.5 | 2.3 | 0.4 | no fog | 2.0 |
 | Wind | no wind | no wind | no wind | no wind | 0.0 |
@@ -377,7 +422,7 @@ Smooth surfaces mirror what else is in the picture. A ray is followed across the
 and crosses up to 64 pixels at once where nothing is in the way (Uludag, 2014, and
 [AMD's SSSR](https://gpuopen.com/fidelityfx-sssr/)). What it hits is looked up in the previous frame, which
 is already lit. Rough surfaces mirror a blurred version of it, and very rough ones only the probes and
-the sky, as before. Nothing is random, so it needs no denoiser, and works without MetalFX too.
+the sky, as before. Nothing is random, so it needs no denoiser, and works without upscaling too.
 
 What the camera doesn't see can't be mirrored: the underside of an object, or what is beyond the edge of
 the picture. There the probes and the sky are shown, and the edge of the mirrored part can look torn.
@@ -832,9 +877,21 @@ It needs ray queries. Previews of cameras use shadow maps instead. Where somethi
 Small highlights on smooth floors, and on skin, get blurred where more than 256 lamps overlap. Surfaces right next to a large lamp, such as its post, stay too dark.
 Smoke and glass show the light of lamps without these shadows, and fog has those of **Lamp Shadows**, if that is on too.
 In a scene without lamps it does nothing and costs nothing.
-An earlier version took 3.2 to 5.4 ms longer than lamp shadows on the M1 Max, which follows rays in software, see "What every
-setting costs". This one is not measured there yet. It is off in
-every preset. Switch it on in the Render tab, or with `--with high+manylights`.
+
+On the M1 Max, which follows rays in software, a frame of `night` at 2560×1440 took the graphics card this many ms, on average over
+runs that agreed within 1.5%. Measured on 1 January 2027, when High had no demand-driven probes yet:
+
+| | High | High with Many Lights |
+|---|---|---|
+| Whole frame | 9.8 | 14.9 |
+| Slowest 1% of frames, at least | 11.5 | 16.3 |
+| Shadow maps of two lamps | 1.6 | not drawn |
+| Rays to lamps | not needed | 2.8 |
+| Smoothing the lamps' light | not needed | 5.4 |
+| Lighting | 3.7 | 1.9 |
+
+Smoothing costs more than the rays, so that is where to save time next. Places with more than 256 lamps are not measured there.
+It is off in every preset, because a frame takes half as long again with it. Switch it on in the Render tab, or with `--with high+manylights`.
 
 ### Methods for path tracing
 
@@ -1075,7 +1132,6 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.
 - GTAO leaves faint streaks next to large objects, in `indoor` and in the demo, and grain in dense grass.
-- Upscaling only works on macOS. Elsewhere the picture is drawn at full size without antialiasing.
 - Objects with **Emissive** are seen but light nothing. The lamp inside them does that, in the reference too.
   Materials with an **Emissive Color**, but not see-through ones in realtime, do light other things, with bounced light and with path tracing, which
   finds small ones only by chance: they give noise, and a lamp is better there.
@@ -1098,7 +1154,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   their speed was not measured.
 - The sun's shadow is slightly soft in the reference, as the real sun's is. The engine's has the same
   softness at any distance.
-- Low and Medium differ only in GTAO off macOS, and High and Ultra not at all.
+- Low and Medium differ only in GTAO.
 
 ## Next steps
 
@@ -1106,7 +1162,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 2. Measure decals, water and particles. The built-in scenes have none, so name a saved one that has some.
 3. Make virtual shadow maps draw less while the camera moves: they take 6.1 ms in `outdoor`.
 4. Measure the methods of path tracing, as described in their section, also with an HDRI.
-5. Measure Many Lights again: `--bench --scene night --with high,high+manylights`.
+5. Make the smoothing of Many Lights faster, which takes 5.4 ms on the M1 Max, and measure it with more than 256 lamps in one place, in `indoor` and in `every-setting`.
 
 To continue, make the reference pictures first (about 20 minutes). They are not in Git:
 

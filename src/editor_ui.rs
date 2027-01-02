@@ -65,11 +65,16 @@ pub const SHIFT: &str = if cfg!(target_os = "macos") {
     "Shift "
 };
 
-const TOOLS: [(Icon, &str, Tool); 4] = [
+const TOOLS: [(Icon, &str, Tool); 5] = [
     (icons::SELECT, "Select  Q", Tool::Select),
     (icons::MOVE, "Move  W", Tool::Move),
     (icons::ROTATE, "Rotate  E", Tool::Rotate),
     (icons::SCALE, "Scale  R", Tool::Scale),
+    (
+        icons::MEASURE,
+        "Measure  T: click two points, or drag from one to the other",
+        Tool::Measure,
+    ),
 ];
 
 const BELOW: [(&str, Below); 4] = [
@@ -831,7 +836,8 @@ impl Editor {
                     true => "A camera has no size",
                     false => hint,
                 };
-                let editable = editable && !sizes_camera;
+                let editable =
+                    editable && !sizes_camera && (tool != Tool::Measure || self.editing.is_none());
                 let look = match self.tool == tool && editable {
                     true => Look::Selected,
                     false => Look::Plain,
@@ -902,6 +908,7 @@ impl Editor {
             self.paint_sun(&ui.painter_at(rect));
             self.paint_sounds(&ui.painter_at(rect));
             self.paint_selection(ui);
+            self.paint_measured(ui, &response);
         }
         self.viewport_menu(ui, &response);
         self.paint_pilot(ui);
@@ -968,6 +975,7 @@ impl Editor {
         if response.dragged_by(PointerButton::Primary)
             && self.drag.is_none()
             && self.select_box.is_none()
+            && !self.measures()
             && !self.is_following()
             && !(self.editing.as_ref()).is_some_and(|editing| editing.box_from.is_some())
         {
@@ -1002,6 +1010,10 @@ impl Editor {
     fn select_or_drag(&mut self, ui: &Ui, response: &Response) {
         if self.model_with_mouse(ui, response) {
             return;
+        }
+        if self.measures() {
+            self.measure_with_mouse(ui, response);
+            return self.drop_on_scene(ui, response);
         }
         let (pointer, modifiers) = ui.input(|input| (input.pointer.clone(), input.modifiers));
         if response.clicked()
@@ -1933,11 +1945,6 @@ impl Editor {
 
     /// The size that the picture is drawn at.
     pub fn scale(&mut self, ui: &mut Ui) {
-        if self.settings.has("upscaling") && !self.can_upscale {
-            let text = "Upscaling needs MetalFX, which this computer doesn't have.";
-            ui.label(soft("100%")).on_hover_text(text);
-            return;
-        }
         // Every new size needs new textures, so it changes when the bar is let go.
         let id = Id::unique("dragged scale");
         let dragged = ui.data(|data| data.get_temp::<f32>(id));
@@ -2437,10 +2444,7 @@ impl Editor {
         right += &if self.is_path_tracing() {
             self.mode().name().to_lowercase()
         } else {
-            let scale = match self.settings.has("upscaling") && !self.can_upscale {
-                true => 100,
-                false => self.settings.scale,
-            };
+            let scale = self.settings.scale;
             format!(
                 "{} quality, rendered at {scale}%",
                 preset_name(self.settings)
@@ -2769,7 +2773,6 @@ const PAGED: &str = "virtualshadows";
 pub fn why_not(technique: &str) -> &'static str {
     match technique {
         PAGED => "This needs a graphics card with clip distances.",
-        "upscaling" => "This needs MetalFX, which this computer doesn't have.",
         _ => NO_RAYS,
     }
 }
@@ -2980,8 +2983,8 @@ pub const EXPLAINED: [Technique; 30] = [
     Technique {
         name: "upscaling",
         title: "Upscaling",
-        about: "Sharpens the picture with earlier frames.",
-        more: "Uses MetalFX. The engine can draw at a lower size and still show a sharp picture.",
+        about: "Sharpens the picture and smooths edges with earlier frames.",
+        more: "The engine can draw at a lower size and still show a sharp picture. At 100%, it smooths edges. Uses MetalFX on a Mac.",
     },
 ];
 

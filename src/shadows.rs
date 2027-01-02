@@ -49,7 +49,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
         let radius = (far - along).hypot(far * slope);
         let radius = (radius * 16.0).ceil() / 16.0;
         near = far;
-        let center = from_sun.transform_point3(camera.position + camera.forward() * along);
+        let center = from_sun.transform_point3(camera.position + camera.film() * along);
         // Move in whole texels, for the same reason.
         let texel = radius * 2.0 / SIZE as f32;
         let x = (center.x / texel).round() * texel;
@@ -69,7 +69,7 @@ pub fn cascades(camera: &Camera, aspect: f32, sun: Vec3) -> [(Mat4, f32); CASCAD
 /// True if the camera moved so little that a distant part from before still covers what it sees.
 pub fn is_near(before: &Camera, now: &Camera) -> bool {
     before.position.distance(now.position) < 0.5
-        && before.forward().dot(now.forward()) > 0.9995
+        && before.film().dot(now.film()) > 0.9995
         && before.corner_slope(1.0) == now.corner_slope(1.0)
 }
 

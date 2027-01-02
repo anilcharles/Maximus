@@ -89,7 +89,7 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             "Costs time",
             WARNING,
             text(
-                "with an earlier version, a frame of 2560 × 1440 took 3.2 to 5.4 ms longer than with Lamp Shadows.",
+                "with 160 lamps, a frame of 2560 × 1440 takes about 5 ms longer than with Lamp Shadows.",
             ),
         ),
         "virtualshadows" => ("Costs time", WARNING, costs("0 to 6.1")),
@@ -485,10 +485,7 @@ impl Editor {
         let tag = match needed.filter(|_| is_missing) {
             _ if !is_used => None,
             Some(needed) => Some((format!("Needs {}", technique(needed).title), DIM)),
-            // It can be switched off there, to draw at another size without it.
-            None if !can || name == "upscaling" && !self.can_upscale => {
-                Some(("Not on this computer".into(), DIM))
-            }
+            None if !can => Some(("Not on this computer".into(), DIM)),
             None if name == LAMPS && self.has(EVERY_LAMP) && self.why_idle(name).is_none() => {
                 Some(("By Many Lights".into(), DIM))
             }
@@ -512,7 +509,7 @@ impl Editor {
             if !is_used {
                 ui.label(NOT_TRACED);
             }
-            if !can || name == "upscaling" && !self.can_upscale {
+            if !can {
                 ui.label(why_not(name));
             }
         });

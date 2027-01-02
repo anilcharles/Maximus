@@ -6,9 +6,11 @@ name: Release
 #   maximus-macos-arm64.tar.gz, maximus-windows-x64.zip, maximus-linux-x64.tar.gz
 # maximus-windows-x64.tar.gz has the same as the zip, for updates.
 #
-# Last, "Offer the update" attaches maximus-update.txt, a signed list of these files. From then
+# After that, "Offer the update" attaches maximus-update.txt, a signed list of these files. From then
 # on, the installed versions offer the release. Without the secret UPDATE_SIGNING_KEY there is no
 # list, and they don't. CONTRIBUTING.md says how to make that key.
+#
+# "Show it on the website" builds the website again, whose Download page then has the new files.
 #
 # To rebuild the files of an existing release:
 #   gh workflow run release.yml --ref v0.2.0 -f tag=v0.2.0
@@ -112,6 +114,19 @@ jobs:
           export COPYFILE_DISABLE=1
           tar czf "$NAME.tar.gz" "$NAME"
           gh release upload "$TAG" "$NAME.tar.gz" --clobber
+
+  website:
+    needs: [release-please, build]
+    # Also when one system failed: the page offers the files that are there.
+    if: ${{ !cancelled() && needs.release-please.outputs.tag != '' }}
+    name: Show it on the website
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
 
   offer:
     needs: [release-please, build]

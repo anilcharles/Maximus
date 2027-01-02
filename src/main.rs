@@ -24,6 +24,7 @@ mod cue_graph;
 mod cue_player;
 mod cue_ui;
 mod cues;
+mod daylight;
 mod decals;
 mod demo_ui;
 mod demos;
@@ -71,6 +72,7 @@ mod material_ui;
 mod material_values;
 mod materials;
 mod mcp;
+mod measure;
 mod memory;
 mod mesh;
 mod mesh_edit;
@@ -112,6 +114,7 @@ mod renderer;
 mod reusable;
 mod reusable_tools;
 mod reusable_ui;
+mod routes;
 mod scene;
 mod scene_data;
 mod scene_tabs;
@@ -655,7 +658,6 @@ impl ApplicationHandler for App {
             None,
             Some(target.largest_texture() as usize),
         ));
-        self.editor.can_upscale = target.renderer.can_upscale();
         self.editor.can_bounce_light = target.renderer.can_bounce_light();
         self.editor.can_page_shadows = target.renderer.can_page_shadows();
         self.editor.set_largest_buffer(target.largest_buffer());
