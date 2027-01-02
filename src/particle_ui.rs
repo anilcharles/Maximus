@@ -89,6 +89,11 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
                 "How many times as large as usual each one is",
             )],
         );
+        if flows {
+            let about = "How fine it is. 2 takes about eight times as long as 1";
+            let (detail, usual) = (&mut new.detail, usual.detail);
+            rows(ui, [("Detail", detail, usual, limits::DETAIL, true, about)]);
+        }
         if kind.fills() {
             if kind != Kind::Dust {
                 flag(
@@ -234,7 +239,7 @@ pub fn particle_sections(ui: &mut Ui, object: &mut Object, has_rays: bool) {
         section(ui, "Collision", |ui| {
             if flows {
                 ui.label(soft(match has_rays {
-                    true => "It goes around everything solid.",
+                    true => "It goes around what is solid, but not around leaves and what glows.",
                     false => {
                         "This graphics card can't trace rays, so here it goes through everything."
                     }

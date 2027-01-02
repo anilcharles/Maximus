@@ -198,7 +198,7 @@ cargo run --release</code></pre>
         <tr><td><code>hero.bone("RightHand")</code>, <code>hero.bone_rotation("RightHand")</code></td><td>Where a bone is, and how it is turned</td></tr>
         <tr><td><code>me.push(…)</code></td><td>Pushes an object whose body is Moving, or a character that collapsed</td></tr>
         <tr><td><code>me.hide()</code>, <code>me.remove()</code>, <code>me.copy()</code></td><td>Hides it, takes it out of the game, or makes another one. The copy of a character holds nothing</td></tr>
-        <tr><td><code>me.burst()</code>, <code>me.burst_at(place, way)</code></td><td>Lets as many particles as <code>Burst</code> says come out of smoke, fire or sparks at once, or somewhere else, such as where something hits</td></tr>
+        <tr><td><code>me.burst()</code>, <code>me.burst_at(place, way)</code></td><td>Lets as many particles as <code>Burst</code> says come out of smoke, fire or sparks at once (a volume puffs instead), or somewhere else, such as where something hits</td></tr>
         <tr><td><code>me.set_amount(2.0)</code>, <code>me.stop_particles()</code>, <code>me.start_particles()</code></td><td>Changes how much smoke, fire, rain and the like there is, stops it, or lets it come again</td></tr>
         <tr><td><code>Object::find("Door")</code></td><td>Another object, by its name</td></tr>
         <tr><td><code>door.with(|door: &amp;mut Door| …)</code></td><td>Uses the script of another object. Its file is a module: <code>use crate::door::Door;</code></td></tr>

@@ -1800,7 +1800,7 @@ impl Renderer {
                     time: frame.time,
                     wind: Vec2::new(uniform.wind.x, uniform.wind.y),
                     camera: frame.camera.position,
-                    has_volumes: true,
+                    toward: frame.camera.forward(),
                 },
                 &mut profiler,
             );
@@ -6187,7 +6187,7 @@ mod tests {
         save_for_a_look(&picture, "volumes");
         let change = picture.difference(&clean);
         let moved = draw(&mut renderer, 4.2).difference(&picture);
-        println!("volumes in path tracer: {change}, moves {moved}");
+        println!("volumes change {change}, moves {moved}");
         assert!(change > 0.5 && moved > 0.1, "{change}, {moved}");
         // A board above the fire is in its way.
         let mut board = Object::new(Shape::Cube);
@@ -6196,6 +6196,11 @@ mod tests {
         document.objects.push(board);
         let picture = draw(&mut fresh(&gpu, &library, &document, size), 4.0);
         save_for_a_look(&picture, "volumes-board");
+        document.objects.last_mut().unwrap().position.x = 20.0;
+        let free = draw(&mut fresh(&gpu, &library, &document, size), 4.0);
+        let stopped = picture.difference(&free);
+        println!("a board changes {stopped}");
+        assert!(stopped > 1.0, "{stopped}");
     }
 
     #[test]

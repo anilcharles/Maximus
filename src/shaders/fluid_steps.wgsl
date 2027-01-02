@@ -43,9 +43,8 @@ fn whirl_speed(cell: vec3i) -> f32 {
     return textureLoad(whirls, clamp(cell, vec3i(0), vec3i(fluid.cells) - 1), 0).w;
 }
 
-// Where what is in a cell now was a step ago, in cells of the old grid
-fn origin_of(at: vec3f) -> vec3f {
-    let old = at + fluid.shift;
+// Where what is in a place now was a step ago, in cells of the grid that `velocity` has
+fn origin_of(old: vec3f) -> vec3f {
     let middle = textureSampleLevel(velocity, linear_sampler, old / fluid.cells, 0.0).xyz;
     // Halfway back, air went elsewhere already.
     let half = old - middle * fluid.step * 0.5 / fluid.cell;
@@ -64,7 +63,7 @@ fn move_air(@builtin(global_invocation_id) id: vec3u) {
         textureStore(result, id, vec4f(0.0));
         return;
     }
-    let origin = origin_of(vec3f(id) + 0.5);
+    let origin = origin_of(vec3f(id) + 0.5 + fluid.shift);
     var speed = fluid.wind;
     var there = vec2f(0.0);
     if !is_far(origin) {
@@ -167,12 +166,14 @@ fn move_matter(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let at = vec3f(id) + 0.5;
-    let origin = origin_of(at);
+    // The air is known in the new grid already, and what it carries in the old one.
+    let here = origin_of(at);
+    let origin = here + fluid.shift;
     var now = vec2f(0.0);
     if !is_far(origin) {
         now = matter_at(origin);
         // Going back to where it came from and forth again shows how much got blurred.
-        let speed = textureSampleLevel(velocity, linear_sampler, origin / fluid.cells, 0.0).xyz;
+        let speed = textureSampleLevel(velocity, linear_sampler, here / fluid.cells, 0.0).xyz;
         let again = matter_at(origin + speed * fluid.step / fluid.cell);
         let sharper = now + (matter_at(at + fluid.shift) - again) * 0.5;
         // But never more than what was around there.
@@ -199,7 +200,7 @@ fn move_matter(@builtin(global_invocation_id) id: vec3u) {
         // It comes in tongues that move about.
         let world = (fluid.corner + place) / max(fluid.source_half.x + fluid.source_half.z, 0.05);
         let chance = textureSampleLevel(particle_noise, particle_sampler,
-            world * 0.45 + vec3f(fluid.seed * 5.0, -fluid.time * 0.5, fluid.time * 0.37), 0.0).r;
+            world * 0.7 + vec3f(fluid.seed * 5.0, -fluid.time * 0.5, fluid.time * 0.37), 0.0).r;
         let given = inside * smoothstep(0.35, 0.6, chance + 0.15 * fluid.strength + 0.15 * (1.0 - fluid.is_fire)) * min(fluid.strength, 1.5);
         now.y = max(now.y, given);
         now.x = max(now.x, given * (1.0 - fluid.is_fire) * 0.9);

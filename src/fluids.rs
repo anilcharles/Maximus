@@ -6,13 +6,13 @@
 //! the camera have one. Others, and all in the path tracer, are drawn as particles.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Mat4, Vec3};
 use wgpu::{TextureUsages as Usage, TextureView};
 
 use crate::{
     gfx::{self, view},
     particle_settings::Kind,
-    particles::{Emitter, Inputs, Moment},
+    particles::{Inputs, Moment},
     profiler::Profiler,
     renderer::HDR_FORMAT,
     scene::Scene,
@@ -32,10 +32,12 @@ const FIRST_STEP: f32 = 1.0 / 16.0;
 /// How often the pressure is evened out in a step. An even number.
 const ROUNDS: usize = 20;
 /// The most cells on a side.
-const MOST_CELLS: u32 = 160;
+const MOST_CELLS: u32 = 208;
 /// How often it looks for what is in the way while something in the scene moves, in seconds.
 const LOOK: f32 = 0.25;
 const GROUP: u32 = 4;
+/// Cameras of the same scene take turns. A grid that none of them needed for so many pictures goes.
+const UNUSED: u32 = 8;
 
 /// Must match `Fluid` in fluid.wgsl.
 #[repr(C)]
@@ -69,37 +71,73 @@ struct FluidData {
     unused: [f32; 3],
 }
 
-/// The emitters that are drawn as volumes, the nearest first.
-pub fn shown(scene: &Scene, moment: Moment) -> Vec<usize> {
+/// Something that has a grid: what comes out of an emitter, or one burst that a script asked for, which stays
+/// where it was.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Subject {
+    /// Its place among the emitters of the scene.
+    pub emitter: usize,
+    pub burst: Option<i64>,
+    /// Where it is, if not where the emitter is.
+    place: Option<Mat4>,
+    /// How much of a burst is over.
+    part: f32,
+}
+
+/// What is drawn as volumes, the nearest first. `goes_on` says if there is a grid for it in which something
+/// still is.
+fn shown(scene: &Scene, moment: Moment, goes_on: impl Fn(Subject) -> bool) -> Vec<Subject> {
+    let mut found = Vec::new();
     let emitters = scene.emitters.iter().enumerate();
-    let mut found: Vec<_> = emitters
-        .filter(|(_, emitter)| emitter.is_volume())
-        .map(|(index, emitter)| {
-            let place = emitter.source.transform_at(moment.time).w_axis.truncate();
-            (
-                index,
-                place.distance(moment.camera) / emitter.reach.max(0.1),
-            )
-        })
-        .filter(|(_, away)| *away < FAR)
-        .collect();
+    for (index, emitter) in emitters.filter(|(_, emitter)| emitter.is_volume()) {
+        let own = Subject {
+            emitter: index,
+            burst: None,
+            place: None,
+            part: 0.0,
+        };
+        let bursts = emitter.placed_bursts(moment.time).into_iter();
+        let bursts = bursts.map(|(number, part, place)| Subject {
+            burst: Some(number),
+            place: Some(place),
+            part,
+            ..own
+        });
+        for subject in std::iter::once(own).chain(bursts) {
+            let has_grid = goes_on(subject);
+            // Those that wait for something don't keep others from being seen.
+            let is_idle = subject.burst.is_none() && emitter.gives_off(moment.time, None) <= 0.0;
+            if is_idle && !has_grid {
+                continue;
+            }
+            let place = (subject.place).unwrap_or_else(|| emitter.source.transform_at(moment.time));
+            let reach = emitter.reach.max(0.1);
+            let way = place.w_axis.truncate() + Vec3::Y * 0.5 * reach - moment.camera;
+            let away = way.length() / reach;
+            if away >= FAR {
+                continue;
+            }
+            // What is behind the camera comes last, and what flows already goes on if it can.
+            let is_behind = way.dot(moment.toward) < -reach;
+            let order = (away + 1.0) * if is_behind { 4.0 } else { 1.0 };
+            found.push((subject, order * if has_grid { 0.75 } else { 1.0 }));
+        }
+    }
     found.sort_by(|a, b| a.1.total_cmp(&b.1));
     found.truncate(MOST);
-    found.into_iter().map(|(index, _)| index).collect()
+    found.into_iter().map(|(subject, _)| subject).collect()
 }
 
 /// Where a grid is and what it has to know. `size` is the least number of cells.
-fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3) -> FluidData {
+fn plan(subject: Subject, scene: &Scene, moment: Moment, time: f32, size: IVec3) -> FluidData {
+    let emitter = &scene.emitters[subject.emitter];
     let settings = &emitter.settings;
-    let burst = emitter.last_burst(time);
-    let source =
-        (burst.and_then(|(_, place)| place)).unwrap_or_else(|| emitter.source.transform_at(time));
+    let source = (subject.place).unwrap_or_else(|| emitter.source.transform_at(time));
     let middle = source.w_axis.truncate();
     let axes = [source.x_axis, source.y_axis, source.z_axis];
     let half = axes
         .iter()
         .fold(Vec3::ZERO, |sum, axis| sum + axis.truncate().abs() * 0.5);
-    let half = half.max(Vec3::splat(0.03));
     let reach = emitter.reach.max(0.1);
     let is_fire = emitter.kind == Kind::Fire;
     let rise = if is_fire { 2.2 } else { 1.1 } * reach.sqrt();
@@ -108,9 +146,15 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
     let wind = wind * 0.45;
     // Wind leans it over, and the grid with it.
     let lean = (wind / rise * 0.6).clamp_length_max(1.0) * reach;
-    let wide = 2.0 * half.x.max(half.z) + reach * if is_fire { 0.8 } else { 1.1 };
-    let high = 2.0 * half.y + reach * 1.6;
-    let cell = (high / 104.0).max(wide / 88.0);
+    // The same however it is turned, or it would need another grid all the time.
+    let side = axes
+        .map(|axis| axis.length())
+        .into_iter()
+        .fold(0.06, f32::max);
+    let half = half.clamp(Vec3::splat(0.03), Vec3::splat(side * 0.5));
+    let wide = side + reach * if is_fire { 0.8 } else { 1.1 };
+    let high = side + reach * 1.6;
+    let cell = (high / 104.0).max(wide / 88.0) / settings.detail;
     let fit = |length: f32| ((length / cell).ceil() as i32).next_multiple_of_8();
     let cells = IVec3::new(
         fit(wide + lean.x.abs()),
@@ -124,7 +168,9 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
     // In whole cells, so that nothing gets blurred when it moves along.
     let corner = (corner / cell).round() * cell;
     let life = emitter.life() as f32;
-    let strength = emitter.gives_off(time);
+    let strength = emitter.gives_off(time, subject.burst);
+    // A burst fades away before its particles would be gone.
+    let over = ((subject.part - 0.5) * 2.0).clamp(0.0, 1.0);
     let color = scene.materials[emitter.source.material].color;
     FluidData {
         corner,
@@ -139,7 +185,7 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
         strength,
         source_half: half,
         lift: if is_fire { 20.0 } else { 5.0 },
-        color: Vec3::from(color),
+        color,
         cooling: match is_fire {
             true => 0.5 * rise / (reach * settings.lifetime),
             false => 0.8 / life,
@@ -152,6 +198,7 @@ fn plan(emitter: &Emitter, scene: &Scene, moment: Moment, time: f32, size: IVec3
         thickness: if is_fire { 8.0 } else { 14.0 }
             * emitter.amount.clamp(0.1, 10.0)
             * settings.size
+            * (1.0 - over * over * (3.0 - 2.0 * over))
             / (2.0 * half.x + 0.2 * reach),
         time,
         seed: (emitter.seed % 1000) as f32 * 0.001,
@@ -176,11 +223,13 @@ impl Multiple for i32 {
 
 /// One grid.
 struct Grid {
-    seed: u32,
+    key: (u32, Option<i64>),
+    /// In which picture it was seen last.
+    used: u32,
     /// What it was made for: nothing of it fits another size of cells.
     data: FluidData,
     /// What was asked for in the last picture, and when that was.
-    asked: (FluidData, f32),
+    asked: (FluidData, f32, u32),
     /// Until when it was moved on.
     time: f32,
     velocity: [TextureView; 2],
@@ -216,14 +265,15 @@ fn volume(device: &wgpu::Device, label: &str, cells: IVec3) -> TextureView {
 }
 
 impl Grid {
-    fn new(device: &wgpu::Device, seed: u32, data: FluidData, time: f32) -> Self {
+    fn new(device: &wgpu::Device, key: (u32, Option<i64>), data: FluidData, time: f32) -> Self {
         let cells = data.cells.as_ivec3();
         let new = |label| volume(device, label, cells);
         let two = |label| [new(label), new(label)];
         Self {
-            seed,
+            key,
+            used: 0,
             data,
-            asked: (data, f32::MIN),
+            asked: (data, f32::MIN, 0),
             time,
             velocity: two("air"),
             matter: two("smoke and heat"),
@@ -248,6 +298,7 @@ const STEPS: [&str; 6] = [
 
 pub struct Fluids {
     grids: Vec<Grid>,
+    pictures: u32,
     steps: [wgpu::ComputePipeline; 6],
     solid: Option<wgpu::ComputePipeline>,
     light: wgpu::ComputePipeline,
@@ -278,6 +329,7 @@ impl Fluids {
         let draw = gfx::render_pipeline(device, "volumes", &module, sides, None, &[Some(target)]);
         Self {
             grids: Vec::new(),
+            pictures: 0,
             steps,
             solid: None,
             light,
@@ -298,41 +350,53 @@ impl Fluids {
         (obstacles, lamps): (u32, &wgpu::Buffer),
         (noise, noise_sampler): (&TextureView, &wgpu::Sampler),
         profiler: &mut Option<&mut Profiler>,
-    ) {
-        let shown = shown(scene, moment);
-        let seeds: Vec<_> = (shown.iter())
-            .map(|&index| scene.emitters[index].seed)
-            .collect();
-        self.grids.retain(|grid| seeds.contains(&grid.seed));
+    ) -> Vec<Subject> {
+        self.pictures = self.pictures.wrapping_add(1);
+        let pictures = self.pictures;
+        let key_of = |subject: Subject| (scene.emitters[subject.emitter].seed, subject.burst);
+        let shown = shown(scene, moment, |subject| {
+            let life = scene.emitters[subject.emitter].life() as f32;
+            let mut grids = self.grids.iter();
+            let grid = grids.find(|grid| grid.key == key_of(subject));
+            grid.is_some_and(|grid| (0.0..4.0 * life).contains(&(moment.time - grid.last)))
+        });
+        (self.grids).retain(|grid| pictures.wrapping_sub(grid.used) < UNUSED);
         let entire = wgpu::Buffer::as_entire_binding;
         let sampler = wgpu::BindingResource::Sampler;
         let moves = !scene.characters.is_empty()
             || scene.objects.iter().any(|object| object.motion.is_some());
         // The farthest first, as they are drawn.
-        for &index in shown.iter().rev() {
-            let emitter = &scene.emitters[index];
-            let found = self.grids.iter().position(|grid| grid.seed == emitter.seed);
+        for &subject in shown.iter().rev() {
+            let emitter = &scene.emitters[subject.emitter];
+            let key = key_of(subject);
+            let found = self.grids.iter().position(|grid| grid.key == key);
             let size = found.map_or(IVec3::ZERO, |at| self.grids[at].data.cells.as_ivec3());
-            let now = plan(emitter, scene, moment, moment.time, size);
+            let now = plan(subject, scene, moment, moment.time, size);
             // Other cells, or a time that it can't get to step by step.
             let goes_on = |grid: &Grid| {
                 grid.data.cell == now.cell
                     && grid.data.cells == now.cells
                     && (-1e-4..1.0).contains(&(moment.time - grid.time))
-                    // Edited while time stands still
-                    && (moment.time != grid.asked.1 || grid.asked.0 == now)
+                    // It or something in its way was edited while time stands still
+                    && (moment.time != grid.asked.1 || (grid.asked.0, grid.asked.2) == (now, obstacles))
             };
             let at = match found.filter(|&at| goes_on(&self.grids[at])) {
                 Some(at) => at,
                 None => {
-                    self.grids.retain(|grid| grid.seed != emitter.seed);
+                    self.grids.retain(|grid| grid.key != key);
                     let began = moment.time - FIRST_STEPS as f32 * FIRST_STEP;
-                    self.grids.push(Grid::new(device, emitter.seed, now, began));
+                    // Before a burst, there was nothing.
+                    let began = began.max(match subject.burst {
+                        Some(_) => moment.time - subject.part * emitter.life() as f32,
+                        None => began,
+                    });
+                    self.grids.push(Grid::new(device, key, now, began));
                     self.grids.len() - 1
                 }
             };
             let grid = &mut self.grids[at];
-            grid.asked = (now, moment.time);
+            grid.asked = (now, moment.time, obstacles);
+            grid.used = pictures;
             let behind = moment.time - grid.time;
             let (count, step) = match behind > 1.0 {
                 true => (FIRST_STEPS, FIRST_STEP),
@@ -344,7 +408,7 @@ impl Fluids {
                     true => moment.time - (count - 1 - number) as f32 * step,
                     false => grid.time + step,
                 };
-                let mut data = plan(emitter, scene, moment, time, grid.data.cells.as_ivec3());
+                let mut data = plan(subject, scene, moment, time, grid.data.cells.as_ivec3());
                 data.step = step;
                 data.shift = ((data.corner - grid.data.corner) / data.cell).round();
                 if data.strength > 0.0 {
@@ -378,10 +442,13 @@ impl Fluids {
                     run(device, &mut pass, solid, &resources, data.cells);
                     grid.known = Some((obstacles, time, data.corner));
                 }
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("fluid"),
-                    timestamp_writes: None,
-                });
+                // The profiler has no room for all of the first ones.
+                let mut no_profiler = None;
+                let timed = match number + 1 == count {
+                    true => &mut *profiler,
+                    false => &mut no_profiler,
+                };
+                let mut pass = gfx::compute_pass(encoder, timed, "fluid");
                 let [a, b] = [&grid.velocity[0], &grid.velocity[1]];
                 let [p, q] = [&grid.pressure[0], &grid.pressure[1]];
                 let (whirls, solid) = (&grid.whirls, &grid.solid);
@@ -496,6 +563,7 @@ impl Fluids {
             pass.set_bind_group(0, &bindings, &[]);
             pass.draw(0..36, 0..1);
         }
+        shown
     }
 }
 
@@ -519,7 +587,7 @@ mod tests {
     use crate::{
         animation::Moves,
         document::{self, Document, Library, Shape},
-        particle_settings::Timing,
+        particle_settings::{Call, Said, Timing},
     };
 
     fn still() -> Moment {
@@ -527,7 +595,7 @@ mod tests {
             time: 1.0,
             wind: glam::Vec2::ZERO,
             camera: Vec3::ZERO,
-            has_volumes: true,
+            toward: Vec3::NEG_Z,
         }
     }
 
@@ -546,6 +614,27 @@ mod tests {
         Library::new().scene(&document, Moves::Game)
     }
 
+    fn whole(emitter: usize) -> Subject {
+        Subject {
+            emitter,
+            burst: None,
+            place: None,
+            part: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_turned_volume_keeps_its_grid() {
+        let data = [0.0, 20.0, 45.0].map(|angle| {
+            let scene = scene(1, |object| {
+                object.scale = Vec3::new(1.0, 0.2, 0.4);
+                object.rotation = Vec3::splat(angle);
+            });
+            plan(whole(0), &scene, still(), 1.0, IVec3::ZERO)
+        });
+        assert!(data.iter().all(|one| one.cell == data[0].cell));
+    }
+
     #[test]
     fn only_the_nearest_are_volumes() {
         let scene = scene(7, |_| ());
@@ -553,12 +642,23 @@ mod tests {
             camera: Vec3::new(0.0, 1.0, 18.0),
             ..still()
         };
-        assert_eq!(shown(&scene, moment), [6, 5, 4, 3]);
+        let near = |moment| -> Vec<_> {
+            let shown = shown(&scene, moment, |_| false).into_iter();
+            shown.map(|subject| subject.emitter).collect()
+        };
+        assert_eq!(near(moment), [6, 5, 4, 3]);
+        // Those behind the camera only if there is room.
+        let back = Moment {
+            camera: Vec3::new(0.0, 1.0, 10.5),
+            toward: Vec3::Z,
+            ..moment
+        };
+        assert_eq!(near(back)[..3], [4, 5, 6]);
         let away = Moment {
             camera: Vec3::splat(5000.0),
             ..moment
         };
-        assert!(shown(&scene, away).is_empty());
+        assert!(near(away).is_empty());
     }
 
     #[test]
@@ -572,7 +672,7 @@ mod tests {
                 wind: glam::Vec2::new(4.0, 1.0),
                 ..still()
             };
-            let data = plan(&scene.emitters[0], &scene, moment, 1.0, IVec3::ZERO);
+            let data = plan(whole(0), &scene, moment, 1.0, IVec3::ZERO);
             let size = data.cells * data.cell;
             assert!(data.cells.max_element() <= MOST_CELLS as f32, "{data:?}");
             assert!(size.y > reach + data.source.y, "{data:?}");
@@ -592,7 +692,32 @@ mod tests {
             object.particles.as_mut().unwrap().timing = Timing::Once;
         });
         let fire = &scene.emitters[0];
-        assert!(fire.gives_off(0.1) > 1.0);
-        assert_eq!(fire.gives_off(0.5), 0.0);
+        assert!(fire.gives_off(0.1, None) > 1.0);
+        assert_eq!(fire.gives_off(0.5, None), 0.0);
+    }
+
+    #[test]
+    fn explosions_stay_where_they_were_and_others_have_room() {
+        let scene = scene(6, |object| {
+            object.particles.as_mut().unwrap().timing = Timing::Script;
+        });
+        assert!(shown(&scene, still(), |_| false).is_empty());
+        let place = |x| Mat4::from_translation(Vec3::new(x, 0.0, -3.0));
+        let call = |time, x| Call {
+            time,
+            place: place(x),
+            amount: None,
+        };
+        *scene.emitters[5].said.write().unwrap() = Said {
+            calls: vec![call(0.8, 1.0), call(0.9, -1.0)],
+            ..Said::default()
+        };
+        let shown = shown(&scene, still(), |_| false);
+        assert_eq!(shown.len(), 2);
+        for subject in shown {
+            let data = plan(subject, &scene, still(), 1.0, IVec3::ZERO);
+            assert_eq!((data.corner + data.source).x.abs(), 1.0);
+            assert!(data.strength > 1.0);
+        }
     }
 }
