@@ -492,6 +492,8 @@ impl App {
         }
         self.editor.path_samples = target.path_samples();
         self.editor.idle.clone_from(&target.renderer.idle);
+        // It is gone after it failed.
+        self.editor.can_dlss = target.renderer.has_dlss();
         // A window that can't be seen draws nothing, and nothing is wrong with that.
         let works = shown || target.is_hidden;
         if let Some(text) = self.editor.updates.go_on(works) {

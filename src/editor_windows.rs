@@ -1013,7 +1013,12 @@ fn explanation(index: usize) -> (&'static str, &'static str, String) {
         2 => (
             "Resolution",
             "The size the picture is rendered at, in percent of the final width and height.",
-            "With Upscaling on, a lower size still gives a sharp picture.",
+            if dlss::IS_BUILT_IN {
+                "With Upscaling on, a lower size still gives a sharp picture. With DLSS on in the \
+                 Render tab, its mode sets the size."
+            } else {
+                "With Upscaling on, a lower size still gives a sharp picture."
+            },
         ),
         _ => {
             let technique = &EXPLAINED[index - 3];

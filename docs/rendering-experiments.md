@@ -21,13 +21,14 @@ illumination (GI) and reflections.
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. Upscaling now does the
-antialiasing: MetalFX on a Mac, and a shader of our own everywhere else.
+antialiasing: MetalFX on a Mac, and a shader of our own everywhere else. Who builds it
+themselves can have [NVIDIA DLSS](#nvidia-dlss) too.
 
 What the experiments need:
 
 | Needed | Where |
 |---|---|
-| Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass | `maximus --bench` |
+| Speed: fixed camera path, warm-up, repeated runs, average and 99th percentile, each pass, frames a second | `maximus --bench` |
 | Quality: distance from the reference | `maximus --bench`, built with `--features flip` |
 | GPU memory, on macOS the total Metal reports for the program | `maximus --bench` |
 | The path-traced reference | `maximus --reference` |
@@ -222,7 +223,7 @@ Ghosting, flicker and light leaking have not been measured yet.
 ### NVIDIA DLSS
 
 `cargo run --release --features dlss` after `./get-dlss.sh`, on a GeForce RTX graphics card with Vulkan. The Render tab then has a menu
-with the modes of DLSS in place of the resolution. `--with high+dlss+scale67` does the same.
+with the modes of DLSS. While one is on, it sets the resolution. `--with high+dlss+scale67` does the same.
 
 - **Super Resolution** upscales in place of MetalFX or our own shader. **DLAA** is the same at 100%, so only antialiasing.
 
@@ -1120,8 +1121,10 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - When several sets of techniques are measured, their runs take turns.
 - `--scene` also takes files of saved scenes, such as `--scene outdoor,target/forest/forest.json`. The camera wanders
   around the place it was saved at.
-- Each frame waits for the one before it, so GPU times don't overlap. A very light scene may
+- While times are measured, each frame waits for the one before it, so GPU times don't overlap. A very light scene may
   therefore run the graphics card below full speed, which makes its times look longer.
+- Frames a second come from a run of their own, in which the next frame is prepared while the graphics card still
+  draws, as in the window.
 - GPU time is from the start of the first pass to the end of the last. Checked against a clock on
   the processor: the whole frame always took slightly longer than its GPU time, as it should.
 - Passes can overlap on this chip, so the times of single passes don't add up. The cost of a

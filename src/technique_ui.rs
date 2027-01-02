@@ -417,13 +417,21 @@ impl Editor {
         self.can_dlss && self.settings.dlss && self.settings.has("upscaling")
     }
 
+    /// How large the picture is drawn, in percent of its final width and height.
+    pub fn drawn_scale(&self) -> u32 {
+        match self.uses_dlss() {
+            true => MODES[dlss::mode(self.settings.scale)].scale,
+            false => self.settings.scale,
+        }
+    }
+
     /// Only in programs that have it. What this graphics card can't do is grayed out.
     fn dlss_rows(&mut self, ui: &mut Ui, used: bool) {
         let is_on = self.uses_dlss();
         let current = is_on.then(|| dlss::mode(self.settings.scale));
         let enabled = used && self.can_dlss;
         let row = ui.scope(|ui| {
-            property_if(ui, enabled, "NVIDIA DLSS", is_on, |ui| {
+            property_if(ui, enabled, "DLSS", is_on, |ui| {
                 let name = current.map_or("Off", |mode| MODES[mode].name);
                 Popup::menu(&drop_button(ui, name)).show(|ui| {
                     if ui.selectable_label(!is_on, "Off").clicked() {
@@ -442,7 +450,7 @@ impl Editor {
         if row.inner {
             self.leave_dlss();
         }
-        let about = "Draws a smaller picture and makes it large with a neural network, in place of \
+        let about = "NVIDIA DLSS draws a smaller picture and makes it large with a neural network, in place of \
                      the usual Upscaling.";
         explain_row(&row.response, |ui| {
             ui.set_max_width(300.0);
@@ -619,8 +627,10 @@ mod tests {
         assert!(!editor.uses_dlss(), "this computer can't");
         editor.can_dlss = true;
         assert!(editor.uses_dlss());
-        editor.settings.scale = 50;
+        editor.settings.scale = 80;
+        assert_eq!(editor.drawn_scale(), 67, "the closest mode");
         editor.leave_dlss();
+        assert_eq!(editor.drawn_scale(), editor.settings.scale);
         assert_eq!(editor.settings, Settings::parse("high").unwrap());
     }
 

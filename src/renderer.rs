@@ -219,7 +219,7 @@ enum Upscales {
     MetalFx(Upscaler),
     /// Only if it is asked for.
     Dlss(Box<dlss::Scaler>),
-    /// Where there is no MetalFX.
+    /// Where there is none of these.
     Own(upscaler::Own),
 }
 
@@ -285,7 +285,7 @@ struct Shared {
     cluster_bindings: wgpu::BindGroup,
     gtao_pipeline: wgpu::ComputePipeline,
     blur_pipeline: wgpu::ComputePipeline,
-    /// Only made where MetalFX is missing.
+    /// Only made where MetalFX and DLSS are missing or not used.
     upscale_pipeline: std::sync::OnceLock<wgpu::ComputePipeline>,
     /// Only for DLSS.
     sky_motion: std::sync::OnceLock<wgpu::RenderPipeline>,

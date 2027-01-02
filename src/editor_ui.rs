@@ -1955,7 +1955,7 @@ impl Editor {
         // Every new size needs new textures, so it changes when the bar is let go.
         let id = Id::unique("dragged scale");
         let dragged = ui.data(|data| data.get_temp::<f32>(id));
-        let mut scale = dragged.unwrap_or(self.settings.scale as f32);
+        let mut scale = dragged.unwrap_or(self.drawn_scale() as f32);
         let usual = Some(self.base().scale as f32);
         let limits = *SCALES.start() as f32..=*SCALES.end() as f32;
         let response = value_bar(ui, &mut scale, limits, false, "%", usual);
@@ -2451,7 +2451,7 @@ impl Editor {
         right += &if self.is_path_tracing() {
             self.mode().name().to_lowercase()
         } else {
-            let scale = self.settings.scale;
+            let scale = self.drawn_scale();
             format!(
                 "{} quality, rendered at {scale}%",
                 preset_name(self.settings)
