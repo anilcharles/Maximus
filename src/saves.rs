@@ -34,6 +34,9 @@ pub struct SavedGame {
     format: u32,
     pub name: String,
     pub scene: String,
+    /// The scene, also when it has another name by now.
+    #[serde(default)]
+    pub scene_number: u64,
     /// In milliseconds since 1970.
     saved: u64,
     pub values: Memories,
@@ -105,7 +108,12 @@ impl Saves {
     }
 
     /// Keeps a game under a name, instead of the one that had it before.
-    pub fn save(&mut self, name: &str, scene: &str, values: &Memories) -> Result<(), String> {
+    pub fn save(
+        &mut self,
+        name: &str,
+        (scene, scene_number): (&str, u64),
+        values: &Memories,
+    ) -> Result<(), String> {
         if name.trim().is_empty() || name.contains(char::is_control) {
             return Err("A saved game needs a name.".into());
         }
@@ -127,6 +135,7 @@ impl Saves {
             format: FORMAT,
             name: name.into(),
             scene: scene.into(),
+            scene_number,
             saved: now.max(last.map_or(0, |last| last + 1)),
             values: values.clone(),
         };
@@ -183,7 +192,7 @@ impl Saves {
             return Ok(());
         }
         for game in other.games().into_iter().rev() {
-            self.save(&game.name, &game.scene, &game.values)?;
+            self.save(&game.name, (&game.scene, game.scene_number), &game.values)?;
         }
         for (name, value) in &other.values {
             self.keep(name.clone(), value.clone());
@@ -242,7 +251,7 @@ fn stem_of(name: &str) -> String {
 }
 
 /// The same number for the same bytes, in every version of Maximus.
-fn number_of(bytes: &[u8]) -> u64 {
+pub fn number_of(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |number, byte| {
         (number ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
@@ -330,12 +339,14 @@ mod tests {
         let mut saves = Saves::open(Some(folder.clone()));
         let names = ["Slot 1", "slot 1", "Ä/..\\:%", "con", "a  b"];
         let long = "王".repeat(LONGEST_NAME);
-        saves.save(&long, "Cellar", &coins(0)).unwrap();
+        saves.save(&long, ("Cellar", 1), &coins(0)).unwrap();
         assert!(stem_of(&long) != stem_of(&"王".repeat(LONGEST_NAME - 1)));
         for (count, name) in names.into_iter().enumerate() {
-            saves.save(name, "Cellar", &coins(count as i32)).unwrap();
+            saves
+                .save(name, ("Cellar", 1), &coins(count as i32))
+                .unwrap();
         }
-        saves.save("con", "Roof", &coins(9)).unwrap();
+        saves.save("con", ("Roof", 1), &coins(9)).unwrap();
         saves.keep("best".into(), "12".into());
         drop(saves);
 
@@ -346,7 +357,7 @@ mod tests {
             ["con", "a  b", "Ä/..\\:%", "slot 1", "Slot 1", &*long]
         );
         let game = saves.game("con").unwrap();
-        assert_eq!((&*game.scene, &game.values), ("Roof", &coins(9)));
+        assert_eq!((&*game.scene, &game.values), (("Roof", 1), &coins(9)));
         assert_eq!(game.when().len(), 16, "{}", game.when());
         assert_eq!(saves.values()["best"], "12");
 
@@ -361,8 +372,8 @@ mod tests {
     fn a_damaged_file_gives_the_game_from_before() {
         let folder = folder("saves-damaged");
         let mut saves = Saves::open(Some(folder.clone()));
-        saves.save("one", "Cellar", &coins(1)).unwrap();
-        saves.save("one", "Cellar", &coins(2)).unwrap();
+        saves.save("one", ("Cellar", 1), &coins(1)).unwrap();
+        saves.save("one", ("Cellar", 1), &coins(2)).unwrap();
         fs::write(folder.join("game one.json"), "{\"form").unwrap();
         // This one was just being written, and that one is from a later version.
         fs::write(folder.join("game two.part"), "{").unwrap();
@@ -378,31 +389,35 @@ mod tests {
         let folder = folder("saves-full");
         fs::write(&folder, "a file instead of a folder").unwrap();
         let mut saves = Saves::open(Some(folder.clone()));
-        assert!(saves.save("one", "Cellar", &coins(1)).is_err());
+        assert!(saves.save("one", ("Cellar", 1), &coins(1)).is_err());
         assert!(saves.game("one").is_none());
         fs::remove_file(folder).unwrap();
 
         let mut saves = Saves::default();
-        assert!(saves.save(" ", "Cellar", &coins(1)).is_err());
-        assert!(saves.save(&"a".repeat(61), "Cellar", &coins(1)).is_err());
+        assert!(saves.save(" ", ("Cellar", 1), &coins(1)).is_err());
+        assert!(
+            saves
+                .save(&"a".repeat(61), ("Cellar", 1), &coins(1))
+                .is_err()
+        );
         for number in 0..MOST_GAMES {
             saves
-                .save(&number.to_string(), "Cellar", &coins(1))
+                .save(&number.to_string(), ("Cellar", 1), &coins(1))
                 .unwrap();
         }
-        assert!(saves.save("more", "Cellar", &coins(1)).is_err());
-        saves.save("5", "Cellar", &coins(2)).unwrap();
+        assert!(saves.save("more", ("Cellar", 1), &coins(1)).is_err());
+        saves.save("5", ("Cellar", 1), &coins(2)).unwrap();
     }
 
     #[test]
     fn a_project_that_gets_a_file_keeps_what_was_saved() {
         let folder = folder("saves-first");
         let mut before = Saves::default();
-        before.save("one", "Cellar", &coins(1)).unwrap();
+        before.save("one", ("Cellar", 1), &coins(1)).unwrap();
         before.keep("best".into(), "12".into());
         let mut saves = Saves::open(Some(folder.clone()));
         saves.take_over(&before).unwrap();
-        before.save("two", "Cellar", &coins(1)).unwrap();
+        before.save("two", ("Cellar", 1), &coins(1)).unwrap();
         saves.take_over(&before).unwrap();
         drop(saves);
         let saves = Saves::open(Some(folder.clone()));

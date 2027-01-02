@@ -1940,6 +1940,8 @@ impl Editor {
         self.scenes = SceneTabs::new(others, std::mem::take(&mut document.place));
         self.recovery.forget();
         self.new_project = None;
+        // What was played in an unsaved project belongs to that one.
+        *self.saves.get_mut() = None;
         self.path = path;
         let errors = self.show_scene(document, Vec::new(), Vec::new());
         self.library.forget_others();

@@ -98,7 +98,8 @@ puts things in their hands, and lets cloaks, skirts and hair swing. get_scene an
 or a picture with a time to see where things went.
 
 Large games: remember, recall and count in scripts keep numbers from scene to scene. Make what comes more than once a reusable object with change_reusables, and a scene for each \
-level with change_scenes. A trigger can call next_scene.
+level with change_scenes. A trigger can call next_scene. save_game and load_game keep what is remembered for the next time, me.remember and \
+me.remove_for_good what happened to one object, and keep a record for good.
 
 Sounds: change_sounds and change_mixer. Nobody can hear them through these tools, so ask the person how \
 they sound.
@@ -614,7 +615,8 @@ const TOOLS: &[Tool] = &[
         try_game,
         "Plays the scene from its start without showing it, with keys that are pressed at certain \
          times. If a script goes on to another scene, so does this. Gives what scripts wrote to the console, what went wrong, which sounds they \
-         played, and where objects are at the end. take_picture takes the same keys."
+         played, where objects are at the end, and which games and \
+         values were saved. It starts as if nobody had played before, and leaves the person's saved games alone. take_picture takes the same keys."
     ),
     tool!(
         "play",
@@ -3612,7 +3614,10 @@ fn delete_saved_games(editor: &mut Editor, _: Nothing) -> Result<Outcome, String
         return Err("Stop the game first, with play.".into());
     }
     let count = editor.saves().get().delete_all()?;
-    let what = format!("Deleted {count} saved games");
+    let what = match count {
+        1 => "Deleted 1 saved game".to_owned(),
+        _ => format!("Deleted {count} saved games"),
+    };
     Ok(Outcome::Done(what, Value::Null))
 }
 

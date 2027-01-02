@@ -5,6 +5,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use glam::{Vec3, vec3};
@@ -14,7 +15,7 @@ use crate::{
     editor::{Below, Command, Editor, Level, Play, View},
     figures::{HALF_FIGURE, figure, person},
     file_window::Purpose,
-    game::{Game, Memories, Stage},
+    game::{Game, Memories, Stage, number_of_scene},
     material_editor::Asset,
     physics::{self, Physics},
     scripts::{AttachedScript, Outcome, PLAYER, Problem, Start},
@@ -79,11 +80,20 @@ impl CodeTabs {
 impl Document {
     /// Gives the scene another name. Games that were saved under the old one still find it.
     pub fn rename(&mut self, name: String) {
-        let old = std::mem::replace(&mut self.name, name);
-        if !old.is_empty() && old != self.name {
-            self.names_before.retain(|known| *known != old);
-            self.names_before.push(old);
-        }
+        self.number = Some(self.lasting_number());
+        self.name = name;
+    }
+
+    /// What saved games know the scene by.
+    pub fn lasting_number(&self) -> u64 {
+        self.number.unwrap_or_else(|| number_of_scene(&self.name))
+    }
+
+    /// A number that no other scene has, also none that had the same name once.
+    pub fn take_new_number(&mut self) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_nanos());
+        self.number = Some(number_of_scene(&format!("{} {now}", self.name)));
     }
 
     /// Gives objects a script, with everything as the code says. Those that have it keep theirs.
@@ -530,8 +540,8 @@ impl Editor {
             scenes: scenes.map(String::from).collect(),
             place: self.scenes.place(),
             memories,
-            names_before: (0..self.scenes.count())
-                .map(|place| self.scene_names_before(place).to_vec())
+            numbers: (0..self.scenes.count())
+                .map(|place| self.scene_number(place))
                 .collect(),
             saves: self.saves(),
         }

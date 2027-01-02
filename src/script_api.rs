@@ -827,12 +827,12 @@ pub trait Pickup: HasItem {
         if !counts.is_empty() {
             count(&counts, worth);
         }
-        let stays_taken = self.own_item().stays_taken;
-        self.taken(me, other);
-        match stays_taken {
-            true => me.remove_for_good(),
-            false => me.remove(),
+        // Before `taken`, which may save the game.
+        if self.own_item().stays_taken {
+            me.remember(GONE, true);
         }
+        self.taken(me, other);
+        me.remove();
     }
 
     #[allow(unused_variables)]
@@ -2234,7 +2234,7 @@ impl Object {
     /// Takes it out of the game like `remove`, and it stays gone when the scene starts again with what is
     /// remembered, also in a saved game.
     pub fn remove_for_good(self) {
-        self.remember("gone", true);
+        self.remember(GONE, true);
         self.remove();
     }
 
@@ -2719,7 +2719,7 @@ pub fn random(low: f32, high: f32) -> f32 {
     low + (high - low) * unsafe { host::random() }
 }
 
-/// Starts the game again from the beginning.
+/// Starts this scene again, with what was remembered when it began. `new_game` starts from the beginning.
 pub fn restart() {
     unsafe { host::restart() }
 }
@@ -2733,6 +2733,8 @@ fn say(level: u32, text: &str) {
     unsafe { host::say(level, text.as_ptr(), text.len() as u32) }
 }
 
+/// What an object that is gone for good remembers. The engine looks for it.
+const GONE: &str = "gone";
 const NOTHING: u32 = u32::MAX;
 /// The part of an object's number that is its place in the list of the engine.
 const PLACE: u32 = (1 << 20) - 1;

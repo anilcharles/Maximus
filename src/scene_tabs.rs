@@ -188,15 +188,12 @@ impl Editor {
         Some(&self.scenes.others[self.scenes.other(place)?].document.name)
     }
 
-    /// What the scenes were called before.
-    pub fn scene_names_before(&self, place: usize) -> &[String] {
-        if place == self.scenes.place {
-            return &self.document.names_before;
-        }
+    /// What saved games know a scene by.
+    pub fn scene_number(&self, place: usize) -> u64 {
         let other = self.scenes.other(place);
-        other.map_or(&[], |other| {
-            &self.scenes.others[other].document.names_before
-        })
+        let other = other.map(|other| &self.scenes.others[other].document);
+        let scene = other.filter(|_| place != self.scenes.place);
+        scene.unwrap_or(&self.document).lasting_number()
     }
 
     /// The name of what is looked at, also if it is an example.
@@ -287,6 +284,7 @@ impl Editor {
             SceneAct::Add => {
                 let mut document = Document::default();
                 document.name = self.free_scene_name("Scene", None);
+                document.take_new_number();
                 self.insert_scene(Parked {
                     selected: vec![1],
                     ..Parked::new(document)
@@ -299,7 +297,7 @@ impl Editor {
                 let (camera, distance, view) = (self.camera, self.distance, self.view);
                 let mut document = self.document.clone();
                 document.name = self.free_scene_name(&document.name, None);
-                document.names_before.clear();
+                document.take_new_number();
                 self.insert_scene(Parked {
                     seen: Some((camera, distance, view)),
                     ..Parked::new(document)
@@ -612,6 +610,26 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_scene_keeps_its_number_and_shares_it_with_none() {
+        let mut editor = Editor::new(None, None);
+        editor.document.name = "Scene".into();
+        let first = editor.scene_number(0);
+        for name in ["B", "Scene", "C"] {
+            editor.document.rename(name.into());
+            assert_eq!(editor.scene_number(0), first);
+        }
+        editor.scene_act(SceneAct::Add);
+        assert_eq!(editor.scene_name(1), Some("Scene"));
+        editor.document.rename("D".into());
+        editor.scene_act(SceneAct::Duplicate(1));
+        editor.scene_act(SceneAct::Add);
+        let numbers: std::collections::HashSet<_> =
+            (0..4).map(|place| editor.scene_number(place)).collect();
+        assert_eq!(numbers.len(), 4);
+        assert!(numbers.contains(&first));
+    }
+
     use super::*;
     use crate::document::Shape;
     use crate::file_assets::FileAct;

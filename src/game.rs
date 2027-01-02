@@ -139,26 +139,29 @@ pub struct Stage {
     pub place: usize,
     /// What the scenes before it remembered.
     pub memories: Memories,
-    /// What each scene was called before, for games that were saved then.
-    pub names_before: Vec<Vec<String>>,
+    /// What saved games know each scene by: `Document::lasting_number`.
+    pub numbers: Vec<u64>,
     pub saves: saves::Shared,
 }
 
 impl Stage {
-    /// A name that stays when the scene is renamed: the first one it had.
-    fn lasting_name(&self, place: usize) -> &str {
-        let before = self.names_before.get(place).and_then(|names| names.first());
-        before.or(self.scenes.get(place)).map_or("", String::as_str)
+    fn number(&self, place: usize) -> u64 {
+        let name = self.scenes.get(place).map_or("", String::as_str);
+        let number = self.numbers.get(place).copied();
+        number.unwrap_or_else(|| number_of_scene(name))
     }
 
-    /// The scene that is called so, or was once.
-    fn find(&self, name: &str) -> Option<usize> {
-        let now = self.scenes.iter().position(|scene| scene == name);
-        now.or_else(|| {
-            let mut before = self.names_before.iter();
-            before.position(|names| names.iter().any(|known| known == name))
-        })
+    /// The scene where a game was saved. One that was made again has another number, but maybe the name.
+    fn find(&self, game: &saves::SavedGame) -> Option<usize> {
+        let same = (0..self.scenes.len()).find(|place| self.number(*place) == game.scene_number);
+        same.or_else(|| self.scenes.iter().position(|scene| *scene == game.scene))
     }
+}
+
+/// The number of a scene that never had another name. It is the same in every version of Maximus.
+pub fn number_of_scene(name: &str) -> u64 {
+    // Programs that read JSON know whole numbers up to here.
+    saves::number_of(name.as_bytes()) >> 11
 }
 
 /// An object, if it stays apart from others, and where it is.
@@ -567,7 +570,7 @@ impl Game {
         &self.host().stage
     }
 
-    /// A script wants the game to start from the beginning.
+    /// A script wants the scene to start again.
     pub fn restarts(&self) -> bool {
         self.host().restarts
     }
@@ -825,7 +828,7 @@ impl Host {
     fn lasting_key(&self, index: usize) -> Option<String> {
         // Without the sum, there would be a zero and a minus zero.
         let at = (self.placed.get(index)? * 100.0).round() + 0.0;
-        let scene = self.stage.lasting_name(self.stage.place);
+        let scene = self.stage.number(self.stage.place);
         let name = &self.document.objects[index].name;
         Some(format!("{scene}/{name} {} {} {}", at.x, at.y, at.z))
     }
@@ -855,8 +858,10 @@ impl Host {
             0 => {
                 // After `load_scene`, the game goes on there.
                 let scene = self.goes_to.unwrap_or(self.stage.place);
+                let number = self.stage.number(scene);
                 let scene = self.stage.scenes.get(scene);
-                saves.save(name, scene.map_or("", String::as_str), &self.memories)
+                let scene = (scene.map_or("", String::as_str), number);
+                saves.save(name, scene, &self.memories)
             }
             1 => {
                 let Some(game) = saves.game(name) else {
@@ -866,7 +871,7 @@ impl Host {
                     "{name} was saved in the scene {}, which is gone.",
                     game.scene
                 );
-                self.stage.find(&game.scene).ok_or(text).map(|place| {
+                self.stage.find(game).ok_or(text).map(|place| {
                     self.memories = game.values.clone();
                     self.goes_to = Some(place);
                 })
@@ -3656,7 +3661,7 @@ impl Game for Rules {
         let said = test.said().join("\n");
         assert!(said.contains("the scene Two, which is gone"), "{said}");
         assert!(test.game().goes_to().is_none());
-        stage.names_before = vec![vec![], vec!["Two".into()]];
+        stage.numbers = ["One", "Two"].map(number_of_scene).into();
         let mut test = Test::on(document, &library, stage);
         test.play(0.2);
         assert_eq!(test.game().goes_to().unwrap().0, 1);
@@ -3702,7 +3707,7 @@ impl Script for Thing {
         stage.memories = test.game().goes_to().unwrap().1;
         // The next version of the game has another name for the scene, and more in it.
         stage.scenes = vec!["Cellar".into()];
-        stage.names_before = vec![vec!["One".into()]];
+        stage.numbers = vec![number_of_scene("One")];
         document
             .objects
             .insert(1, object("New", Body::None, Vec3::ZERO));
@@ -4277,7 +4282,7 @@ impl Script for Pilot {
                 scenes: names.clone(),
                 place,
                 memories,
-                names_before: Vec::new(),
+                numbers: Vec::new(),
                 saves: Default::default(),
             };
             let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
@@ -4311,7 +4316,7 @@ impl Script for Pilot {
             scenes: names.clone(),
             place,
             memories,
-            names_before: Vec::new(),
+            numbers: Vec::new(),
             saves: Default::default(),
         };
         let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
