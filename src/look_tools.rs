@@ -330,8 +330,10 @@ pub fn stand_objects(editor: &mut Editor, given: StandObjects) -> Result<Outcome
         if !by.is_finite() {
             return Err("There is nothing below the lowest of them.".into());
         }
-        let on: std::collections::BTreeSet<_> =
-            moved.iter().map(|one| one["on"].to_string()).collect();
+        let on: std::collections::BTreeSet<_> = moved
+            .iter()
+            .map(|one| one["on"].as_str().unwrap_or_default().to_string())
+            .collect();
         for &place in &places {
             editor.document.objects[place].position.y += by;
         }
