@@ -22,6 +22,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "sky",
             "gi",
             "demandprobes",
+            "simpleleaves",
             "reflections",
             "subsurface",
         ],
@@ -61,7 +62,8 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
 const LAMPS: &str = "lampshadows";
 const EVERY_LAMP: &str = "manylights";
 /// What only does something together with another one.
-const NEEDS: [(&str, &str); 3] = [
+const NEEDS: [(&str, &str); 4] = [
+    ("simpleleaves", "gi"),
     ("demandprobes", "gi"),
     ("virtualshadows", "shadows"),
     ("showclusters", "virtualizedgeometry"),
@@ -69,12 +71,12 @@ const NEEDS: [(&str, &str); 3] = [
 /// What to say about everything else while there is a path-traced picture.
 pub const NOT_TRACED: &str = "Does nothing in Path Traced.";
 /// What a path-traced picture has too.
-const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
+pub const PATH_TRACED: [&str; 5] = ["sun", "lights", "sky", "autoexposure", "film"];
 
 /// What is known about the speed of a technique: how much longer a frame of High takes with it in the
 /// scenes of docs/rendering-experiments.md, which has every number. Shown while it is off, or has no
 /// pass of its own that can be timed.
-fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
+pub fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
     let measured = "Measured on a Mac with an M1 Max";
     let costs = |range: &str| {
         format!("{measured}: a frame of 2560 × 1440 takes {range} ms longer with it.")
@@ -85,7 +87,11 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
         "sun" | "lights" | "sky" | "showclusters" => return None,
         "shadows" => ("Costs time", WARNING, costs("0.8 to 1.8")),
         "gtao" => ("Costs time", WARNING, costs("0.7 to 1.1")),
-        "gi" => ("Costs time", WARNING, costs("1.7 to 3.5")),
+        "gi" => (
+            "Costs time",
+            WARNING,
+            costs("1.7 to 3.5") + " That was before it reached further than 43 m.",
+        ),
         LAMPS => ("Costs time", WARNING, costs("1.1 to 2.2")),
         EVERY_LAMP => (
             "Costs time",
@@ -150,6 +156,13 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             text(
                 "a forest with detailed trees takes a third less time. Simple scenes take as long as before.",
             ),
+        ),
+        "simpleleaves" => (
+            "Forests",
+            DIM,
+            "Light rays find leaves about a quarter sooner with it, measured without a graphics card. \
+             Not measured on a Mac yet."
+                .into(),
         ),
         "demandprobes" => (
             "Saves time",
@@ -239,7 +252,7 @@ fn milliseconds(seconds: f32) -> String {
     format!("{:.1} ms", seconds * 1000.0)
 }
 
-fn needed_by(name: &str) -> Option<&'static str> {
+pub fn needed_by(name: &str) -> Option<&'static str> {
     let known = NEEDS.iter().find(|(child, _)| *child == name);
     known.map(|(_, needed)| *needed)
 }
@@ -249,7 +262,7 @@ fn preset_named(name: &str) -> Settings {
 }
 
 /// Which presets have a technique, in words.
-fn presets_with(name: &str) -> String {
+pub fn presets_with(name: &str) -> String {
     let with: Vec<_> = PRESETS
         .iter()
         .filter(|(preset, _)| preset_named(preset).has(name))

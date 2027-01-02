@@ -7,6 +7,7 @@ use glam::{
     camera::rh::{proj::directx, view},
 };
 
+/// How far it turns for each step of the mouse, in radians.
 pub const SENSITIVITY: f32 = 0.002;
 /// From the bottom of the picture to the top.
 pub const FIELD_OF_VIEW: f32 = std::f32::consts::FRAC_PI_3;

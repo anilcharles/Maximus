@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
+| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, simple leaves for light rays, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. Upscaling now does the
@@ -312,7 +312,7 @@ occlusion or upscaling. GPU 99% is the time that the slowest 1% of frames reach 
 | Ultra | 80% | yes | yes | yes |
 | Cinematic | 80% | yes | yes | yes |
 
-High, Ultra and Cinematic have demand-driven probes since 1 January 2027, which the measurements below don't include.
+High, Ultra and Cinematic have demand-driven probes since 1 January 2027, which the measurements below don't include. Nor do they include the two widest grids of probes, which came on a day later.
 
 Cinematic also has virtual shadow maps, fog that light shines through, clouds, contact shadows, screen-space
 reflections, subsurface scattering, wind and occlusion culling. It was added on 31 December 2026 and is
@@ -383,7 +383,7 @@ gains 5% in the forest. Occlusion culling, impostors and streaming change it by 
 
 Measured on 1 January 2027 on the M1 Max at 2560×1440, in quick runs, so differences of about 0.1 ms mean little. Each number
 is how many more milliseconds the graphics card needs for a frame with the setting than without it,
-in High without demand-driven probes. Below zero, it is faster with it. The last scene is
+in High without demand-driven probes and the two widest grids of probes. Below zero, it is faster with it. The last scene is
 [every-setting.json](every-setting.json), which has something to do for every setting but hierarchical instancing.
 
 | Setting | outdoor | night | stress | indoor | every-setting |
@@ -443,8 +443,8 @@ Demand-driven probes came on after that, so High, Ultra and Cinematic should be 
 
 ### Bounced light and lamp shadows
 
-DDGI (Majercik et al., 2019): three grids of 16 × 8 × 16 probes around the camera, 0.6, 1.8 and 5.4 m
-apart. Each frame lights 512 of the 6,144 probes with 64 rays each. The two lamps that light most of
+DDGI (Majercik et al., 2019): five grids of 16 × 8 × 16 probes around the camera, 0.6, 1.8, 5.4, 16.2 and 48.6 m
+apart, so light bounces up to about 390 m away. Each frame lights 512 of the 10,240 probes with 64 rays each. The two lamps that light most of
 what is around the camera cast shadows, from six maps of 1024×1024 each.
 
 Each was switched off in High, to see what it adds:
@@ -463,12 +463,38 @@ little indoors, because the sky lights everything far too much.
 
 Each picture shows, from left to right: before, High without bounced light and lamp shadows, and the
 reference. They were not taken again since those were added, nor since GTAO got lighter and demand-driven
-probes came on.
+probes and its two widest grids came on.
 
 ![indoor](images/indoor.jpg)
 ![outdoor](images/outdoor.jpg)
 ![night](images/night.jpg)
 ![stress](images/stress.jpg)
+
+The table is from before the two widest grids, which came on 2 January 2027. Without them, everything more than about 43 m away only had the even light
+of the sky. In a test town 80 to 250 m away, FLIP against the path tracer went from 0.060 to 0.055 at 480×270 with a software graphics card,
+and shaded walls have the color of the lit ones beside them. With `demandprobes`, each frame has as many rays as before. Without it,
+each probe has its turn every 20 frames instead of 12. Before the first picture of a scene, two thirds more rays are followed. The time on the M1 Max isn't measured yet.
+
+### Simple Leaves
+
+Rays of bounced light have to ask the image of a leaf for its holes wherever they meet one, and a detailed fir has hundreds of thousands
+of triangles. With `simpleleaves`, they meet up to 16,384 patches for each mesh of leaves instead, made from the voxels of Voxel Trees.
+That is for leaves with holes, or with more triangles than that. Others, and those that Voxel Trees leaves out, stay as they are.
+A patch is a triangle without holes, with the average color of the leaves around it. All together cover as much as the leaves.
+
+262,144 rays through the firs, saplings and ferns of `docs/forest.py`, on a software graphics card:
+
+| | Real leaves | Patches |
+|---|---|---|
+| Rays that get further than 2 m, 8 m and 32 m | 90.6%, 67.4%, 34.4% | 90.0%, 66.2%, 33.1% |
+| Brightness of what they hit | 0.094 | 0.094 |
+| Questions about holes for each ray | 0.39 | 0 |
+| Time for all rays | 1,118 ms | 849 ms |
+| Time to prepare the scene | 6.9 s | 2.0 s |
+
+Times of a software card only hint at those of a real one. It isn't measured on the M1 Max yet, so it is off in every preset. Switch it on in the
+Render tab, or with `--with high+simpleleaves`. It does nothing with `manylights`, whose shadows show single leaves, and path tracing always has
+the real leaves.
 
 ### Demand-driven light probes
 
@@ -558,7 +584,7 @@ size of a pixel, an idea from [Nanite Foliage](https://dev.epicgames.com/documen
   decide that for themselves.
 
 Trunks, images that repeat every meter, materials made of nodes, glowing, see-through and animated things, lamp shadows and virtual shadow maps keep
-their meshes, and so do rays. The lists are made in the background once it is switched on, and again
+their meshes. So do rays, unless `simpleleaves` is on. The lists are made in the background once it is switched on, and again
 for meshes that are edited.
 
 Time on the graphics card for a frame of the fir forest from `docs/forest.py` at 2560×1440:
@@ -1237,7 +1263,7 @@ ones that weren't used for the longest time are deleted first. **The speed on th
   strong bumps. Elsewhere the sun and lamps don't show them.
 - Only the two strongest lamps cast shadows. The others shine through walls, except with path tracing or
   with `manylights`, which is off in every preset.
-- Bounced light follows a change within about a second, and reaches up to about 40 m from the camera.
+- Bounced light follows a change within about a second, and reaches up to about 390 m from the camera.
   It needs a graphics card with ray queries. Previews of cameras and materials don't have it.
 - With `demandprobes`, probes that the picture doesn't use keep older light, so turning the camera around
   quickly can show it for a moment.

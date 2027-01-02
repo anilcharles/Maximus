@@ -185,6 +185,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/terminal.rs`, `src/terminal_ui.rs` | The terminal they run in, and how it looks |
 | `src/tools.rs` | What AI tools can do in the editor |
 | `src/mesh_tools.rs` | How AI tools model |
+| `src/look_tools.rs` | What they find out without a picture: what is at a point, how things move, how sounds are and what drawing costs |
 | `src/timeline.rs` | The Animation tab: recording and editing keys |
 | `src/camera.rs` | The camera: flying, and turning around a point |
 | `src/walk.rs` | W A S D and the mouse wheel: moving the view smoothly |
@@ -222,7 +223,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/virtual_textures.rs` | Keeping only the parts of images that can be seen on the graphics card: [how it works](docs/virtual-texturing.md) |
 | `src/virtualized_geometry.rs` | Drawing clusters only as detailed as can be seen: [how it works](docs/virtualized-geometry.md) |
 | `src/impostors.rs` | Drawing small, distant objects as flat pictures |
-| `src/voxels.rs` | Drawing distant leaves as voxels the size of a pixel |
+| `src/voxels.rs` | Drawing distant leaves as voxels the size of a pixel, and simple leaves for light rays |
 | `src/virtual_shadows.rs` | The sun's shadow in pages, sharp at any distance |
 | `src/occlusion.rs` | The depth in small sizes, to find what is hidden |
 | `src/air.rs` | Fog that light shines through, and clouds |

@@ -82,6 +82,18 @@ impl SoundFile {
     }
 }
 
+impl SoundFile {
+    /// Frames in each second.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// In seconds.
+    pub fn length(&self) -> f32 {
+        self.frames as f32 / self.rate as f32
+    }
+}
+
 impl Decoder for SoundFile {
     type Error = FromFileError;
 

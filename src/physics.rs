@@ -449,7 +449,9 @@ impl Physics {
     }
 
     fn handle(&self, index: usize) -> Option<RigidBodyHandle> {
-        *self.bodies.get(index)?
+        // Without scripts, only what falls is known by its place in the list.
+        let falls = || Some(self.falling.get(index)?.as_ref()?.handle);
+        self.bodies.get(index).copied().flatten().or_else(falls)
     }
 
     /// Where an object is after the last step, or where a script just put it.

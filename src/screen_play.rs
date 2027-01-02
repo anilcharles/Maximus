@@ -864,6 +864,11 @@ impl Editor {
         self.overlay.clock
     }
 
+    /// What the game keeps for good is no saved game.
+    fn has_saved_games(&self) -> bool {
+        !self.saves().get().games().is_empty()
+    }
+
     /// If there is nothing that a button could do now.
     fn is_act_off(&self, act: &Act, has_saved: bool) -> bool {
         match act {
@@ -899,7 +904,7 @@ impl Editor {
             }
             return;
         }
-        let has_saved = !self.saves().get().is_empty();
+        let has_saved = self.has_saved_games();
         if self.is_act_off(&button.act, has_saved) {
             return;
         }
@@ -990,7 +995,7 @@ impl Editor {
         self.share_input();
         let (front, asks) = (self.overlay.front(), self.is_screen_asking());
         let now = self.screen_clock();
-        let has_saved = front.is_some() && !self.saves().get().is_empty();
+        let has_saved = front.is_some() && self.has_saved_games();
         let mut overlay = std::mem::take(&mut self.overlay);
         let (moved, held) = ui.input(|input| {
             let pointer = &input.pointer;
@@ -1241,6 +1246,7 @@ mod tests {
         draw(&mut editor, &context, Vec::new());
         assert!(editor.overlay.leaving.is_empty());
         // It is there again in every game.
+        assert!(!editor.has_saved_games());
         editor.run_now(Command::Stop);
         editor.run_now(Command::Play);
         assert_eq!(value(&editor, "volume").unwrap(), "90");

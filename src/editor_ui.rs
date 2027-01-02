@@ -2820,10 +2820,10 @@ pub fn why_not(technique: &str) -> &'static str {
     }
 }
 /// The techniques that need them.
-pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
+pub const NEEDS_RAYS: [&str; 4] = ["gi", "demandprobes", "simpleleaves", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 31] = [
+pub const EXPLAINED: [Technique; 32] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2934,6 +2934,13 @@ pub const EXPLAINED: [Technique; 31] = [
         about: "Draws distant leaves as voxels the size of a pixel.",
         more: "Trees keep their full shape far away, and the leaves need no images with holes there. \
                Close leaves, trunks, materials made of nodes and Virtual Shadows keep their meshes.",
+    },
+    Technique {
+        name: "simpleleaves",
+        title: "Simple Leaves",
+        about: "Light that bounces sees simple leaves, made from voxels.",
+        more: "They cover as much as the real ones and have no holes, so rays find them sooner. Leaves with materials made of nodes stay as they are. Only with \
+               Bounced Light and without Many Lights, whose shadows show single leaves.",
     },
     Technique {
         name: "virtualshadows",
