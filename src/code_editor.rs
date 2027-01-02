@@ -477,8 +477,12 @@ impl Editor {
         }
         let (restarts, quits, error) = (game.restarts(), game.quits(), game.take_error());
         let goes_to = game.goes_to();
+        let written = game.stage().saves.get().write_values(false);
         for (level, text) in game.take_said() {
             self.say(level, text);
+        }
+        if let Err(error) = written {
+            self.say(Level::Error, error);
         }
         if let Some(error) = error {
             self.play = Play::Paused;
@@ -517,7 +521,27 @@ impl Editor {
             scenes: scenes.map(String::from).collect(),
             place: self.scenes.place(),
             memories,
+            saves: self.saves(),
         }
+    }
+
+    /// The saved games of the project that is open.
+    pub fn saves(&self) -> crate::saves::Shared {
+        let folder =
+            match &self.player {
+                Some(player) => player.folder().map(|folder| folder.join("Saved Games")),
+                None => (self.preferences_file.as_deref().zip(self.path())).map(
+                    |(preferences, project)| crate::saves::folder_of_project(preferences, project),
+                ),
+            };
+        let mut known = self.saves.borrow_mut();
+        if !known.as_ref().is_some_and(|known| known.0 == folder) {
+            *known = Some((folder.clone(), crate::saves::Shared::open(folder)));
+        }
+        known
+            .as_ref()
+            .map(|known| known.1.clone())
+            .unwrap_or_default()
     }
 
     /// The game goes on in another scene, as if nothing was loaded in between. Stop goes back to the scene

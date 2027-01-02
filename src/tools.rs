@@ -637,6 +637,15 @@ const TOOLS: &[Tool] = &[
          project. Only a game that was exported there before is replaced. What is given here is kept in the project. Save the project too."
     ),
     tool!(
+        "delete_saved_games",
+        "Delete saved games",
+        Changes,
+        Nothing,
+        delete_saved_games,
+        "Deletes the games that were saved while playing this project in the editor, and what scripts kept there with \
+         keep. It can't be undone, so ask the person first. Games saved by players of an exported game stay."
+    ),
+    tool!(
         "change_view_settings",
         "Change how the editor draws",
         Changes,
@@ -3596,6 +3605,15 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     Ok(Outcome::Done(what.into(), Value::Null))
 }
 
+fn delete_saved_games(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
+    if editor.play != Play::Stopped {
+        return Err("Stop the game first, with play.".into());
+    }
+    let count = editor.saves().get().delete_all()?;
+    let what = format!("Deleted {count} saved games");
+    Ok(Outcome::Done(what, Value::Null))
+}
+
 fn export_game(editor: &mut Editor, given: ExportGame) -> Result<Outcome, String> {
     needs_editing(editor)?;
     let folder = folder(editor)?;
@@ -4078,6 +4096,7 @@ pub mod tests {
         Command::Mixer(_) => "change_mixer",
         Command::PlayFromFirst | Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ExportGame => "export_game",
+        Command::DeleteSavedGames => "delete_saved_games",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",

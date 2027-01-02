@@ -25,6 +25,7 @@ use crate::{
     music_player::{Place, is_in},
     physics::{Physics, STEP},
     routes::Route,
+    saves,
     scripts::{Built, Described},
     synth::hit_word,
 };
@@ -136,6 +137,7 @@ pub struct Stage {
     pub place: usize,
     /// What the scenes before it remembered.
     pub memories: Memories,
+    pub saves: saves::Shared,
 }
 
 /// An object, if it stays apart from others, and where it is.
@@ -776,6 +778,55 @@ impl Host {
         self.nearby.len() as u32
     }
 
+    /// What `saved` in script_api.rs asks for. Returns if it worked.
+    fn save(&mut self, what: u32, name: &str) -> bool {
+        let saves = self.stage.saves.clone();
+        let mut saves = saves.get();
+        let done = match what {
+            0 => {
+                let scene = self.stage.scenes.get(self.stage.place);
+                saves.save(name, scene.map_or("", String::as_str), &self.memories)
+            }
+            1 => {
+                let Some(game) = saves.game(name) else {
+                    return false;
+                };
+                let scenes = &self.stage.scenes;
+                let place = scenes.iter().position(|scene| *scene == game.scene);
+                let text = format!(
+                    "{name} was saved in the scene {}, which is gone.",
+                    game.scene
+                );
+                place.ok_or(text).map(|place| {
+                    self.memories = game.values.clone();
+                    self.goes_to = Some(place);
+                })
+            }
+            2 => saves.delete(name),
+            3 => {
+                self.memories.remove(name);
+                Ok(())
+            }
+            _ => {
+                self.memories.clear();
+                self.goes_to = Some(0);
+                Ok(())
+            }
+        };
+        done.inspect_err(|error| self.say(Level::Error, error))
+            .is_ok()
+    }
+
+    /// Keeps a value that belongs to no saved game.
+    fn keep(&mut self, name: String, value: String) -> Result<(), wasmi::Error> {
+        let mut saves = self.stage.saves.get();
+        saves.keep(name, value);
+        let values = saves.values().iter();
+        let letters: usize = values.map(|(name, value)| name.len() + value.len()).sum();
+        drop(saves);
+        self.remembers_too_much(letters)
+    }
+
     /// Goes on in another scene after this step.
     fn go_on(&mut self, name: &str, next: bool) {
         let scenes = &self.stage.scenes;
@@ -800,7 +851,12 @@ impl Host {
             .memories
             .iter()
             .map(|(name, value)| name.len() + value.len());
-        if letters.sum::<usize>() > MOST_REMEMBERED {
+        let letters = letters.sum();
+        self.remembers_too_much(letters)
+    }
+
+    fn remembers_too_much(&mut self, letters: usize) -> Result<(), wasmi::Error> {
+        if letters > MOST_REMEMBERED {
             let text = "Scripts remember too much.";
             self.say(Level::Error, text);
             return Err(wasmi::Error::new(text));
@@ -2092,7 +2148,24 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
             caller.data_mut().remember(name, value)
         },
     )?;
-    // The name of the scene, or what is remembered under a name. Returns how long that is, even if
+    linker.func_wrap(
+        M,
+        "keep",
+        |mut caller: Of, name: u32, length: u32, value: u32, value_length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            let value = read_text(&mut caller, value, value_length)?;
+            caller.data_mut().keep(name, value)
+        },
+    )?;
+    linker.func_wrap(
+        M,
+        "saved",
+        |mut caller: Of, what: u32, name: u32, length: u32| {
+            let name = read_text(&mut caller, name, length)?;
+            Ok(u32::from(caller.data_mut().save(what, &name)))
+        },
+    )?;
+    // What `text_from` in script_api.rs asks for. Returns how long that is, even if
     // there is no room for it, or `NOTHING`.
     linker.func_wrap(
         M,
@@ -2100,9 +2173,23 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, wasmi::Error> {
         |mut caller: Of, what: u32, name: u32, length: u32, out: u32, most: u32| {
             let name = read_text(&mut caller, name, length)?;
             let (memory, host) = memory(&mut caller)?;
+            let saves = host.stage.saves.get();
             let text = match what {
-                0 => host.stage.scenes.get(host.stage.place),
-                _ => host.memories.get(&name),
+                0 => host.stage.scenes.get(host.stage.place).cloned(),
+                1 => host.memories.get(&name).cloned(),
+                2 => saves.values().get(&name).cloned(),
+                3 => {
+                    let names = saves.games();
+                    let names: Vec<_> = names.iter().map(|game| &*game.name).collect();
+                    Some(names.join("\n"))
+                }
+                4 => saves.game(&name).map(|game| game.scene.clone()),
+                5 => saves.game(&name).map(saves::SavedGame::when),
+                // No name of a saved game has such a letter.
+                _ => name.split_once('\n').and_then(|(game, name)| {
+                    let game = saves.game(game)?;
+                    game.values.get(name).cloned()
+                }),
             };
             let Some(text) = text else {
                 return Ok(NOTHING);
@@ -3414,6 +3501,94 @@ impl Game for Rules {
     }
 
     #[test]
+    fn scripts_save_games_and_go_on_with_them() {
+        let code = "use maximus::*;
+game! { pub struct Rules { steps: i32 = 0, } }
+impl Game for Rules {
+    fn update(&mut self, _dt: f32) {
+        self.steps += 1;
+        if self.steps > 1 { return; }
+        match (scene_name().as_str(), recall::<i32>(\"coins\")) {
+            (\"One\", 0) if saved_games().is_empty() => {
+                log(format!(\"{} {}\", load_game(\"a\"), save_game(\"\")));
+                remember(\"coins\", 3);
+                remember(\"place\", vec3(1.0, 2.0, 3.0));
+                next_scene();
+            }
+            (\"Two\", 3) if !knows(\"again\") => {
+                log(format!(\"{} {}\", save_game(\"a\"), save_game(\"b b\")));
+                keep(\"record\", kept::<i32>(\"record\").max(7));
+                remember(\"coins\", 5);
+                forget(\"place\");
+                log(knows(\"place\"));
+                let all = saved_games();
+                log(format!(\"{} {} {} {}\", all.len(), all[0].name, all[1].scene, all[1].recall::<i32>(\"coins\")));
+                new_game();
+            }
+            (\"One\", 0) => {
+                log(format!(\"new {} {}\", knows(\"coins\"), kept::<i32>(\"record\")));
+                delete_game(\"b b\");
+                remember(\"lost\", true);
+                load_game(\"a\");
+            }
+            _ => {}
+        }
+    }
+}";
+        let code = code.replace(
+            "            _ => {}\n",
+            "            _ => {}\n        }\n        if kept::<i32>(\"turn\") == 1 {\n            \
+             log(format!(\"{} {:?} {}\", recall::<i32>(\"coins\"), recall::<Vec3>(\"place\"), knows(\"lost\")));\n",
+        );
+        let code = code.replace(
+            "load_game(\"a\");\n",
+            "keep(\"turn\", 1);\n load_game(\"a\");\n",
+        );
+        let code = code.replace("if !knows(\"again\")", "if kept::<i32>(\"turn\") == 0");
+        let mut document = Document::default();
+        document.add_script("rules", Some(&code));
+        let mut stage = Stage {
+            scenes: ["One", "Two"].map(String::from).into(),
+            ..Stage::default()
+        };
+        let saves = stage.saves.clone();
+        let library = Library::new();
+        let mut all = Vec::new();
+        for _ in 0..10 {
+            let mut test = Test::on(document.clone(), &library, stage.clone());
+            test.play(0.2);
+            all.extend(test.said());
+            let Some((place, memories)) = test.game().goes_to() else {
+                break;
+            };
+            (stage.place, stage.memories) = (place, memories);
+        }
+        let right = [
+            "A saved game needs a name.",
+            "false false",
+            "true true",
+            "false",
+            "2 b b Two 3",
+            "new false 7",
+            // Once right after loading, and once in the scene.
+            "3 Vec3 { x: 1.0, y: 2.0, z: 3.0 } false",
+            "3 Vec3 { x: 1.0, y: 2.0, z: 3.0 } false",
+        ];
+        assert_eq!(all, right);
+        assert_eq!(saves.get().games().len(), 1);
+
+        // A scene can have another name by now.
+        stage.scenes = ["One", "Three"].map(String::from).into();
+        stage.place = 0;
+        stage.memories = Memories::new();
+        let mut test = Test::on(document, &library, stage);
+        test.play(0.2);
+        let said = test.said().join("\n");
+        assert!(said.contains("the scene Two, which is gone"), "{said}");
+        assert!(test.game().goes_to().is_none());
+    }
+
+    #[test]
     fn scripts_go_to_other_scenes_and_remember() {
         let code = "use maximus::*;
 game! { pub struct Rules { all: i32 = 0, } }
@@ -3979,6 +4154,7 @@ impl Script for Pilot {
                 scenes: names.clone(),
                 place,
                 memories,
+                saves: Default::default(),
             };
             let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
             let went_on = (1..240).find_map(|second| {
@@ -4011,6 +4187,7 @@ impl Script for Pilot {
             scenes: names.clone(),
             place,
             memories,
+            saves: Default::default(),
         };
         let mut test = Test::on(scenes[place].clone(), &Library::new(), stage);
         test.play(0.5);
@@ -4089,6 +4266,7 @@ impl Game for Tester {{
     fn the_third_person_template_can_be_played() {
         let (document, library) = template("third-person");
         reaches_the_end(document.clone(), &library);
+        goes_on_at_the_checkpoint(document.clone(), &library);
         rides_the_platform(document.clone(), &library);
         is_seen_and_hurt(document, &library);
     }
@@ -4132,9 +4310,49 @@ impl Game for Tester {{
         for text in ["Checkpoint", "You have the key card.", "You made it in"] {
             assert!(all.contains(text), "{text}: {all}");
         }
-        // After some seconds it starts again.
+        // After some seconds it starts from the beginning.
         test.play(14.0);
-        assert!(test.game().restarts());
+        assert_eq!(test.game().goes_to(), Some((0, Memories::new())));
+    }
+
+    fn goes_on_at_the_checkpoint(document: Document, library: &Library) {
+        let zone = (document.objects.iter())
+            .find(|one| one.name == "Checkpoint" && one.position.z < -5.0)
+            .unwrap();
+        let (place, player) = (zone.position, named(&document, "Player"));
+        let code = format!(
+            "
+        if self.step > 0 || time() < 1.5 {{ return; }}
+        self.step = 1;
+        player.set_position(vec3({:?}, 1.0, {:?}));",
+            place.x, place.z
+        );
+        let mut stage = Stage {
+            scenes: vec!["Harbor".into()],
+            ..Stage::default()
+        };
+        let mut test = Test::on(with_rules(document.clone(), &code), library, stage.clone());
+        test.play(2.5);
+        assert_eq!(test.game().take_error(), None);
+        assert!(
+            test.game().shown().contains("is saved"),
+            "{}",
+            test.game().shown()
+        );
+        drop(test);
+
+        // Later, the game is started again.
+        let mut test = Test::on(document.clone(), library, stage.clone());
+        test.play(0.3);
+        let shown = test.game().shown().to_owned();
+        assert!(shown.contains("Press L to go on"), "{shown}");
+        test.game().input.set(Button::Key(KeyCode::KeyL), true);
+        test.play(0.4);
+        stage.memories = test.game().goes_to().unwrap().1;
+        let mut test = Test::on(document, library, stage);
+        test.play(0.3);
+        let at = test.at(player);
+        assert!(at.with_y(0.0).distance(place.with_y(0.0)) < 1.0, "{at}");
     }
 
     fn rides_the_platform(document: Document, library: &Library) {

@@ -1599,8 +1599,8 @@ pub fn scene_name() -> String {
     text_from(0, "")
 }
 
-/// Keeps a value for later, also for the next scenes. It is gone when the game stops, and `restart`
-/// puts back what it was when the scene started.
+/// Keeps a value for later, also for the next scenes. It is gone when the game stops, unless `save_game`
+/// saves it, and `restart` puts back what it was when the scene started.
 ///
 /// ```
 /// remember("health", self.health);
@@ -1623,11 +1623,7 @@ pub fn remember(name: &str, value: impl Value) {
 /// let coins: i32 = recall("coins");
 /// ```
 pub fn recall<T: Value + Default>(name: &str) -> T {
-    let mut value = T::default();
-    if knows(name) {
-        value.read(&text_from(1, name));
-    }
-    value
+    read_from(1, name)
 }
 
 /// If something was kept under this name.
@@ -1642,7 +1638,125 @@ pub fn count(name: &str, more: i32) -> i32 {
     now
 }
 
-/// A text that the engine has: 0 is the name of the scene, and 1 what was kept under a name.
+/// Forgets what was kept under this name.
+pub fn forget(name: &str) {
+    saved(3, name);
+}
+
+// ---------------------------------------------------------------- Saved games
+
+/// Saves the game under a name, such as `"Slot 1"`, and returns if that worked. What `remember` and `count`
+/// know is saved, and which scene it is. It is still there when the game is closed and started again.
+///
+/// Where things are is not saved by itself. Remember what matters, and look for it in `start`:
+///
+/// ```
+/// remember("place", me.position());
+/// save_game("Slot 1");
+/// ```
+pub fn save_game(name: &str) -> bool {
+    saved(0, name)
+}
+
+/// Goes on with a saved game: its scene starts after this step, with what was remembered then. `false` if
+/// there is none of this name.
+pub fn load_game(name: &str) -> bool {
+    saved(1, name)
+}
+
+pub fn delete_game(name: &str) {
+    saved(2, name);
+}
+
+/// Forgets everything that was remembered and starts in the first scene after this step. Saved games stay. What
+/// you `remember` right after it is known there, such as how hard the game should be.
+pub fn new_game() {
+    saved(4, "");
+}
+
+/// All saved games, the last one first.
+///
+/// ```
+/// if let Some(last) = saved_games().first() {
+///     load_game(&last.name);
+/// }
+/// ```
+pub fn saved_games() -> Vec<SavedGame> {
+    let names = text_from(3, "");
+    let names = names.lines().map(|name| SavedGame {
+        name: name.into(),
+        scene: text_from(4, name),
+        when: text_from(5, name),
+    });
+    names.collect()
+}
+
+/// One of the `saved_games`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SavedGame {
+    pub name: String,
+    /// The name of the scene where it goes on.
+    pub scene: String,
+    /// When it was saved, on the clock of the player: `2027-01-02 14:30`.
+    pub when: String,
+}
+
+impl SavedGame {
+    /// What was remembered when it was saved, to show it before it is loaded.
+    ///
+    /// ```
+    /// let coins: i32 = saved.recall("coins");
+    /// ```
+    pub fn recall<T: Value + Default>(&self, name: &str) -> T {
+        read_from(6, &format!("{}\n{name}", self.name))
+    }
+}
+
+/// Keeps a value for good, such as a record or what the player chose. It belongs to no saved game: loading
+/// one doesn't change it, and it is there in every later game.
+///
+/// ```
+/// keep("record", kept::<i32>("record").max(self.points));
+/// ```
+pub fn keep(name: &str, value: impl Value) {
+    let value = value.text();
+    unsafe {
+        host::keep(
+            name.as_ptr(),
+            name.len() as u32,
+            value.as_ptr(),
+            value.len() as u32,
+        );
+    }
+}
+
+/// A value that `keep` has, or else 0, nothing or `false`.
+pub fn kept<T: Value + Default>(name: &str) -> T {
+    read_from(2, name)
+}
+
+/// 0 saves, 1 loads and 2 deletes a game. 3 forgets a value, and 4 all of them.
+fn saved(what: u32, name: &str) -> bool {
+    let works = unsafe { host::saved(what, name.as_ptr(), name.len() as u32) != 0 };
+    if works && [1, 4].contains(&what) {
+        LEAVES.set(true);
+    }
+    works
+}
+
+/// A value from a text that the engine has.
+fn read_from<T: Value + Default>(what: u32, name: &str) -> T {
+    let mut value = T::default();
+    let length = unsafe { host::text(what, name.as_ptr(), name.len() as u32, [].as_mut_ptr(), 0) };
+    if length != NOTHING {
+        value.read(&text_from(what, name));
+    }
+    value
+}
+
+/// A text that the engine has: 0 is the name of the scene, 1 what was remembered under a name, and 2 what
+/// is kept for good. 3 is the names of all saved games, 4 the scene of one, 5 when it was saved, and 6 what
+/// it remembers, by both names.
 fn text_from(what: u32, name: &str) -> String {
     let mut text = vec![0; 200];
     loop {
@@ -2646,6 +2760,8 @@ mod host {
         pub fn is_in_section(sound: u32, name: *const u8, length: u32) -> u32;
         pub fn change_group(name: *const u8, length: u32, volume: f32, seconds: f32);
         pub fn go_on(name: *const u8, length: u32, what: u32);
+        pub fn keep(name: *const u8, length: u32, value: *const u8, value_length: u32);
+        pub fn saved(what: u32, name: *const u8, length: u32) -> u32;
         pub fn remember(name: *const u8, length: u32, value: *const u8, value_length: u32);
         pub fn text(what: u32, name: *const u8, length: u32, out: *mut u8, most: u32) -> u32;
         /// 0 for something with a script, and 1 for what stays apart from others.
@@ -2803,6 +2919,9 @@ thread_local! {
     static SOUGHT: RefCell<HashMap<String, (Option<Object>, f32)>> = RefCell::default();
     static LATER: RefCell<Vec<Later>> = const { RefCell::new(Vec::new()) };
     static KINDS: RefCell<Vec<Option<Kind>>> = const { RefCell::new(Vec::new()) };
+    /// Another game starts after this step. The other scripts still belong to this one, and would change what
+    /// that game remembers.
+    static LEAVES: Cell<bool> = const { Cell::new(false) };
     static TEXT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -2847,7 +2966,7 @@ fn do_later() {
     // Two that hurt each other for being hurt would never end.
     for _ in 0..100 {
         let later = LATER.take();
-        if later.is_empty() {
+        if later.is_empty() || LEAVES.get() {
             return;
         }
         for what in later {
@@ -2880,7 +2999,7 @@ fn runs(object: Object) {
 
 fn start_new() {
     for script in NEW.take() {
-        if !script.gone.get() {
+        if !script.gone.get() && !LEAVES.get() {
             script.started.set(true);
             runs(script.object);
             script.script.borrow_mut().start(script.object);
@@ -2955,7 +3074,7 @@ extern "C" fn maximus_step(dt: f32) {
     start_new();
     for script in all() {
         // One that was made in this step starts in the next one.
-        if !script.gone.get() && script.started.get() {
+        if !script.gone.get() && script.started.get() && !LEAVES.get() {
             runs(script.object);
             script.script.borrow_mut().update(script.object, dt);
         }
@@ -2967,7 +3086,8 @@ extern "C" fn maximus_step(dt: f32) {
 extern "C" fn maximus_touched(one: u32, other: u32) {
     for (me, other) in [(one, other), (other, one)] {
         for script in own(Object(me)) {
-            if !script.gone.get() && script.started.get() && Object(other).exists() {
+            if !script.gone.get() && script.started.get() && Object(other).exists() && !LEAVES.get()
+            {
                 runs(script.object);
                 script
                     .script

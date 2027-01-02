@@ -410,6 +410,9 @@ impl Editor {
             self.item(ui, "Stop", "Esc", playing, Command::Stop);
             menu_line(ui);
             let exports = editable && !playing;
+            let command = Command::DeleteSavedGames;
+            let saved = !playing && !self.saves().get().is_empty();
+            self.item(ui, "Delete Saved Games", "", saved, command);
             self.item(ui, "Export Game…", "", exports, Command::ExportGame);
             menu_line(ui);
             let command = Command::Code(CodeAct::AddPlayer);

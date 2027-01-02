@@ -3,6 +3,7 @@
 //! editor_ui.rs, editor_windows.rs, camera_ui.rs and picture_ui.rs draw it.
 
 use std::{
+    cell::RefCell,
     collections::HashSet,
     f32::consts::TAU,
     ffi::OsString,
@@ -51,6 +52,7 @@ use crate::{
     preferences::Preferences,
     recovery::Recovery,
     reusable::ReuseAct,
+    saves::Shared,
     scene::Scene,
     scene_tabs::{SceneAct, SceneTabs},
     scenes,
@@ -159,6 +161,8 @@ pub enum Command {
     PlayFromFirst,
     /// Asks how the project becomes a game of its own.
     ExportGame,
+    /// What was saved while playing in the editor.
+    DeleteSavedGames,
     Pause,
     Step,
     Stop,
@@ -657,7 +661,9 @@ pub struct Editor {
     pub changed: bool,
     pub triangles: usize,
     pub preferences: Preferences,
-    preferences_file: Option<PathBuf>,
+    pub preferences_file: Option<PathBuf>,
+    /// The saved games of the project, and their folder.
+    pub saves: RefCell<Option<(Option<PathBuf>, Shared)>>,
     /// Settings from the command line are only for this time.
     remember_settings: bool,
     /// Whether AI tools can connect, and how.
@@ -808,6 +814,7 @@ impl Editor {
             scenes: SceneTabs::default(),
             preferences,
             preferences_file,
+            saves: RefCell::default(),
         };
         let version = concat!("Maximus ", env!("CARGO_PKG_VERSION"));
         editor.say(Level::Info, version);
@@ -1291,6 +1298,14 @@ impl Editor {
             Command::PlayFullWindow => self.start(true),
             Command::PlayFromFirst => self.play_from_first(),
             Command::ExportGame => self.ask_for_export(),
+            Command::DeleteSavedGames => {
+                let deleted = self.saves().get().delete_all();
+                match deleted {
+                    Ok(1) => self.say(Level::Info, "Deleted 1 saved game"),
+                    Ok(count) => self.say(Level::Info, format!("Deleted {count} saved games")),
+                    Err(error) => self.fail(error),
+                }
+            }
             Command::Pause => {
                 self.play = match self.play {
                     Play::Stopped => Play::Stopped,
@@ -1718,6 +1733,10 @@ impl Editor {
 
     /// Ends playing, in the scene that is open now.
     pub fn end_play(&mut self) {
+        let written = (self.game.as_ref()).map(|game| game.stage().saves.get().write_values(true));
+        if let Some(Err(error)) = written {
+            self.say(Level::Error, error);
+        }
         self.walk.halt();
         self.flying = false;
         self.full_window = false;

@@ -1,10 +1,10 @@
-use crate::hud;
+use crate::{hud, progress};
 use maximus::*;
 
 trigger! {
     /// The end of the level. With another scene behind this one, it goes on there.
     pub struct Goal {
-        /// The name of the next scene. Empty starts this one again.
+        /// The name of the next scene. Empty starts the game from the beginning.
         pub next: String = String::new(),
         left: f32 = -1.0,
     }
@@ -18,8 +18,10 @@ impl Trigger for Goal {
         if self.left > 0.0 {
             self.left -= dt;
             if self.left <= 0.0 {
+                // The checkpoint is in this scene, and not in the next one.
+                forget("checkpoint");
                 match self.next.is_empty() {
-                    true => restart(),
+                    true => progress::start_over(),
                     false => load_scene(&self.next),
                 }
             }

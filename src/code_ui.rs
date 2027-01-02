@@ -50,7 +50,7 @@ fn is_about_me(code: &str) -> bool {
 
 /// Code to click on, for those who don't know it yet: what it does, how it is shown, and what is put
 /// into the text.
-const PIECES: [(&str, &[(&str, &str)]); 9] = [
+const PIECES: [(&str, &[(&str, &str)]); 10] = [
     (
         "Keys and mouse",
         &[
@@ -187,6 +187,33 @@ const PIECES: [(&str, &[(&str, &str)]); 9] = [
         ],
     ),
     (
+        "Saved games",
+        &[
+            ("Save the game", "save_game(\"Slot 1\");\n"),
+            (
+                "Go on with a saved game",
+                "if !load_game(\"Slot 1\") {\n    log(\"Nothing was saved yet.\");\n}\n",
+            ),
+            (
+                "Go on with the last one",
+                "if let Some(last) = saved_games().first() {\n    load_game(&last.name);\n}\n",
+            ),
+            (
+                "Remember where this object is",
+                "remember(\"place\", me.position());\n",
+            ),
+            (
+                "Put it back there, in start",
+                "if knows(\"place\") {\n    me.set_position(recall(\"place\"));\n}\n",
+            ),
+            (
+                "Keep a record for good",
+                "keep(\"record\", kept::<i32>(\"record\").max(recall(\"coins\")));\n",
+            ),
+            ("Delete a saved game", "delete_game(\"Slot 1\");\n"),
+        ],
+    ),
+    (
         "Camera",
         &[
             ("Follow this object", "camera::follow(me, 5.0, 0.7);\n"),
@@ -207,6 +234,7 @@ const PIECES: [(&str, &[(&str, &str)]); 9] = [
             ("Write to the Console", "log(\"Hello\");\n"),
             ("A number by chance", "let number = random(0.0, 1.0);\n"),
             ("Start again", "restart();\n"),
+            ("Start from the beginning", "new_game();\n"),
             ("End the game", "quit();\n"),
         ],
     ),
