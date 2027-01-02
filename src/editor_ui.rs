@@ -2787,7 +2787,7 @@ pub fn why_not(technique: &str) -> &'static str {
 pub const NEEDS_RAYS: [&str; 3] = ["gi", "demandprobes", "manylights"];
 
 /// In the order of the settings window. It explains every one of `TECHNIQUES`.
-pub const EXPLAINED: [Technique; 30] = [
+pub const EXPLAINED: [Technique; 31] = [
     Technique {
         name: "sun",
         title: "Sun",
@@ -2974,6 +2974,14 @@ pub const EXPLAINED: [Technique; 30] = [
         about: "Only keeps detailed models in graphics memory where the camera is close.",
         more: "The simplest version of every model stays, so distant things never disappear. For \
                worlds with many different models. Path tracing always has all of them.",
+    },
+    Technique {
+        name: "hierarchicalinstancing",
+        title: "Hierarchical Instancing",
+        about: "Keeps a branch that a tree repeats only once in graphics memory.",
+        more: "Finds twigs and leaves that a model has hundreds of times, and draws close trees from \
+               them. Light rays and Virtual Shadows use simpler trees. Does nothing for models that don't \
+               repeat, or together with World Streaming. Path tracing always has whole trees.",
     },
     Technique {
         name: "film",

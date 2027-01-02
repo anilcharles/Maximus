@@ -52,6 +52,7 @@ pub const GROUPS: [(&str, &[&str]); 6] = [
             "voxeltrees",
             "virtualizedgeometry",
             "showclusters",
+            "hierarchicalinstancing",
             "streaming",
             "virtualtexturing",
         ],
@@ -130,6 +131,13 @@ fn cost(name: &str) -> Option<(&'static str, Color32, String)> {
             text(
                 "as fast in small scenes, and less graphics memory in large ones, where it can be slower while the camera moves.",
             ),
+        ),
+        "hierarchicalinstancing" => (
+            "Less memory",
+            DIM,
+            "Detailed trees take much less graphics memory. How long a frame takes with it was not \
+             measured yet."
+                .into(),
         ),
         "upscaling" => (
             "Saves time",

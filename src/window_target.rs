@@ -25,7 +25,7 @@ use crate::{
     reference::{Live, Reference},
     renderer::{Frame, Renderer, Side},
     scene::Scene,
-    scene_data::Edit,
+    scene_data::{Edit, Keeping},
     settings::Settings,
     ui_painter::{Picture, UiPainter},
 };
@@ -392,8 +392,8 @@ impl WindowTarget {
         }
     }
 
-    fn stream(&mut self, on: bool) {
-        if self.renderer.stream(on) {
+    fn keep(&mut self, keeping: Keeping) {
+        if self.renderer.keep(keeping) {
             self.rest = Rest::default();
             self.path_tracer = None;
             self.previews.clear();
@@ -674,7 +674,7 @@ impl WindowTarget {
             return Ok(());
         }
         // Path tracing shows everything exactly as it is.
-        self.stream(false);
+        self.keep(Keeping::Everything);
         if on_processor {
             if self.processor.is_none() {
                 let scene = self.renderer.scene.clone();
@@ -718,7 +718,7 @@ impl WindowTarget {
             path_tracer.set(gpu, &renderer, paths);
             path_tracer.draw(gpu, &mut renderer, &canvas.view, &frame, paths.samples)?;
         } else {
-            renderer.stream(frame.settings.has("streaming"));
+            renderer.keep(Keeping::of(&frame.settings));
             // Upscaling gets sharper with every frame.
             let upscales = frame.settings.has("upscaling");
             for _ in 1..if upscales { 32 } else { 1 } {
@@ -802,7 +802,7 @@ impl WindowTarget {
                 log::warn!("could not start path tracing: {error}");
             }
             if self.path_tracer.is_none() && self.processor.is_none() {
-                self.stream(frame.settings.has("streaming"));
+                self.keep(Keeping::of(&frame.settings));
             }
         }
         if self.still.is_none() {

@@ -2,7 +2,7 @@
 
 Which techniques give Maximus the best picture for the least cost, measured in the engine.
 
-**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
+**Status: steps 1 to 7 of the test order are done, and DDGI from step 8. Every realtime setting but hierarchical instancing was timed on the M1 Max, see "What every setting costs", and voxel trees under "Voxel trees". Decals, water
 and particles are built, but their speed is not measured yet.**
 
 Targets, on a Mac with an M1 Max at 2560×1440: 16.6 ms per frame, with at most 4 ms for global
@@ -17,7 +17,7 @@ illumination (GI) and reflections.
 | Shaders | WGSL |
 | Renderer | Deferred: a G-buffer (color, normal, roughness, motion, depth, and emitted light, varnish and the like if a material has some), lighting in a compute pass to HDR color, water, particles, see-through materials, upscaling with MetalFX on a Mac and a shader of our own elsewhere, then tone mapping with the scene's look: glow, tones and colors. Depth of field, motion blur and automatic exposure can be switched on |
 | Lighting | One sun with cascaded shadows, lamps with shadows for the two strongest, light from the sky with ambient occlusion, bounced light from demand-driven probes (High, Ultra and Cinematic), and fog. Fog that light shines through, clouds, screen-space reflections, shadows for every lamp (Many Lights), contact shadows, subsurface scattering and virtual shadow maps for the sun can be switched on. Scenes made in the editor can also have haze around the sun, leaf translucency and a sky that follows the sun as on a clear day, which the test scenes don't use |
-| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, streaming of detailed meshes and occlusion culling can be switched on |
+| Geometry | Terrain carved by water. The graphics card picks what each view draws, and how detailed. Impostors for distant objects, voxels for distant leaves, trees drawn from copies of their twigs, streaming of detailed meshes and occlusion culling can be switched on |
 | Scenes | A demo and four test scenes built in code, and scenes made in the editor, which can have glTF and FBX models and materials made of nodes |
 
 The first version was a forward renderer with 4× MSAA. Upscaling now does the
@@ -99,7 +99,7 @@ Foundations first, then techniques that others depend on, then the most complex.
 2. **Test scenes and the reference.** Done.
 3. **Cascaded shadow maps.** Done.
 4. **GPU-driven rendering and LOD.** Done. Impostors and mesh streaming are built, and off in every
-   preset, because only large scenes need them, and so are voxel trees. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
+   preset, because only large scenes need them, and so are voxel trees and hierarchical instancing. Virtual shadow maps and occlusion culling are only on in Cinematic, because they cost time in most scenes.
 5. **Clustered lighting.** Done. Stochastic many-light sampling is built on top of it, for shadows. It
    is off in every preset, because it takes about 5 ms longer on the M1 Max.
 6. **GTAO.** Done.
@@ -384,7 +384,7 @@ gains 5% in the forest. Occlusion culling, impostors and streaming change it by 
 Measured on 1 January 2027 on the M1 Max at 2560×1440, in quick runs, so differences of about 0.1 ms mean little. Each number
 is how many more milliseconds the graphics card needs for a frame with the setting than without it,
 in High without demand-driven probes. Below zero, it is faster with it. The last scene is
-[every-setting.json](every-setting.json), which has something to do for every setting.
+[every-setting.json](every-setting.json), which has something to do for every setting but hierarchical instancing.
 
 | Setting | outdoor | night | stress | indoor | every-setting |
 |---|---|---|---|---|---|
@@ -566,14 +566,44 @@ Time on the graphics card for a frame of the fir forest from `docs/forest.py` at
 | | `high` | with `voxeltrees` |
 |---|---|---|
 | M1 Max | 40.2 ms | 26.3 ms |
-| RTX 5070 Ti, drawn at full size | 13.2 ms | 7.3 ms |
+| RTX 5070 Ti, drawn at full size | 11.5 ms | 7.5 ms |
 
-On the 5070 Ti this is an earlier version, which changed thin grass to voxels sooner; on the M1 Max that one took 23.0 ms. Most
-of the gain is in the G-buffer: 18.9 to 7.8 ms on the M1 Max. Shadows gain a lot on the 5070 Ti (5.8 to 3.2 ms) and a little on
-the M1 Max (20.3 to 18.3 ms). Simple leaves, as in `outdoor` and `stress`, take as long as before. Voxels flicker no more than
+Most of the gain is in the G-buffer: 18.9 to 7.8 ms on the M1 Max. Shadows gain a little there (20.3 to 18.3 ms). Simple leaves, as in `outdoor` and `stress`, take as long as before. Voxels flicker no more than
 meshes in neighbouring frames. Low plants in the middle distance look a little grainy from close up.
 
 It is off in every preset. Switch it on in the Render tab, or with `--with high+voxeltrees`.
+
+### Hierarchical instancing
+
+A detailed tree is usually made of a few twigs that were placed hundreds of times, turned and resized, and then written to its
+file as one large mesh. With `hierarchicalinstancing`, those twigs are found again and stay in graphics memory once, an idea
+from [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage).
+
+- The search goes through the triangles in the order of the file. A copy uses the same places on the images in the same order,
+  and its corners are a turned, moved and resized version of the first one, to a thousandth of its size. It takes about 0.1
+  to 0.5 seconds for each detailed tree, when the technique is switched on or a scene is opened with it.
+- Each twig gets simpler versions of its own, made like those of a whole plant. Close trees are drawn as copies of them, by
+  the graphics card without more work for the processor. This counts for the picture, the usual sun shadows and lamp shadows.
+- From a version with at most a sixteenth of the triangles on, a tree is one mesh as before, because
+  thousands of tiny copies would only be slower. Light rays and virtual shadow maps use that version close up too. What is see-through
+  always stays one mesh.
+
+What it does to the needles of the trees from Poly Haven that `docs/forest.py` uses:
+
+| | Triangles | Twigs | Copies | Memory without | with |
+|---|---|---|---|---|---|
+| fir_tree_01 | 446,074 | 5 | 418 | 48 MB | 2.9 MB |
+| fir_sapling_medium, three trees | 1,512,103 | 7 each | 592 | 116 MB | 10.9 MB |
+| fir_sapling | 431,581 | none found | | | |
+
+With bounced light, what is prepared for its rays gets smaller too: a scene with only the first tree takes 263 instead of 359 MB
+in all. From inside its crown, 0.03% of the pixels differ visibly. Both were measured on a software graphics card. How long a
+frame takes with it was not measured yet.
+
+It does nothing for meshes with fewer than 20,000 triangles, without images, with bones, or that repeat less than four times. The needles
+of `fir_sapling` are bent along their branches, so no two are the same. It doesn't work together with `streaming`, and virtualized
+geometry keeps its own copy of all meshes. Path tracing always has whole trees. It is off in every preset. Switch it on in the Render tab, or with
+`--with high+hierarchicalinstancing`.
 
 ### Virtual shadow maps
 

@@ -10,8 +10,9 @@ use wgpu::{BufferUsages, TextureUsages as Usage};
 use crate::{materials::Graphs, profiler::Profiler, settings::Settings, virtual_textures};
 
 /// What shaders can ask for with `//#use` and its name.
-const PARTS: [(&str, &str); 6] = [
+const PARTS: [(&str, &str); 7] = [
     ("rays", include_str!("shaders/rays.wgsl")),
+    ("copies", include_str!("shaders/copies.wgsl")),
     ("clouds", include_str!("shaders/clouds.wgsl")),
     ("probes", include_str!("shaders/probes.wgsl")),
     ("sun_reaches", include_str!("shaders/sun_reaches.wgsl")),
@@ -452,6 +453,7 @@ mod tests {
             // These are only read as a part of the others.
             if [
                 "common.wgsl",
+                "copies.wgsl",
                 "fog_before.wgsl",
                 "graph.wgsl",
                 "picture_below.wgsl",
