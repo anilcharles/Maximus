@@ -34,7 +34,7 @@ const VARIABLE: &str = "MAXIMUS_SMALL_CLUSTERS";
 const BINDINGS: [&[u32]; 3] = [
     &[5, 6, 13],
     &[0, 1, 5, 7, 9, 10, 11, 12, 13],
-    &[0, 1, 2, 8, 9, 10, 11, 12, 13],
+    &[0, 1, 2, 8, 9, 10, 11, 12, 13, 40],
 ];
 
 /// The shader that draws them.

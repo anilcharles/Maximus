@@ -690,6 +690,7 @@ impl Scene {
                 material.two_sided,
             )
         });
+        self.graphs.soft = self.objects.iter().any(|object| object.clear > 0.0);
         self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
     }

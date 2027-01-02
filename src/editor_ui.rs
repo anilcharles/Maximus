@@ -1764,6 +1764,7 @@ impl Editor {
         let moves = stands(object.shape);
         let is_still = object.body != Body::Moving
             && object.bounce == 0.0
+            && object.soft == 0.0
             && object.sounds_like.is_automatic();
         // For these, sway means something else, or nothing.
         let is_loose =
@@ -1773,6 +1774,7 @@ impl Editor {
         let physics_summary = match object.body {
             _ if !has_body => "None",
             Body::None => "None",
+            Body::Fixed if object.soft > 0.0 => "Soft ground",
             Body::Fixed => "Fixed in place",
             Body::Moving => "Moving",
         }
@@ -1835,6 +1837,24 @@ impl Editor {
             }
             if object.body == Body::Moving {
                 number(ui, "Mass", &mut object.mass, 1.0, 0.01..=1000.0, true);
+            }
+            if object.body == Body::Fixed || object.shape == Shape::Terrain {
+                let changed = object.soft != 0.0;
+                let reset = property(ui, "Soft Ground", changed, |ui| {
+                    let mut deep = object.soft * 100.0;
+                    let limits = 0.0..=crate::tracks::SOFT.end() * 100.0;
+                    let bar = value_bar(ui, &mut deep, limits, false, " cm", Some(0.0));
+                    let bar = bar.on_hover_text(
+                        "How deep feet, balls and crates are pressed into it while the game plays, as \
+                         into snow, sand or mud. 0 is hard",
+                    );
+                    if bar.changed() {
+                        object.soft = deep / 100.0;
+                    }
+                });
+                if reset {
+                    object.soft = 0.0;
+                }
             }
             if object.body != Body::None {
                 number(ui, "Bounce", &mut object.bounce, 0.0, 0.0..=1.0, false);

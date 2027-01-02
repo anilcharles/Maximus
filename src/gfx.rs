@@ -10,7 +10,8 @@ use wgpu::{BufferUsages, TextureUsages as Usage};
 use crate::{materials::Graphs, profiler::Profiler, settings::Settings, virtual_textures};
 
 /// What shaders can ask for with `//#use` and its name.
-const PARTS: [(&str, &str); 10] = [
+const PARTS: [(&str, &str); 11] = [
+    ("tracks", include_str!("shaders/tracks.wgsl")),
     ("rays", include_str!("shaders/rays.wgsl")),
     ("copies", include_str!("shaders/copies.wgsl")),
     ("clouds", include_str!("shaders/clouds.wgsl")),
@@ -91,7 +92,11 @@ pub fn full_source(extra: &str, source: &str) -> String {
             full += file;
         }
     }
-    full + source
+    full += source;
+    if uses("tracks") {
+        full = full.replace("//#tracks ", "");
+    }
+    full
 }
 
 /// It can only be bound to what `entry` really uses, because that is where its layout comes from.

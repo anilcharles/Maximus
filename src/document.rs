@@ -340,6 +340,9 @@ pub struct Object {
     /// How much it gives way to the wind. 1 is usual for plants. Its parts bend around `position`.
     #[serde(default = "unknown_sway")]
     pub sway: f32,
+    /// How deep feet and things are pressed into it, in meters, as into snow, sand or mud. See tracks.rs.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub soft: f32,
     /// Half the width and depth of a level ellipse that it goes around while the scene plays.
     pub circle: [f32; 2],
     /// How fast it goes around that, in degrees per second, and where on it `position` is.
@@ -425,6 +428,10 @@ pub struct Object {
 }
 
 /// For files from before there was wind. `Document::parse` puts what is usual in its place.
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 fn unknown_sway() -> f32 {
     f32::NAN
 }
@@ -455,6 +462,7 @@ impl Default for Object {
             turning: 0.0,
             tumbling: 0.0,
             sway: 0.0,
+            soft: 0.0,
             circle: [0.0; 2],
             circling: 0.0,
             circle_start: 0.0,
@@ -809,7 +817,7 @@ impl Object {
             cone_softness,
             lamp_visible
         );
-        take!(translucent, subsurface);
+        take!(translucent, subsurface, soft);
         if self.shape == Shape::Terrain {
             // It has no motion of its own and never falls.
             return;
@@ -2844,6 +2852,7 @@ impl Library {
                 part.random = crate::scene::random_of(number);
                 part.motion = motion.clone();
                 part.sway = object.sway;
+                part.clear = object.soft;
             }
             if object.shape == Shape::Lamp {
                 let mut lamp = light(object);

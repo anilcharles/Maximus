@@ -733,6 +733,9 @@ impl VirtualizedGeometry {
                 (13, self.params.as_entire_binding()),
             ];
             resources.extend(data.image_bindings([5, 6, 7]));
+            if data.tracks.is_made() {
+                resources.push((40, data.tracks.buffer.as_entire_binding()));
+            }
             gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
         });
         let small = self.small.as_ref().map(|small| {
@@ -749,10 +752,11 @@ impl VirtualizedGeometry {
                 (12, vertices),
                 (13, &self.params),
             ];
-            small.bind(
-                device,
-                parts.map(|(number, part)| (number, part.clone())).into(),
-            )
+            let mut parts: Vec<_> = parts.map(|(number, part)| (number, part.clone())).into();
+            if data.tracks.is_made() {
+                parts.push((40, data.tracks.buffer.clone()));
+            }
+            small.bind(device, parts)
         });
         debug_assert!(u64::from(end) * 4 <= indices.size());
         Some(Buffers {

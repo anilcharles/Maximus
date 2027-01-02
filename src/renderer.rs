@@ -40,6 +40,7 @@ use crate::{
     sky::Look,
     streaming,
     subsurface::{self, Subsurface},
+    tracks::Marks,
     upscaler::{self, Upscaler},
     virtual_shadows::{self, VirtualShadows},
     virtual_textures::{WANTED_FORMAT, Wanted},
@@ -396,6 +397,8 @@ pub struct Renderer {
     decal_pipeline: Option<wgpu::RenderPipeline>,
     /// Only for the window.
     brighter: Option<Brighter>,
+    /// What is pressed into soft ground.
+    pub marks: Marks,
     /// The picture gets used to other light slowly. For the window, because everything else shows
     /// single pictures.
     pub takes_time: bool,
@@ -581,6 +584,7 @@ impl Renderer {
             subsurface_pipeline: None,
             particles: None,
             brighter: None,
+            marks: Marks::default(),
             takes_time: false,
             measures: false,
             shown_at: None,
@@ -1161,6 +1165,8 @@ impl Renderer {
 
     /// Moves the scene to where it is in `frame`, and describes the frame to the shaders.
     pub fn prepare(&mut self, frame: &Frame) -> FrameUniform {
+        let (device, queue) = (&self.device, &self.queue);
+        (self.shared.data.tracks).follow(device, queue, &self.marks, frame.camera.position);
         // Only `draw` makes a lit picture that the next frame can use.
         let is_crowded = self.is_crowded(frame.settings, frame.time);
         // What Many Lights remembers means something else then.
@@ -2737,6 +2743,7 @@ fn bind_gbuffer(
     pipelines: &[wgpu::RenderPipeline; 3],
     shared: &Shared,
 ) -> [wgpu::BindGroup; 3] {
+    let tracks = &shared.data.tracks;
     pipelines.each_ref().map(|pipeline| {
         let mut resources = vec![
             (0, shared.frame_buffer.as_entire_binding()),
@@ -2749,6 +2756,9 @@ fn bind_gbuffer(
             (9, shared.data.vertices.as_entire_binding()),
         ];
         resources.extend(shared.data.image_bindings([5, 6, 7]));
+        if tracks.is_made() {
+            resources.push((40, tracks.buffer.as_entire_binding()));
+        }
         gfx::bind(device, &pipeline.get_bind_group_layout(0), &resources)
     })
 }
@@ -2758,12 +2768,16 @@ fn bind_gbuffer(
 struct Extra {
     glow: bool,
     traits: bool,
+    soft: bool,
 }
 
 impl Extra {
     fn of(graphs: &Graphs) -> Self {
-        let (glow, traits) = (graphs.glow, graphs.traits);
-        Self { glow, traits }
+        Self {
+            glow: graphs.glow,
+            traits: graphs.traits,
+            soft: graphs.soft,
+        }
     }
 
     /// The textures for the glow and the traits, each a single pixel if it isn't needed.
@@ -2845,7 +2859,11 @@ fn create_cluster_pipelines(
 }
 
 fn gbuffer_source(graphs: &Graphs) -> String {
-    with_extra(graphs, include_str!("shaders/gbuffer.wgsl"))
+    let source = with_extra(graphs, include_str!("shaders/gbuffer.wgsl"));
+    match graphs.soft {
+        true => format!("//#use tracks\n{source}"),
+        false => source,
+    }
 }
 
 /// Lets a shader write only those textures of the G-buffer that some material needs.
@@ -3040,6 +3058,7 @@ mod tests {
         reference::Live,
         sky::{Lighting, SkySettings, SkySource},
         solid::SharedSolid,
+        tracks::{self, Mark},
     };
 
     const SIZE: UVec2 = UVec2::new(160, 90);
@@ -3458,6 +3477,107 @@ mod tests {
         let far = drawn.difference(&expected);
         println!("{name}: {far}, sum {} of {}", drawn.sum(), expected.sum());
         far
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn soft_ground_shows_what_was_pressed_into_it() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let mut document = Document::default();
+        document
+            .objects
+            .retain(|object| object.shape != Shape::Cube);
+        let ground = (document.objects.iter_mut()).find(|object| object.shape == Shape::Plane);
+        let ground = ground.unwrap();
+        (ground.soft, ground.color, ground.roughness) = (0.1, [0.75; 3], 0.9);
+        ground.scale = Vec3::new(40.0, 1.0, 40.0);
+        let level = ground.position.y;
+        let library = Library::new();
+        let size = SIZE * 3;
+        let canvas = Canvas::new(&gpu, size);
+        let new = |document: &Document| {
+            let scene = library.scene(document, Moves::Game);
+            Renderer::new(&gpu, scene, picture::FORMAT, size)
+        };
+        let moment = |from: Vec3, settings: &str| Frame {
+            camera: Camera::new(from, Vec3::new(0.0, level, 0.0)),
+            time: 0.0,
+            settings: Settings::parse(settings).unwrap(),
+            grid: false,
+        };
+        let near = Vec3::new(0.4, level + 1.5, 2.2);
+        let look = |renderer: &mut Renderer, from: Vec3| {
+            renderer.draw_settled(&canvas.view, &moment(from, "none+sun"));
+            canvas.read(&gpu).unwrap()
+        };
+        let mut renderer = new(&document);
+        let flat = look(&mut renderer, near);
+        let step = |index: i32| {
+            let place = Vec3::new(index as f32 * 0.35 - 1.05, level, (index % 2) as f32 * 0.25);
+            Mark::new(
+                tracks::Kind::Shoe,
+                place,
+                Vec3::X,
+                Vec2::new(0.145, 0.055),
+                1.0,
+            )
+        };
+        for index in 0..7 {
+            renderer.marks.add(step(index));
+        }
+        let place = Vec3::new(0.0, level, -0.6);
+        let crate_mark = Mark::new(
+            tracks::Kind::Box,
+            place,
+            Vec3::new(1.0, 0.0, 0.4),
+            Vec2::splat(0.25),
+            1.0,
+        );
+        renderer.marks.add(crate_mark);
+        let place = Vec3::new(0.9, level, -0.5);
+        let ball = Mark::new(tracks::Kind::Round, place, Vec3::X, Vec2::splat(0.2), 1.0);
+        renderer.marks.add(ball);
+        let pressed = look(&mut renderer, near);
+        save_for_a_look(&pressed, "tracks");
+        let change = flat.difference(&pressed);
+        println!("marks change {change}");
+        assert!(change > 1.0);
+
+        // All of the map is made again after a long walk.
+        look(&mut renderer, near + Vec3::new(70.0, 0.0, 0.0));
+        let back = look(&mut renderer, near);
+        println!("after a walk: {}", back.difference(&pressed));
+        assert!(back.difference(&pressed) < 0.01);
+
+        // The same from the edge of the map.
+        let mut others = new(&document);
+        others.marks = renderer.marks.clone();
+        assert!(look(&mut others, near).difference(&pressed) < 0.01);
+
+        if Live::is_possible(&gpu) {
+            let mut live = Live::new(&gpu, &renderer).unwrap();
+            let paths = PathSettings {
+                samples: 128,
+                denoise: false,
+                bounces: 0,
+                ..PathSettings::default()
+            };
+            let mut frame = moment(near, "none+sun");
+            frame.settings = frame.settings.path_traced();
+            while live.samples().0 < paths.samples {
+                live.draw(&gpu, &mut renderer, &canvas.view, &frame, paths);
+                (gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
+            }
+            let traced = canvas.read(&gpu).unwrap();
+            save_for_a_look(&traced, "tracks-traced");
+            let far = traced.difference(&pressed);
+            println!("path traced: {far}, flat {}", traced.difference(&flat));
+            assert!(far < traced.difference(&flat));
+        }
+
+        // The game stopped.
+        renderer.marks.clear();
+        assert!(look(&mut renderer, near).difference(&flat) < 0.01);
     }
 
     #[test]

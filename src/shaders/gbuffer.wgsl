@@ -78,9 +78,12 @@ struct FragmentOutput {
     //#virtual @location(5) wanted: u32,
 }
 
+// How far what is seen of soft ground is from its surface.
+var<private> ground_moved: vec3f;
+
 fn graph_place(in: VertexOutput, normal: vec3f, front: bool, place: Place) -> GraphPlace {
     let object = &objects[in.object];
-    let position = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z);
+    let position = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z) + ground_moved;
     return GraphPlace(
         place.uv, place.uv_x, place.uv_y, place.x, place.y, position, normal,
         normalize(frame.camera_position.xyz - position), frame.jitter.z,
@@ -88,10 +91,22 @@ fn graph_place(in: VertexOutput, normal: vec3f, front: bool, place: Place) -> Gr
         FAR_BEHIND, vec3f(0.0));
 }
 
-fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
+fn draw(in: VertexOutput, front: bool, above: Place) -> FragmentOutput {
+    var place = above;
     let material = materials[in.material];
     var surface: Surface;
     surface.normal = normalize(in.normal) * select(-1.0, 1.0, front);
+    //#tracks let soft = objects[in.object].clear;
+    //#tracks var pressed = 0.0;
+    //#tracks if soft > 0.0 {
+    //#tracks     let ground = world_position(in.clip_position.xy * frame.size.zw, in.clip_position.z);
+    //#tracks     let view = normalize(frame.camera_position.xyz - ground);
+    //#tracks     let found = pressed_ground(ground, surface.normal, view, soft);
+    //#tracks     pressed = found.depth;
+    //#tracks     ground_moved = found.moved;
+    //#tracks     surface.normal = found.normal;
+    //#tracks     place.uv += moved_on_images(place, found.moved);
+    //#tracks }
     surface.color = material.color;
     surface.roughness = material.roughness;
     surface.metallic = material.metallic;
@@ -110,6 +125,7 @@ fn draw(in: VertexOutput, front: bool, place: Place) -> FragmentOutput {
         let sizes = mat2x2f(place.uv_x, place.uv_y);
         surface = add_images(surface, material, place, sizes);
     }
+    //#tracks surface.color = pressed_color(surface.color, pressed);
     if in.tint != 0u {
         let number = in.tint * 0x9e3779b9u;
         let shade = vec3u(number >> 8u, number >> 16u, number >> 24u) & vec3u(0xffu);

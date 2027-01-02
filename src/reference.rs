@@ -270,6 +270,10 @@ fn create_pipeline(
     has_particles: bool,
 ) -> wgpu::ComputePipeline {
     let source = include_str!("shaders/path_trace.wgsl");
+    let source = match graphs.soft {
+        true => &format!("//#use tracks\n{source}"),
+        false => source,
+    };
     let module = gfx::shader_with(
         device,
         "path trace",
@@ -345,6 +349,9 @@ fn bind(
         (16, view(glossy)),
         (22, view(spread)),
     ];
+    if data.tracks.is_made() {
+        bindings.push((40, data.tracks.buffer.as_entire_binding()));
+    }
     if let Some(buffer) = &memory.buffer {
         bindings.push((28, buffer.as_entire_binding()));
     }

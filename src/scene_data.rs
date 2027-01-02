@@ -20,6 +20,7 @@ use crate::{
     settings::Settings,
     skinning::Skinning,
     streaming::{self, Geometry, Streaming},
+    tracks::Map,
     virtual_textures::{self, VirtualTextures, is_compressed},
 };
 
@@ -251,6 +252,8 @@ pub struct SceneData {
     pub materials: wgpu::Buffer,
     /// The settings of materials with nodes.
     pub parameters: wgpu::Buffer,
+    /// What is pressed into soft ground.
+    pub tracks: Map,
     pub lights: wgpu::Buffer,
     pub meshes: Vec<MeshRange>,
     pub batches: Vec<Batch>,
@@ -336,7 +339,7 @@ fn object_data(
         },
         tiled: u32::from(scene.meshes[object.mesh].tiled),
         sway: object.sway,
-        clear: 0.0,
+        clear: object.clear,
         before: if mesh.is_posed {
             mesh.vertices.len() as u32
         } else {
@@ -577,6 +580,7 @@ impl SceneData {
                 anisotropy_clamp: virtual_textures::ANISOTROPY,
                 ..Default::default()
             }),
+            tracks: Map::new(device, scene.graphs.soft),
             objects,
             materials,
             parameters,
@@ -700,6 +704,9 @@ impl SceneData {
         time: f32,
         air: &Breeze,
     ) -> Edit {
+        if self.tracks.is_made() != scene.graphs.soft {
+            self.tracks = Map::new(device, scene.graphs.soft);
+        }
         self.moving = moving(scene);
         self.lights_move = scene.lights.iter().any(Light::changes);
         let same_objects = self.object_copy.len() == scene.objects.len()
