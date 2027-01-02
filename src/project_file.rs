@@ -356,8 +356,8 @@ mod system {
             super::ENDING
         );
         let files = [
-            ("mime/packages/maximus.xml", kind),
-            ("applications/maximus.desktop", entry),
+            ("mime/packages/io.github.anilcharles.maximus.xml", kind),
+            ("applications/io.github.anilcharles.maximus.desktop", entry),
         ];
         let mut is_new = false;
         let icon = data.join("icons/hicolor/256x256/apps/maximus.png");
@@ -412,12 +412,17 @@ mod system {
             let data = env::temp_dir().join(format!("maximus-register-{}", std::process::id()));
             assert!(register_in(&data, "/opt/My Games/maximus").unwrap());
             assert!(!register_in(&data, "/opt/My Games/maximus").unwrap());
-            let entry = || fs::read_to_string(data.join("applications/maximus.desktop")).unwrap();
+            let entry = || {
+                fs::read_to_string(data.join("applications/io.github.anilcharles.maximus.desktop"))
+                    .unwrap()
+            };
             assert!(entry().contains("\nExec=\"/opt/My Games/maximus\" --open %f\n"));
             // It was moved.
             assert!(register_in(&data, "/opt/100%/$5/maximus").unwrap());
             assert!(entry().contains("\nExec=\"/opt/100%%/\\\\$5/maximus\" --open %f\n"));
-            let kind = fs::read_to_string(data.join("mime/packages/maximus.xml")).unwrap();
+            let kind =
+                fs::read_to_string(data.join("mime/packages/io.github.anilcharles.maximus.xml"))
+                    .unwrap();
             assert!(kind.contains("\"*.maximus\"") && entry().contains(KIND));
             fs::remove_dir_all(data).unwrap();
         }

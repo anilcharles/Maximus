@@ -27,6 +27,7 @@ use crate::{
     particles,
     physics::Physics,
     procedural::{self, Generation},
+    project_file::ENDING,
     random::Random,
     read_files::{Files, LoadedPiece, Look, ReadFiles, ReadImage, ReadModel, Stamp},
     reusable::Reusable,
@@ -929,7 +930,8 @@ impl Written {
     fn keep(self, path: &Path) -> std::io::Result<PathBuf> {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let engine = self.engine.as_deref().unwrap_or("old");
-        let ending = path.extension().unwrap_or_default().to_string_lossy();
+        let ending = path.extension().unwrap_or(ENDING.as_ref());
+        let ending = ending.to_string_lossy();
         let mut names = std::iter::once(format!("{name} ({engine}).{ending}"))
             .chain((2..).map(|number| format!("{name} ({engine}) {number}.{ending}")))
             .map(|name| path.with_file_name(name));

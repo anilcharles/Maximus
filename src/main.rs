@@ -253,8 +253,10 @@ impl App {
     /// A Mac tells the Maximus that runs already, which may be behind other windows.
     #[cfg(target_os = "macos")]
     fn open_double_clicked(&mut self) {
-        // It would be lost while the editor waits for an answer.
-        if self.editor.file_window.is_some() || self.editor.waiting.is_some() {
+        // It would be lost while the editor waits for an answer, and it would stop the Render Queue.
+        let editor = &self.editor;
+        if editor.file_window.is_some() || editor.waiting.is_some() || editor.pictures.is_drawing()
+        {
             return;
         }
         let Some(window) = &self.window else {
@@ -865,7 +867,7 @@ Commands:
   --bench              measure speed, and compare with the reference pictures
   --reference          make the reference pictures, in target/reference
   --register           let a double click on a project open this Maximus. A
-                       release does that by itself
+                       release does that by itself. A Mac needs Maximus.app
   --version            show which version this is
   --last-light         play Last Light: see docs/last_light_game.py. With
                        --pictures-only, save pictures of it to --out instead
