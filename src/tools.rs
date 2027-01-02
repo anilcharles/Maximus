@@ -104,7 +104,8 @@ puts things in their hands, and lets cloaks, skirts and hair swing. get_scene an
 or a picture with a time to see where things went.
 
 Large games: remember, recall and count in scripts keep numbers from scene to scene. Make what comes more than once a reusable object with change_reusables, and a scene for each \
-level with change_scenes. A trigger can call next_scene.
+level with change_scenes. A trigger can call next_scene. save_game and load_game keep what is remembered for the next time, me.remember and \
+me.remove_for_good what happened to one object, and keep a record for good.
 
 Sounds: change_sounds and change_mixer. You can't hear them: check_sound measures how long, loud and bright they \
 are, and the person says how they sound.
@@ -658,7 +659,8 @@ const TOOLS: &[Tool] = &[
         try_game,
         "Plays the scene from its start without showing it, with keys that are pressed and a mouse that moves at certain \
          times. If a script goes on to another scene, so does this. Gives what scripts wrote to the console, what went wrong, which sounds they \
-         played, and where objects are at the end. take_picture takes the same keys and mouse."
+         played, where objects are at the end, and which games and \
+         values were saved. It starts as if nobody had played before, and leaves the person's saved games alone. take_picture takes the same keys and mouse."
     ),
     tool!(
         "get_game",
@@ -689,6 +691,15 @@ const TOOLS: &[Tool] = &[
         "Makes a game of its own from the project, which people play without Maximus: a folder, or an app on \
          a Mac. It is for the system that Maximus runs on, and goes into the folder Exported Games next to the \
          project. Only a game that was exported there before is replaced. What is given here is kept in the project. Save the project too."
+    ),
+    tool!(
+        "delete_saved_games",
+        "Delete saved games",
+        Changes,
+        Nothing,
+        delete_saved_games,
+        "Deletes the games that were saved while playing this project in the editor, and what scripts kept there with \
+         keep. It can't be undone, so ask the person first. Games saved by players of an exported game stay."
     ),
     tool!(
         "change_view_settings",
@@ -3894,6 +3905,18 @@ fn play(editor: &mut Editor, given: PlayScene) -> Result<Outcome, String> {
     Ok(Outcome::Done(what.into(), Value::Null))
 }
 
+fn delete_saved_games(editor: &mut Editor, _: Nothing) -> Result<Outcome, String> {
+    if editor.play != Play::Stopped {
+        return Err("Stop the game first, with play.".into());
+    }
+    let count = editor.saves().get().delete_all()?;
+    let what = match count {
+        1 => "Deleted 1 saved game".to_owned(),
+        _ => format!("Deleted {count} saved games"),
+    };
+    Ok(Outcome::Done(what, Value::Null))
+}
+
 fn export_game(editor: &mut Editor, given: ExportGame) -> Result<Outcome, String> {
     needs_editing(editor)?;
     let folder = folder(editor)?;
@@ -4381,6 +4404,7 @@ pub mod tests {
         Command::Mixer(_) => "change_mixer",
         Command::PlayFromFirst | Command::Play | Command::Pause | Command::Step | Command::Stop => "play",
         Command::ExportGame => "export_game",
+        Command::DeleteSavedGames => "delete_saved_games",
         Command::ShowStart | Command::PlayFullWindow | Command::ShowSettings(_) => "",
         Command::Quit | Command::ToggleFullscreen => "",
         Command::Find | Command::FoldBelow => "",

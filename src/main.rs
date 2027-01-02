@@ -127,6 +127,7 @@ mod reusable;
 mod reusable_tools;
 mod reusable_ui;
 mod routes;
+mod saves;
 mod scene;
 mod scene_data;
 mod scene_tabs;
@@ -725,6 +726,8 @@ impl ApplicationHandler for App {
     /// Also when macOS ends Maximus itself, from the Dock or when logging out. `run_app` doesn't
     /// return then.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        // What scripts kept a moment ago.
+        self.editor.write_kept();
         self.editor.keep_before_exit();
         self.editor.updates.install_if_chosen();
         // Waits for the threads that path trace.

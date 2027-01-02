@@ -82,6 +82,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/editor_windows.rs` | The start screen, settings and questions |
 | `src/new_project.rs` | Asking what a new project starts from, for its name and where it is stored |
 | `src/export.rs`, `src/export_ui.rs` | Making a game of its own from a project, which needs no Maximus, and its window |
+| `src/saves.rs` | Games that scripts save, and values that they keep for good |
 | `src/player.rs` | Playing such a game: it is the same program, with a folder `GameFiles` next to it |
 | `src/project_file.rs` | The files of projects, and letting the system open them with Maximus on a double click |
 | `src/templates.rs` | What a new project can start from, and writing its files |

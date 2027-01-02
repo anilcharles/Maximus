@@ -8,7 +8,7 @@ pickup! {
 
 impl Pickup for KeyCard {
     fn item() -> Item {
-        Item::new().counts("key card")
+        Item::new().counts("key card").stays_taken(true)
     }
 
     fn taken(&mut self, _me: Object, _by: Object) {
