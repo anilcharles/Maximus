@@ -62,6 +62,8 @@ pub struct ChangeParticles {
     volume: Option<bool>,
     /// How many times as fine as usual a volume is, from 0.25 to 2. 2 takes about eight times as long.
     detail: Option<f32>,
+    /// For rain and snow around the camera: surfaces below the sky get wet, or snow comes to lie on them.
+    settles: Option<bool>,
 }
 
 /// So that null is something else than nothing.
@@ -102,7 +104,10 @@ pub fn change_particles(editor: &mut Editor, given: ChangeParticles) -> Result<O
         (kind == Kind::Dust, &only_fall[..]),
         (
             !kind.falls(),
-            &[("around_camera", given.around_camera.is_some())],
+            &[
+                ("around_camera", given.around_camera.is_some()),
+                ("settles", given.settles.is_some()),
+            ],
         ),
     ];
     if (given.volume.is_some() || given.detail.is_some())
@@ -145,6 +150,7 @@ pub fn change_particles(editor: &mut Editor, given: ChangeParticles) -> Result<O
     new.end_color = given.end_color.unwrap_or(new.end_color);
     new.around_camera = given.around_camera.unwrap_or(new.around_camera);
     new.volume = given.volume.unwrap_or(new.volume);
+    new.settles = given.settles.unwrap_or(new.settles);
     object.particles = Some(new);
     object.check()?;
     let answer = shown_particles(&object).unwrap_or_default();

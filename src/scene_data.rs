@@ -337,7 +337,8 @@ fn object_data(
             true => u32::MAX,
             false => batches.partition_point(|batch| batch.objects.end <= index as u32) as u32,
         },
-        tiled: u32::from(scene.meshes[object.mesh].tiled),
+        tiled: u32::from(scene.meshes[object.mesh].tiled)
+            | u32::from(object.motion.is_some() || mesh.is_posed) << 1,
         sway: object.sway,
         clear: object.clear,
         before: if mesh.is_posed {

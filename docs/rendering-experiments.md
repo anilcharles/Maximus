@@ -921,7 +921,7 @@ first, so a picture only looks the same again if time went on in the same way. I
 Not in it: in Realtime they cast no shadows, lamps shine on them through walls, and mirrors and water don't show them. Depth of
 field and motion blur take them for a part of what is behind them, and so does upscaling, which can smear them a little. Leaves
 and everything else with holes don't stop them, nor does what glows, and without a graphics card that follows rays, nothing does. There are no
-images or meshes as particles yet. Rain doesn't make surfaces wet, and snow doesn't pile up.
+images or meshes as particles yet. What rain and snow leave behind is below, under Wet ground and snow.
 **The speed on the M1 Max is not known.**
 
 ### Decals
@@ -1113,6 +1113,19 @@ the white of a page), and asks the system four times a second how much brighter 
 In `night` with a screen four times as bright as white, lamps reached 3.5 times white, and 4 times with film tones. Medium tones were off by 0.26 of
 255 from the usual picture, which is what rounding to 8 bits does. Checked by reading the pictures with a program that stands in for a graphics
 card: nobody has looked at it on an HDR screen yet, and it wasn't timed on a real graphics card. Colors outside of sRGB are not used.
+
+### Wet ground and snow
+
+Rain and snow around the camera leave something on all that lies below the sky (**Settle** in the Inspector, on for new ones), and **Wetness** and **Snow** in the World tab do the same without them. Both are off in scenes from before.
+
+- **Wet** surfaces are darker and smoother, the more so the rougher they are, because water fills their pores. Level ground gets puddles, with rings where drops fall.
+- **Snow** lies first on what is level, then on slopes, with an uneven edge. It has no thickness: for prints in it, use Soft Ground.
+- Rain that starts later takes about 12 seconds to make things wet and 90 to dry, snow 60 to settle and 180 to melt. It follows from the time alone, so a moment always looks the same.
+- **Below roofs** it stays dry. Realtime keeps a map of the highest thing at each place around the camera: 3 × 256 × 256 cells of 0.25, 1 and 4 meters, for 1.5 MB. Rays look at a sixteenth of it again in each picture. Without a graphics card that can trace rays, everything counts as below the sky.
+- It is put on the finished surfaces before they are lit, so it works with all materials, decals, far trees and virtualized geometry at once. What rays hit (reflections, bounced light, Path Traced) looks up to the sky by itself.
+- Only what stands still counts as a roof, or people and cars would leave bare ground behind them. They get wet evenly, without puddles, and snow lies evenly on them, because a pattern would slide over them.
+- Leaves keep nothing dry. Glass, water and what glows stay as they are, and rain in a box of its own (without Follow View) makes nothing wet.
+- **Measured** on the software card, in a scene with a roof: the picture is 3.5 (wet) and 5.0 (snow) of 255 away from Path Traced. Not timed on a real graphics card yet.
 
 ### Soft ground
 

@@ -274,7 +274,7 @@ def main():
     objects[:] = [thing for thing in objects if thing["name"] not in ("Flames", "Sparks", "Firelight")]
     objects.append({"name": "Rain", "shape": "rain", "position": [0, 5, 0], "scale": [24, 12, 24],
                     "color": [0.75, 0.8, 0.85], "power": 1.5, "sway": 1,
-                    "particles": {"weight": 1, "drag": 1.2, "on_hit": "vanish", "around_camera": True}})
+                    "particles": {"weight": 1, "drag": 1.2, "on_hit": "vanish", "around_camera": True, "settles": True}})
     for thing in objects:
         if thing["name"] == "Street Light":
             thing.update(power=30)

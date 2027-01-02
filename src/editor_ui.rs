@@ -2006,6 +2006,9 @@ impl Editor {
                 0.0..=360.0,
                 false,
             );
+            for (name, value) in [("Wetness", &mut weather.wet), ("Snow", &mut weather.snow)] {
+                wide_number(ui, name, NAME, value, 0.0, 0.0..=1.0, false);
+            }
             if !self.settings.has("volumetrics") {
                 let text = "Fog Height and Clouds are only seen with Fog and Clouds on.";
                 hint_with_link(ui, text, "volumetrics", &mut linked);

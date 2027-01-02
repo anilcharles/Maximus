@@ -604,6 +604,7 @@ impl Scene {
                 && !self.graphs.change
                 && (self.changing_materials.iter()).all(|(_, keys)| keys(a) == keys(b))
                 && (self.sky)(a) == (self.sky)(b)
+                && crate::weather::cover(self, a) == crate::weather::cover(self, b)
     }
 
     /// The sky at a time, with the fog and the look that a camera has where it is, and how much
@@ -691,6 +692,7 @@ impl Scene {
             )
         });
         self.graphs.soft = self.objects.iter().any(|object| object.clear > 0.0);
+        self.graphs.weather = crate::weather::is_there(&self);
         self.graphs.scatters = materials.iter().any(|material| material.scatter > 0.0);
         self
     }
