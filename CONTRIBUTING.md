@@ -245,7 +245,7 @@ To see which graphics card is used, start it with `RUST_LOG=maximus=info`.
 | `src/streaming.rs` | The meshes in graphics memory, and which of them are detailed |
 | `src/shadows.rs` | The sun's shadow |
 | `src/film.rs` | The film look: glow around bright things |
-| `src/reflections.rs` | Mirroring what else is in the picture |
+| `src/reflections.rs` | Mirroring what else is in the picture, and with rays what is not |
 | `src/many_lights.rs` | Many Lights: shadows for every lamp, with rays |
 | `src/upscaler.rs` | Drawing small and upscaling, with MetalFX or `shaders/upscale.wgsl` |
 | `src/dlss.rs`, `src/dlss/ngx.rs` | NVIDIA DLSS: its modes, upscaling and made-up frames. Only with `--features dlss` |

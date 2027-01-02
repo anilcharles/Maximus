@@ -97,6 +97,11 @@ pub const TECHNIQUES: &[(&str, &str)] = &[
         "demandprobes",
         "with gi, light the probes that the picture depends on most, with a quarter of the rays",
     ),
+    // No shader knows what comes from here on: see `Settings::bits`.
+    (
+        "rayreflections",
+        "with reflections, follow rays to what is not in the picture",
+    ),
 ];
 
 /// Ready-made choices, from the fastest to the best looking.
@@ -147,7 +152,7 @@ const DEFAULT: &str = "high";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Settings {
-    techniques: u32,
+    techniques: u64,
     /// How large the picture is drawn, in percent of its final width and height.
     pub scale: u32,
     /// Lets NVIDIA's DLSS do the upscaling, where it can. No technique, because it changes how
@@ -165,7 +170,7 @@ impl Settings {
         frames: 1,
     };
 
-    pub fn bit(name: &str) -> Option<u32> {
+    pub fn bit(name: &str) -> Option<u64> {
         let index = TECHNIQUES.iter().position(|(known, _)| *known == name)?;
         Some(1 << index)
     }
@@ -277,7 +282,7 @@ impl Settings {
         let lights = ["sun", "lights", "sky", "autoexposure", "film"]
             .map(|name| Self::bit(name).expect("a known name"));
         Self {
-            techniques: self.techniques & lights.iter().sum::<u32>(),
+            techniques: self.techniques & lights.iter().sum::<u64>(),
             ..Self::NONE
         }
     }
@@ -323,8 +328,9 @@ impl Settings {
         next
     }
 
+    /// Those that shaders can ask for. They only have room for the first 32.
     pub fn bits(self) -> u32 {
-        self.techniques
+        self.techniques as u32
     }
 
     /// The same bits as constants for the shaders, such as `const USE_SKY = 4u;`.
@@ -332,6 +338,7 @@ impl Settings {
         TECHNIQUES
             .iter()
             .enumerate()
+            .take(32)
             .map(|(i, (name, _))| format!("const USE_{} = {}u;\n", name.to_uppercase(), 1u32 << i))
             .collect()
     }

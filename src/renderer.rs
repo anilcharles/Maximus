@@ -338,8 +338,10 @@ struct Shared {
     no_probes: probes::Textures,
     /// The same.
     reflections: Option<reflections::Pipelines>,
+    /// Only while they follow rays too.
+    reflection_rays: Option<reflections::Rays>,
     many_lights: Option<many_lights::Pipelines>,
-    /// What rays can hit, for the probes and `many_lights`.
+    /// What rays can hit, for the probes, `many_lights` and `reflection_rays`.
     world: Option<World>,
     /// Made when it is first switched on.
     virtualized: Option<VirtualizedGeometry>,
@@ -438,7 +440,7 @@ pub struct Renderer {
     /// The techniques that would do nothing in the last frame of the window, and why.
     pub idle: Vec<Idle>,
     /// The techniques that had something to do since the scene was edited, as in `Settings::bits`.
-    needed: u32,
+    needed: u64,
     /// Techniques are only switched to measure them, which isn't remembered in `needed`.
     pub is_trying: bool,
     /// Nothing is drawn where the sky would be.
@@ -557,6 +559,7 @@ impl Renderer {
             film: film::Pipelines::new(device, format),
             grid_pipeline: create_grid_pipeline(device, &grid_layout, format),
             grid_layout,
+            reflection_rays: None,
             reflection_table: create_reflection_table(gpu, &frame_buffer),
             linear_sampler,
             probes: None,
@@ -684,6 +687,9 @@ impl Renderer {
         }
         if let Some(pipelines) = &mut shared.many_lights {
             pipelines.graphs_replaced(device, self.scene.graphs.shader_code());
+        }
+        if let Some(rays) = &mut shared.reflection_rays {
+            rays.graphs_replaced(device, self.scene.graphs.shader_code());
         }
         self.edits = self.edits.wrapping_add(1);
         if let Some(particles) = &mut self.particles {
@@ -896,8 +902,9 @@ impl Renderer {
         let mut settings = settings;
         settings.switch("manylights", many_lights);
         let has_weather = self.scene.graphs.weather;
-        let collides =
-            (self.scene.particles_hit() || has_weather) && World::is_possible(&self.device);
+        let traces = settings.has("reflections") && settings.has("rayreflections");
+        let collides = (self.scene.particles_hit() || has_weather || traces)
+            && World::is_possible(&self.device);
         // The shadows of lamps show single leaves.
         let simple = bounces && settings.has("simpleleaves") && !many_lights;
         // A picture without rays, such as the preview of a camera, leaves those of the others alone.
@@ -962,7 +969,14 @@ impl Renderer {
         if reflects && self.shared.reflections.is_none() {
             self.shared.reflections = Some(reflections::Pipelines::new(&self.device));
         }
+        let ray_reflections = traces && self.shared.world.is_some();
+        if ray_reflections && self.shared.reflection_rays.is_none() {
+            let graphs = self.scene.graphs.shader_code();
+            self.shared.reflection_rays = Some(reflections::Rays::new(&self.device, graphs));
+        }
         if self.targets.reflections.is_some() != reflects
+            || (self.targets.reflections.as_ref())
+                .is_some_and(|known| known.has_rays() != ray_reflections)
             || self.targets.many_lights.is_some() != many_lights
             || self.targets.sun.is_some() != virtual_shadows
             || self.targets.pyramid.is_some() != hides
@@ -1613,7 +1627,8 @@ impl Renderer {
         }
         // The probes needed them in their places already.
         let is_placed = bounce && self.shared.probes.is_some();
-        if (many_lights || self.scene.particles_hit() || self.scene.graphs.weather)
+        let traces = (self.targets.reflections.as_ref()).is_some_and(Reflections::has_rays);
+        if (many_lights || traces || self.scene.particles_hit() || self.scene.graphs.weather)
             && !is_placed
             && let Some(world) = &mut self.shared.world
         {
@@ -1790,6 +1805,21 @@ impl Renderer {
             .zip(shared.reflections.as_ref());
         if let Some((reflections, pipelines)) = mirrors {
             reflections.follow_rays(encoder, pipelines, &mut profiler);
+            if let Some((rays, world)) = shared.reflection_rays.as_ref().zip(shared.world.as_ref())
+            {
+                let inputs = reflections::Traced {
+                    data: &shared.data,
+                    world,
+                    frame_buffer: &shared.frame_buffer,
+                    depth: &self.targets.depth,
+                    normal: &self.targets.gbuffer[1],
+                    probes: (shared.probes.as_ref())
+                        .map_or(&shared.no_probes, |probes| &probes.textures),
+                    sampler: &shared.linear_sampler,
+                    panorama: &shared.panorama,
+                };
+                reflections.trace(&self.device, encoder, rays, &inputs, &mut profiler);
+            }
         }
         gfx::compute(
             encoder,
@@ -2129,7 +2159,7 @@ impl Renderer {
             // Every pixel asks for another one of its tiles.
             self.write_frame(&FrameUniform {
                 number: !round,
-                settings: uniform.settings & !(occlusion | voxels),
+                settings: uniform.settings & !((occlusion | voxels) as u32),
                 ..uniform
             });
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -2590,11 +2620,12 @@ impl Targets {
                 motion: &gbuffer[2],
                 lit: &hdr,
             };
-            Reflections::new(device, pipelines, size, inputs)
+            let traces = settings.has("rayreflections") && shared.world.is_some();
+            Reflections::new(device, pipelines, size, inputs, traces)
         });
         let nothing_known =
             gfx::texture(device, "nothing known", (1, 1), HDR_FORMAT, Usage::empty());
-        let mirrored = (reflections.as_ref()).map_or(&nothing_known, |known| &known.mirrored);
+        let mirrored = (reflections.as_ref()).map_or(&nothing_known, Reflections::mirrored);
         let views = shared.visibility.views();
         let many_lights = (shared.many_lights.as_ref().zip(shared.world.as_ref()))
             .filter(|_| settings.has("manylights"))
@@ -2707,7 +2738,7 @@ impl Targets {
             [&self.glow, &self.traits],
             &self.depth,
             &self.occlusion,
-            (self.reflections.as_ref()).map_or(&self.nothing_known, |known| &known.mirrored),
+            (self.reflections.as_ref()).map_or(&self.nothing_known, Reflections::mirrored),
             (self.many_lights.as_ref()).map_or(&self.nothing_known, |known| &known.light),
             (self.sun.as_ref()).map_or(&self.nothing_known, |sun| &sun.part),
             (self.air.as_ref()).map_or(&self.hdr, |air| &air.lit),
@@ -3973,6 +4004,10 @@ mod tests {
         assert!(single(&document, Some(&green)).difference(&expected) < 0.1);
         let with = lit(&mut renderer, "none+sun+lights+sky+reflections");
         assert!(with != without);
+        let rays = "none+sun+lights+sky+reflections+rayreflections";
+        let complete = lit(&mut renderer, rays);
+        let bounced = lit(&mut renderer, &format!("{rays}+gi"));
+        save_for_a_look(&bounced, "mirror-rays-gi");
         if Live::is_possible(&gpu) {
             let mut live = Live::new(&gpu, &renderer).unwrap();
             let paths = PathSettings {
@@ -3981,12 +4016,15 @@ mod tests {
                 ..PathSettings::default()
             };
             let expected = trace_with(&gpu, &mut renderer, &mut live, 0.0, paths);
-            let far = [&without, &with].map(|picture| picture.difference(&expected));
+            let far =
+                [&without, &with, &complete, &bounced].map(|picture| picture.difference(&expected));
             save_for_a_look(&without, "mirror-without");
             save_for_a_look(&with, "mirror-with");
+            save_for_a_look(&complete, "mirror-rays");
             save_for_a_look(&expected, "mirror-traced");
-            println!("from the path tracer: without {}, with {}", far[0], far[1]);
-            assert!(far[1] < far[0]);
+            let [nothing, picture, rays, bounced] = far;
+            println!("from the path tracer: {nothing}, {picture}, rays {rays}, and gi {bounced}");
+            assert!(rays < picture && picture < nothing);
         }
         // Without them, everything is as before.
         assert!(lit(&mut renderer, "none+sun+lights+sky") == without);
@@ -6590,6 +6628,74 @@ mod tests {
         let end = average(&draw(&mut renderer, "+autoexposure"));
         println!("into the light in path tracer: {first}, {later}, then {end}");
         assert!(first > later + 1.0 && later > end + 1.0);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card, or a program that stands in for one"]
+    fn a_mirror_shows_what_is_behind_the_camera() {
+        let gpu = pollster::block_on(Gpu::new(Gpu::instance(), None, true));
+        let size = SIZE * 4;
+        let canvas = Canvas::new(&gpu, size);
+        let library = Library::new();
+        let mut document = Document::default();
+        document.objects.remove(1);
+        document.objects[0].color = [0.4, 0.38, 0.35];
+        let mut add = |shape, position: [f32; 3], scale: [f32; 3], color| {
+            let mut object = Object::new(shape);
+            object.position = position.into();
+            object.scale = scale.into();
+            object.color = color;
+            document.objects.push(object);
+            document.objects.len() - 1
+        };
+        // A mirror, a plate that is less smooth, and things in front of both, which only they show.
+        let mirror = add(Shape::Cube, [-1.6, 1.3, -2.0], [2.8, 2.4, 0.1], [0.9; 3]);
+        let plate = add(Shape::Cube, [1.6, 1.3, -2.0], [2.8, 2.4, 0.1], [0.9; 3]);
+        add(Shape::Cube, [-2.4, 0.6, 4.5], [1.2; 3], [0.8, 0.1, 0.08]);
+        add(Shape::Sphere, [-0.5, 0.7, 5.0], [1.4; 3], [0.1, 0.6, 0.15]);
+        add(
+            Shape::Cube,
+            [2.4, 1.0, 4.5],
+            [0.8, 2.0, 0.8],
+            [0.1, 0.25, 0.8],
+        );
+        add(Shape::Torus, [1.0, 0.6, 4.2], [1.2; 3], [0.9, 0.6, 0.1]);
+        for (index, roughness) in [(mirror, 0.02), (plate, 0.3)] {
+            (
+                document.objects[index].metallic,
+                document.objects[index].roughness,
+            ) = (true, roughness);
+        }
+        let camera = Camera::new(Vec3::new(0.0, 1.5, 2.6), Vec3::new(0.0, 1.2, -2.0));
+        let mut renderer = fresh(&gpu, &library, &document, size);
+        let look = |renderer: &Renderer, settings: &str| Frame {
+            camera,
+            settings: Settings::parse(settings).unwrap(),
+            ..frame(renderer, 0.0)
+        };
+        let usual = "none+sun+sky+lights+culling+lod+shadows+lampshadows+gtao+gi+reflections";
+        let mut draw = |settings: &str, name: &str| {
+            let view = look(&renderer, settings);
+            renderer.draw_settled(&canvas.view, &view);
+            let picture = canvas.read(&gpu).unwrap();
+            save_for_a_look(&picture, name);
+            picture
+        };
+        let without = draw(usual, "behind-without");
+        let with = draw(&format!("{usual}+rayreflections"), "behind-rays");
+        assert!(draw(usual, "behind-again").difference(&without) < 2.0);
+        let view = look(&renderer, "none+sun+sky+lights+shadows");
+        let mut reference = crate::reference::Reference::new(&gpu, &renderer).unwrap();
+        reference
+            .draw(&gpu, &mut renderer, &canvas.view, &view, 128)
+            .unwrap();
+        let traced = canvas.read(&gpu).unwrap();
+        save_for_a_look(&traced, "behind-traced");
+        // Without the noise of the path tracer, and only what is in the middle.
+        let calm = traced.smaller(8);
+        let [before, after] = [&without, &with].map(|picture| picture.smaller(8).difference(&calm));
+        println!("from the path tracer: {before} without rays, {after} with them");
+        assert!(after < 0.75 * before, "{before}, {after}");
     }
 
     #[test]
