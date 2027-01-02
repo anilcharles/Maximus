@@ -1144,6 +1144,11 @@ ones that weren't used for the longest time are deleted first. **The speed on th
 - Characters are bent on the graphics card in every frame and always drawn as whole meshes: virtualized geometry, impostors,
   streaming and displacement by a material leave them out.
   On a Mac, bounced light and other rays make moving characters slower: 10 of them cost an M1 Max about 2.5 ms more per frame at 1920 x 1080.
+  So in the window and while `--bench` measures, those more than 6 m from the camera take turns: in each frame, at most about 200,000 of
+  their triangles are prepared for rays, fewer if they have many meshes, and the nearer ones have a turn more often. In a crowd of 74 with 23,000
+  triangles each, one 25 m away waits about 20 frames. Until then, bounced light and the shadows of `manylights` show it in its last
+  pose, in the right place. Other shadows, path tracing and saved pictures are exact. How much faster that is on a Mac was not
+  measured yet.
 - Each character that moves by itself needs its own copy of its meshes. When those don't all fit, as with about 75 detailed
   ones on a graphics card with small buffers, the others share up to 16 copies for each look, animation and speed, each at
   another place in the animation (`src/crowds.rs`). Their cloaks and hair then don't swing, and a script can't change what they play.

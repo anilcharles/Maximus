@@ -56,6 +56,9 @@ pub struct WindowTarget {
     /// Something else is where the viewport is, so the scene is not drawn.
     scene_is_hidden: bool,
     rest: Rest,
+    settling: Settling,
+    /// The last picture of the scene stays until the viewport keeps its size.
+    changes_size: bool,
     /// The last frame didn't draw the scene, because it would look the same.
     pub is_resting: bool,
     /// The last frame didn't even draw the window, so nothing waited for the screen.
@@ -98,6 +101,43 @@ impl Rest {
             };
         }
         self.frames += 1;
+    }
+}
+
+/// A size that the viewport should get, to wait until it stays the same. While a window is maximized or
+/// its edge is dragged, it has another size in every frame, and making all textures for each of them
+/// takes far longer than showing the last picture a little stretched. Where it doesn't, nothing waits.
+#[derive(Default)]
+struct Settling {
+    size: UVec2,
+    since: Option<Instant>,
+    /// When the viewport got another size in the last frame.
+    changed: Option<Instant>,
+    /// If that took long.
+    is_slow: bool,
+}
+
+impl Settling {
+    const TIME: Duration = Duration::from_millis(100);
+    /// A change that takes longer, with the frame after it, would make the window stutter.
+    const SLOW: Duration = Duration::from_millis(30);
+
+    /// Call once for each frame.
+    fn next_frame(&mut self, now: Instant) {
+        if let Some(changed) = self.changed.take() {
+            self.is_slow = now - changed > Self::SLOW;
+        }
+    }
+
+    /// True once the viewport should get `size`.
+    fn is_over(&mut self, size: UVec2, now: Instant) -> bool {
+        if !self.is_slow {
+            return true;
+        }
+        if self.size != size || self.since.is_none() {
+            (self.size, self.since) = (size, Some(now));
+        }
+        self.since.is_some_and(|since| now - since >= Self::TIME)
     }
 }
 
@@ -171,9 +211,7 @@ impl WindowTarget {
         let size = UVec2::new(config.width, config.height);
         let mut painter = UiPainter::new(&gpu.device, config.format);
         let mut renderer = Renderer::new(&gpu, scene, config.format, size);
-        // The window goes on drawing while clusters are made.
-        renderer.builds_in_background = true;
-        renderer.loads_in_background = true;
+        keep_going(&mut renderer);
         Self {
             renderer,
             viewport: create_shown(&gpu.device, &mut painter, VIEWPORT, config.format, size),
@@ -182,6 +220,8 @@ impl WindowTarget {
             still: None,
             scene_is_hidden: false,
             rest: Rest::default(),
+            settling: Settling::default(),
+            changes_size: false,
             is_resting: false,
             was_skipped: false,
             presented: None,
@@ -293,8 +333,7 @@ impl WindowTarget {
             Err(scene) => {
                 let size = self.viewport_size();
                 self.renderer = Renderer::new(&self.gpu, *scene, self.config.format, size);
-                self.renderer.builds_in_background = true;
-                self.renderer.loads_in_background = true;
+                keep_going(&mut self.renderer);
                 self.path_tracer = None;
                 self.previews.clear();
             }
@@ -687,7 +726,15 @@ impl WindowTarget {
             |size| size.clamp(UVec2::ONE, UVec2::splat(self.largest_texture())),
         );
         let tracing = self.is_tracing_still();
-        if size != self.viewport_size() && !tracing {
+        let other_size = size != self.viewport_size() && !tracing;
+        let now = Instant::now();
+        self.settling.next_frame(now);
+        if !other_size {
+            self.settling.since = None;
+        }
+        self.changes_size = other_size && !self.settling.is_over(size, now);
+        if other_size && !self.changes_size {
+            self.settling.changed = Some(now);
             let format = self.config.format;
             self.viewport =
                 create_shown(&self.gpu.device, &mut self.painter, VIEWPORT, format, size);
@@ -718,6 +765,7 @@ impl WindowTarget {
         let paths = path_trace.unwrap_or_default();
         // Moving the mouse over things that don't react to it changes nothing.
         let is_finished = rests
+            && !self.changes_size
             && self.still.is_none()
             && (self.scene_is_hidden || !self.is_tracing() && !self.rest.needs(frame));
         let is_same = !has_new_textures
@@ -771,6 +819,7 @@ impl WindowTarget {
             // The graphics card has enough to do.
             _ if matches!(self.still, Some(Job::Tracing(_))) => {}
             _ if self.scene_is_hidden => self.is_resting = rests,
+            _ if self.changes_size => {}
             (_, Some(processor)) => {
                 let scene = &mut self.renderer.scene;
                 processor.draw(&self.gpu, scene, &self.viewport, frame, paths);
@@ -812,6 +861,14 @@ impl Drop for WindowTarget {
             let _ = thread.join();
         }
     }
+}
+
+/// The window goes on drawing while clusters are made and images are loaded, and doesn't wait until rays
+/// see every character of a crowd bend.
+fn keep_going(renderer: &mut Renderer) {
+    renderer.builds_in_background = true;
+    renderer.loads_in_background = true;
+    renderer.bends_in_turns = true;
 }
 
 /// The same techniques at a size in percent, without help from earlier frames.
@@ -863,6 +920,20 @@ mod tests {
     use super::*;
     use crate::camera::Camera;
     use glam::Vec3;
+
+    #[test]
+    fn a_slow_viewport_waits_until_its_size_stays_the_same() {
+        let mut settling = Settling::default();
+        let start = Instant::now();
+        let at = |part: u32| start + Settling::TIME * part / 4;
+        assert!(settling.is_over(UVec2::new(5, 5), at(0)), "it may be quick");
+        settling.changed = Some(at(0));
+        settling.next_frame(at(0) + Settling::SLOW * 2);
+        assert!(!settling.is_over(UVec2::new(10, 10), at(0)));
+        assert!(!settling.is_over(UVec2::new(20, 10), at(3)));
+        assert!(!settling.is_over(UVec2::new(20, 10), at(6)));
+        assert!(settling.is_over(UVec2::new(20, 10), at(7)));
+    }
 
     #[test]
     fn a_static_picture_is_drawn_until_it_is_finished() {
