@@ -19,7 +19,7 @@ pub fn start_over() {
 }
 
 game! {
-    /// Goes on at the last checkpoint with L, or Back on a controller, also after the game was closed. It runs by itself, without an
+    /// Goes on at the last checkpoint with L, or the small button left of the middle on a controller, also after the game was closed. It runs by itself, without an
     /// object.
     pub struct Progress {
         has_begun: bool = false,

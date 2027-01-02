@@ -216,7 +216,8 @@ Do these by hand:
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
    Connect a game controller and play a `Third Person Game` with it, then the exported game: walk slowly and fast, run by pressing the
    left stick, look around, jump, open the menu with Start, change something in it and go on with B. Pull it out while playing: the
-   menu opens. Press a key and a button in turns, and do the same with a controller of another maker and on each system.
+   menu opens. Press a key and a button in turns, and do the same with a controller of another maker and on each system:
+   the texts name its own buttons, also after the game starts again. Open the menu while walking: the first row stays chosen. Lead through it with the cross too.
    Make a `Third Person Game`, walk over a checkpoint, stop, play again and press L: it goes on there. Do the same in the exported
    game after closing it. Game > Delete Saved Games makes it start as if nobody had played.
 24. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of

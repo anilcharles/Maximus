@@ -681,7 +681,7 @@ pub struct Editor {
     /// The person used a controller last, and not the keyboard or the mouse.
     pub by_controller: bool,
     /// How far the mouse went since a controller was used.
-    pub mouse_went: f32,
+    pub mouse_went: glam::Vec2,
     pub preferences_file: Option<PathBuf>,
     /// The saved games of the project, and their folder.
     pub saves: RefCell<Option<(Option<PathBuf>, Shared)>>,
@@ -839,7 +839,7 @@ impl Editor {
             scenes: SceneTabs::default(),
             preferences,
             by_controller: false,
-            mouse_went: 0.0,
+            mouse_went: glam::Vec2::ZERO,
             preferences_file,
             saves: RefCell::default(),
         };

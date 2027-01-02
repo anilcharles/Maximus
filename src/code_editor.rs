@@ -627,6 +627,8 @@ impl Editor {
                 if let Some(old) = &mut self.game {
                     // What is held stays held.
                     game.input.held = std::mem::take(&mut old.input.held);
+                    game.input.by_controller = old.input.by_controller;
+                    game.input.maker = old.input.maker;
                 }
                 self.physics = Physics::new(game.document(), &self.library);
                 self.hearing.restart();
@@ -666,7 +668,7 @@ impl Editor {
 
     /// Tells the game what the person plays with.
     pub fn uses_controller(&mut self, by_controller: bool) {
-        (self.by_controller, self.mouse_went) = (by_controller, 0.0);
+        (self.by_controller, self.mouse_went) = (by_controller, Vec2::ZERO);
         if let Some(game) = &mut self.game {
             game.input.by_controller = by_controller;
         }
@@ -694,8 +696,8 @@ impl Editor {
         if let Some(game) = self.game.as_mut().filter(|_| self.grabbed) {
             if self.play == Play::Playing {
                 // A table that shakes doesn't take the controller's place.
-                self.mouse_went += x.hypot(y);
-                self.by_controller &= self.mouse_went < 20.0;
+                self.mouse_went += Vec2::new(x, y);
+                self.by_controller &= self.mouse_went.length() < 20.0;
                 game.input.by_controller = self.by_controller;
                 game.input.mouse[0] += x;
                 game.input.mouse[1] += y;

@@ -2507,7 +2507,7 @@ pub fn button_name(key: Key) -> String {
             return format!("The {} stick", if left { "left" } else { "right" });
         }
         Key::PadStart => ["Menu", "Options", "+"],
-        Key::PadBack => ["View", "Create", "-"],
+        Key::PadBack => ["View", "Create or Share", "-"],
         Key::MouseLeft => ["Left mouse button"; 3],
         Key::MouseRight => ["Right mouse button"; 3],
         Key::MouseMiddle => ["Middle mouse button"; 3],

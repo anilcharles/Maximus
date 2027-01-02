@@ -8,6 +8,7 @@ game! {
         left: i32 = 0,
         pause: f32 = 4.0,
         next: Timer = Timer::new(),
+        by_controller: bool = false,
     }
 }
 
@@ -19,17 +20,13 @@ const MOST: usize = 6;
 impl Game for Waves {
     fn start(&mut self) {
         remember("points", 0);
-        let (shoot, load) = match uses_controller() {
-            true => (Key::PadR2, Key::PadX),
-            false => (Key::MouseLeft, Key::R),
-        };
-        let (shoot, load) = (button_name(shoot), button_name(load));
-        hud::goal(format!(
-            "{shoot} shoots, {load} loads. The first drones are on their way."
-        ));
+        self.help();
     }
 
     fn update(&mut self, dt: f32) {
+        if self.wave == 0 && self.by_controller != uses_controller() {
+            self.help();
+        }
         if !self.next.every(0.8, dt) {
             return;
         }
@@ -53,6 +50,19 @@ impl Game for Waves {
 }
 
 impl Waves {
+    /// Says what to press, on what the person uses.
+    fn help(&mut self) {
+        self.by_controller = uses_controller();
+        let (shoot, load) = match self.by_controller {
+            true => (Key::PadR2, Key::PadX),
+            false => (Key::MouseLeft, Key::R),
+        };
+        let (shoot, load) = (button_name(shoot), button_name(load));
+        hud::goal(format!(
+            "{shoot} shoots, {load} loads. The first drones are on their way."
+        ));
+    }
+
     /// Sends the next drone from one of the places that are called `Drone Gate`.
     fn bring(&mut self) {
         let gates = Object::find_all("Drone Gate");

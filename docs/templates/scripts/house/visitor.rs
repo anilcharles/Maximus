@@ -13,6 +13,8 @@ script! {
         moving: Vec3 = Vec3::ZERO,
         fall: f32 = 0.0,
         runs: bool = false,
+        helps: bool = true,
+        by_controller: bool = false,
     }
 }
 
@@ -20,13 +22,7 @@ impl Script for Visitor {
     fn start(&mut self, me: Object) {
         // The middle of the visitor is half as high as they are tall.
         camera::follow(me, 0.0, self.eyes - me.scale().y * 0.5);
-        show(match uses_controller() {
-            true => format!(
-                "The left stick to walk, the right one to look around, {} for the lamps",
-                button_name(Key::PadY)
-            ),
-            false => "W A S D to walk, the mouse to look around, L for the lamps".into(),
-        });
+        self.help();
     }
 
     fn update(&mut self, me: Object, dt: f32) {
@@ -36,8 +32,11 @@ impl Script for Visitor {
         let way = right * x + ahead * y;
         // Pressing the stick runs until it is let go.
         self.runs = way != Vec3::ZERO && (self.runs || key_pressed(Key::PadL3));
-        if way != Vec3::ZERO && time() > 4.0 {
+        if self.helps && way != Vec3::ZERO && time() > 4.0 {
+            self.helps = false;
             show("");
+        } else if self.helps && self.by_controller != uses_controller() {
+            self.help();
         }
         let speed = if key(Key::Shift) || self.runs {
             self.fast
@@ -48,5 +47,19 @@ impl Script for Visitor {
         self.moving = self.moving.lerp(way * speed, (6.0 * dt).min(1.0));
         let stands = me.walk(self.moving.with_y(self.fall));
         self.fall = if stands { -2.0 } else { self.fall - 9.8 * dt };
+    }
+}
+
+impl Visitor {
+    /// Says what to press, on what the person uses.
+    fn help(&mut self) {
+        self.by_controller = uses_controller();
+        show(match self.by_controller {
+            true => format!(
+                "The left stick to walk, the right one to look around, {} for the lamps",
+                button_name(Key::PadY)
+            ),
+            false => "W A S D to walk, the mouse to look around, L for the lamps".into(),
+        });
     }
 }

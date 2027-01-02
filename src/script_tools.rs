@@ -161,9 +161,9 @@ impl Ahead {
     }
 }
 
-/// Plays the scene from its start.
 const TRIGGERS: [Button; 2] = [Button::Pad(Pad::L2), Button::Pad(Pad::R2)];
 
+/// Plays the scene from its start.
 pub fn play_ahead(
     editor: &mut Editor,
     time: f32,
@@ -255,7 +255,8 @@ pub fn play_ahead(
                 held.map_or([0.0; 2], |stick| stick.at.map(|part| part.clamp(-1.0, 1.0)))
             });
             game.input.look = game.input.sticks[1];
-            game.input.by_controller |= game.input.sticks != [[0.0; 2]; 2];
+            game.input.by_controller |=
+                game.input.sticks != [[0.0; 2]; 2] || game.input.triggers != [0.0; 2];
         }
         let own = now - began + STEP * 0.5;
         // Scripts ask where the camera is, to aim for example.
@@ -958,6 +959,8 @@ impl Script for Lift {
         let little = json!([{ "key": "PadR2", "pulled": 0.2 }]);
         let right = json!([{ "right": true, "at": [1, 0] }]);
         assert_eq!(play(little, right).unwrap(), "0.2 false true A 1.0");
+        let barely = json!([{ "key": "PadL2", "pulled": 0.2 }]);
+        assert_eq!(play(barely, json!([])).unwrap(), "0.0 false true A 0.0");
         let whole = play(json!([{ "key": "PadR2" }]), json!([]));
         assert_eq!(whole.unwrap(), "1.0 true true A 0.0");
         assert!(play(json!([{ "key": "W", "pulled": 0.5 }]), json!([])).is_err());
