@@ -542,6 +542,7 @@ impl App {
         self.editor.can_hdr = target.show_brighter(self.editor.hdr, self.editor.hdr_limit);
         let is_measured = self.editor.measured_since.is_some();
         let times = self.editor.show_frame_rate || self.editor.shows_costs() || is_measured;
+        let times = times || self.editor.measuring.is_some();
         if !target.time_frames(times) && self.editor.measuring.take().is_some() {
             let text = "This graphics card can't tell how long it works.";
             self.editor.say(Level::Warning, text);
@@ -567,9 +568,7 @@ impl App {
             self.sleeps_until = Some(self.sleeps_until.map_or(soon, |until| until.max(soon)));
         }
         self.editor.path_samples = target.path_samples();
-        if self.editor.measuring.is_none() {
-            self.editor.idle.clone_from(&target.renderer.idle);
-        }
+        self.editor.follow_idle(&target.renderer.idle);
         // It is gone after it failed.
         self.editor.can_dlss = target.renderer.has_dlss();
         let most_frames = target.renderer.most_frames();
