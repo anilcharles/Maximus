@@ -519,10 +519,11 @@ pub struct Editor {
     /// What it can do that with.
     pub devices: Devices,
     pub can_bounce_light: bool,
-    /// Whether DLSS can do the upscaling, and how many pictures it can show for each that is drawn.
+    /// Whether DLSS can do the upscaling.
     pub can_dlss: bool,
     /// The mode of DLSS that fits the viewport, as its place in `dlss::MODES`.
     pub automatic_dlss: usize,
+    /// How many pictures DLSS can show for each that is drawn.
     pub most_frames: u32,
     /// How many pictures the screen shows in a second, if that is known.
     pub refresh_rate: Option<u32>,

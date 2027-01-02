@@ -42,6 +42,9 @@ Do these by hand:
    button above the viewport, also while W is held, press F5 and Shift F5, resize the window and maximize it, also in a
    scene that is slow to draw (there the picture is stretched while the size changes, and sharp soon after; elsewhere it follows at once),
    minimize it and bring it back.
+   In a program with DLSS on an RTX 40 or 50, also choose 2x to 6x for Frame Generation while the frame rate is shown: it should say how many
+   are drawn, and with VSync on a 60 Hz screen the menu should say that it is 2x.
+   Select an object far away in the Outliner and press F: nothing of the old view should be left behind.
 3. Switch to another app while flying and holding a key. The camera should stop, and the mouse
    should be free.
 4. Choose every preset in the Render menu. The picture should change without a break. In the Render tab, techniques show how many

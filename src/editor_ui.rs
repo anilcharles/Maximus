@@ -3512,12 +3512,13 @@ pub mod tests {
         }
         let text = editor.frame_rate.text().unwrap();
         assert_eq!(text, "50 fps  CPU 3.0 ms  GPU 5.0 ms");
-        // A pause says nothing about the speed.
+        // Three of four are made up.
         for _ in 0..40 {
             editor.frame_rate.count(1.0 / 50.0, Some(0.003), 4);
         }
         let text = editor.frame_rate.text().unwrap();
         assert!(text.starts_with("200 fps  50 drawn  CPU 3.0 ms"), "{text}");
+        // A pause says nothing about the speed.
         editor.frame_rate.count(30.0, Some(0.003), 1);
         assert_eq!(editor.frame_rate.text(), None);
         // The mouse moves over a static picture.

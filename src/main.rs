@@ -520,7 +520,10 @@ impl App {
         self.editor.can_dlss = target.renderer.has_dlss();
         let most_frames = target.renderer.most_frames();
         if most_frames < self.editor.most_frames {
-            let text = "Frame Generation stopped working, and is off until Maximus starts again.";
+            let text = match self.editor.can_dlss {
+                true => "Frame Generation stopped working.",
+                false => "DLSS stopped working. Maximus does the upscaling now.",
+            };
             self.editor.say(Level::Warning, text);
         }
         self.editor.most_frames = most_frames;

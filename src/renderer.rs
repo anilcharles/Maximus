@@ -265,6 +265,7 @@ pub struct Side {
     targets: Targets,
     output_size: UVec2,
     previous: Option<Previous>,
+    step: f32,
     /// Each picture needs its own, because the places of its samples depend on it.
     number: u32,
 }
@@ -805,6 +806,7 @@ impl Renderer {
             ),
             output_size: size,
             previous: None,
+            step: 0.0,
             number: 0,
         }
     }
@@ -814,6 +816,7 @@ impl Renderer {
         std::mem::swap(&mut self.targets, &mut side.targets);
         std::mem::swap(&mut self.output_size, &mut side.output_size);
         std::mem::swap(&mut self.previous, &mut side.previous);
+        std::mem::swap(&mut self.step, &mut side.step);
         std::mem::swap(&mut self.number, &mut side.number);
         // Both draw to the same shadow map.
         self.known_shadows = None;
@@ -1912,7 +1915,7 @@ impl Renderer {
         self.output_size
     }
 
-    /// How many of them these settings ask for.
+    /// How many pictures these settings show for each one that is drawn.
     pub fn shown_for_each(&self, settings: Settings) -> u32 {
         settings.frames.min(self.most_frames())
     }
