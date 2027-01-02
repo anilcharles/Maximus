@@ -62,7 +62,7 @@ struct Frame {
     // y: how much of the sky is covered by clouds, z: how high they start
     air: vec4f,
     // xy: how fast the wind blows along x and z, in meters a second. z: `jitter.z`, the time, in the
-    // previous frame
+    // previous frame. w: how large a pixel is for reading the images of materials, in pixels
     wind: vec4f,
     // What film.wgsl and tonemap.wgsl do to the finished picture. First x: how much bright things
     // glow, y: contrast, z: saturation, w: how much darker the corners are.
