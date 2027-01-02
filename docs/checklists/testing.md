@@ -214,6 +214,8 @@ Do these by hand:
    Play From First Scene and go through the first level: find the key and go through the red gate. The coins are still counted in the next one, and Esc leads back.
    `cargo test --release many_levels -- --ignored` plays all of it.
    On a computer without `wasm32-unknown-unknown`, Set Up Rust should add it.
+   Make a `Third Person Game`, walk over a checkpoint, stop, play again and press L: it goes on there. Do the same in the exported
+   game after closing it. Game > Delete Saved Games makes it start as if nobody had played.
 24. Import a character with a skeleton and animations as `.glb`, and another as `.fbx`. Each is one object and shows the start of
    its idle animation. Choose others under Animation in the Inspector and press Preview: they move, also in Path Traced, and the
    line around a selected one follows. Change the speed, where it starts and In Place, undo it all. Import a file with only an

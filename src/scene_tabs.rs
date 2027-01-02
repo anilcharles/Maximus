@@ -188,6 +188,14 @@ impl Editor {
         Some(&self.scenes.others[self.scenes.other(place)?].document.name)
     }
 
+    /// What saved games know a scene by.
+    pub fn scene_number(&self, place: usize) -> u64 {
+        let other = self.scenes.other(place);
+        let other = other.map(|other| &self.scenes.others[other].document);
+        let scene = other.filter(|_| place != self.scenes.place);
+        scene.unwrap_or(&self.document).lasting_number()
+    }
+
     /// The name of what is looked at, also if it is an example.
     pub fn shown_scene(&self) -> String {
         match self.example {
@@ -276,6 +284,7 @@ impl Editor {
             SceneAct::Add => {
                 let mut document = Document::default();
                 document.name = self.free_scene_name("Scene", None);
+                document.take_new_number();
                 self.insert_scene(Parked {
                     selected: vec![1],
                     ..Parked::new(document)
@@ -288,6 +297,7 @@ impl Editor {
                 let (camera, distance, view) = (self.camera, self.distance, self.view);
                 let mut document = self.document.clone();
                 document.name = self.free_scene_name(&document.name, None);
+                document.take_new_number();
                 self.insert_scene(Parked {
                     seen: Some((camera, distance, view)),
                     ..Parked::new(document)
@@ -356,12 +366,12 @@ impl Editor {
         let name = self.free_scene_name(name, Some(place));
         if place == self.scenes.place {
             // The next frame makes it a step that can be undone.
-            self.document.name = name;
+            self.document.rename(name);
         } else if let Some(other) = self.scenes.other(place) {
             let other = &mut self.scenes.others[other];
             other.undo.push(other.document.clone());
             other.redo.clear();
-            other.document.name = name;
+            other.document.rename(name);
             other.is_unsaved = other.document != other.saved;
         }
     }
@@ -600,6 +610,26 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_scene_keeps_its_number_and_shares_it_with_none() {
+        let mut editor = Editor::new(None, None);
+        editor.document.name = "Scene".into();
+        let first = editor.scene_number(0);
+        for name in ["B", "Scene", "C"] {
+            editor.document.rename(name.into());
+            assert_eq!(editor.scene_number(0), first);
+        }
+        editor.scene_act(SceneAct::Add);
+        assert_eq!(editor.scene_name(1), Some("Scene"));
+        editor.document.rename("D".into());
+        editor.scene_act(SceneAct::Duplicate(1));
+        editor.scene_act(SceneAct::Add);
+        let numbers: std::collections::HashSet<_> =
+            (0..4).map(|place| editor.scene_number(place)).collect();
+        assert_eq!(numbers.len(), 4);
+        assert!(numbers.contains(&first));
+    }
+
     use super::*;
     use crate::document::Shape;
     use crate::file_assets::FileAct;

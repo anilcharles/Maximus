@@ -246,6 +246,10 @@ impl Player {
         })
     }
 
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
     /// Remembers what the player chooses in this folder, and takes what was chosen before.
     pub fn keep_in(&mut self, folder: Option<PathBuf>) {
         let read = |folder: &PathBuf| std::fs::read_to_string(folder.join("settings.json")).ok();

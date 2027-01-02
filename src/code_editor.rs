@@ -5,6 +5,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use glam::{Vec3, vec3};
@@ -14,7 +15,7 @@ use crate::{
     editor::{Below, Command, Editor, Level, Play, View},
     figures::{HALF_FIGURE, figure, person},
     file_window::Purpose,
-    game::{Game, Memories, Stage},
+    game::{Game, Memories, Stage, number_of_scene},
     material_editor::Asset,
     physics::{self, Physics},
     scripts::{AttachedScript, Outcome, PLAYER, Problem, Start},
@@ -77,6 +78,24 @@ impl CodeTabs {
 }
 
 impl Document {
+    /// Gives the scene another name. Games that were saved under the old one still find it.
+    pub fn rename(&mut self, name: String) {
+        self.number = Some(self.lasting_number());
+        self.name = name;
+    }
+
+    /// What saved games know the scene by.
+    pub fn lasting_number(&self) -> u64 {
+        self.number.unwrap_or_else(|| number_of_scene(&self.name))
+    }
+
+    /// A number that no other scene has, also none that had the same name once.
+    pub fn take_new_number(&mut self) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_nanos());
+        self.number = Some(number_of_scene(&format!("{} {now}", self.name)));
+    }
+
     /// Gives objects a script, with everything as the code says. Those that have it keep theirs.
     pub fn attach(&mut self, objects: &[usize], script: u32) -> Result<(), String> {
         let file = self.script(script);
@@ -477,8 +496,12 @@ impl Editor {
         }
         let (restarts, quits, error) = (game.restarts(), game.quits(), game.take_error());
         let goes_to = game.goes_to();
+        let written = game.stage().saves.get().write_values(false);
         for (level, text) in game.take_said() {
             self.say(level, text);
+        }
+        if let Err(error) = written {
+            self.say(Level::Error, error);
         }
         if let Some(error) = error {
             self.play = Play::Paused;
@@ -517,7 +540,37 @@ impl Editor {
             scenes: scenes.map(String::from).collect(),
             place: self.scenes.place(),
             memories,
+            numbers: (0..self.scenes.count())
+                .map(|place| self.scene_number(place))
+                .collect(),
+            saves: self.saves(),
         }
+    }
+
+    /// The saved games of the project that is open.
+    pub fn saves(&self) -> crate::saves::Shared {
+        let folder =
+            match &self.player {
+                Some(player) => player.folder().map(|folder| folder.join("Saved Games")),
+                None => (self.preferences_file.as_deref().zip(self.path())).map(
+                    |(preferences, project)| crate::saves::folder_of_project(preferences, project),
+                ),
+            };
+        let mut known = self.saves.borrow_mut();
+        if !known.as_ref().is_some_and(|known| known.0 == folder) {
+            let saves = crate::saves::Shared::open(folder.clone());
+            // A project that is saved for the first time keeps what was saved before.
+            if let Some((None, before)) = &*known
+                && let Err(error) = saves.get().take_over(&before.get())
+            {
+                log::error!("{error}");
+            }
+            *known = Some((folder, saves));
+        }
+        known
+            .as_ref()
+            .map(|known| known.1.clone())
+            .unwrap_or_default()
     }
 
     /// The game goes on in another scene, as if nothing was loaded in between. Stop goes back to the scene

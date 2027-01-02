@@ -245,9 +245,7 @@ impl Game for Ending {
 
     fn update(&mut self, _dt: f32) {
         if key_pressed(Key::R) {
-            remember("coins", 0);
-            remember("beaten", 0);
-            load_scene("Landing");
+            new_game();
         }
     }
 }
