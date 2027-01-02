@@ -870,11 +870,11 @@ pub fn module_name(name: &str) -> String {
 /// What the script of a file is called: `my_player` becomes `MyPlayer`.
 fn type_name(module: &str) -> String {
     #[rustfmt::skip]
-    const KNOWN: [&str; 35] = [
+    const KNOWN: [&str; 36] = [
         "Script", "Vec3", "Object", "Key", "Hit", "Kind", "Setting", "Settings", "Value", "String",
         "Vec", "Option", "Box", "Enemy", "Game", "Body", "Timer", "Character", "Walk", "Pickup",
         "Item", "Projectile", "Flight", "Flying", "Door", "Leaf", "Swinging", "Trigger", "Zone",
-        "Looking", "Spawner", "Supply", "Sound", "SoundGroup", "SoundValue",
+        "Looking", "Spawner", "Supply", "Sound", "SoundGroup", "SoundValue", "SavedGame",
     ];
     let words = module.split('_').map(crate::editor_ui::capitalized);
     let name: String = words.collect();
